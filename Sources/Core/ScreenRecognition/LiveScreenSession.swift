@@ -699,7 +699,9 @@ package final class LiveScreenSession {
         Mouse.move(to: from)
         try? await Task.sleep(for: .milliseconds(65))
         guard !Task.isCancelled, generation == cycle else { return nil }
-        guard let fresh = try? await LiveScreenCapture.snapshot(of: window) else {
+        // Compare equally sampled pixels while a resized window is still using the previous stream size.
+        // A full-density screenshot can render the same text and borders differently at that moment.
+        guard let fresh = try? await LiveScreenCapture.snapshot(of: window, matchingSize: frame.pixelSize) else {
             reportRefusal("the target window could not be captured again")
             return nil
         }

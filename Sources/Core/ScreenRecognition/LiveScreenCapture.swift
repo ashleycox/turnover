@@ -84,6 +84,10 @@ nonisolated struct LiveScreenFrame: Sendable {
     var sequence: UInt64? = nil
     var streamSize: LiveScreenCapture.StreamSize? = nil
 
+    var pixelSize: LiveScreenCapture.Size {
+        LiveScreenCapture.Size(pixels: CGSize(width: image.width, height: image.height))
+    }
+
     func crop(_ points: CGRect) -> CGImage? {
         cropWithBounds(points)?.image
     }
@@ -178,6 +182,7 @@ nonisolated final class LiveScreenCapture: NSObject, SCStreamOutput, SCStreamDel
     }
 
     private static let maximumStreamDimension: CGFloat = 2560
+    private static let maximumSnapshotDimension: CGFloat = 4096
     private let original: LiveScreenWindow
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let queue = DispatchQueue(label: "turnover.screen-recognition.capture", qos: .userInitiated)
@@ -236,8 +241,21 @@ nonisolated final class LiveScreenCapture: NSObject, SCStreamOutput, SCStreamDel
                                  receivedAt: .now, sequence: number, streamSize: output))
     }
 
-    @concurrent static func snapshot(of window: LiveScreenWindow, highDetail: Bool = false) async throws -> LiveScreenFrame {
-        let (filter, options) = try await filter(for: window, maximumDimension: highDetail ? 4096 : maximumStreamDimension)
+    @concurrent static func snapshot(of window: LiveScreenWindow, highDetail: Bool = false,
+                                     matchingSize: Size? = nil) async throws -> LiveScreenFrame {
+        let limit = highDetail ? maximumSnapshotDimension : maximumStreamDimension
+        let (filter, options) = try await filter(for: window, maximumDimension: limit)
+        if let matchingSize {
+            // The stream can downsample a resized window before its output configuration catches up.
+            // Use the same content pixel dimensions for the fresh evidence comparison.
+            let width = CGFloat(matchingSize.width), height = CGFloat(matchingSize.height)
+            let fittedHeight = width * window.bounds.height / window.bounds.width
+            let fittedWidth = height * window.bounds.width / window.bounds.height
+            guard width > 1, height > 1, max(width, height) <= maximumSnapshotDimension,
+                  min(abs(fittedHeight - height), abs(fittedWidth - width)) <= 2 else { throw CocoaError(.fileReadCorruptFile) }
+            options.width = matchingSize.width
+            options.height = matchingSize.height
+        }
         try Task.checkCancellation()
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: options)
         try Task.checkCancellation()
