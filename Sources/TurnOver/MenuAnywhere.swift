@@ -61,7 +61,7 @@ final class MenuAnywhere {
     /// The layer's letters. Plugin commands (P), write a plugin (W) and the mode (E) left the layer (18 Oct 2026:
     /// "don't matter any more"); the plugin maker is still in the menu.
     static var letters: [String: (spoken: String, kind: Kind, action: @MainActor () -> Void)] {
-        let l: [String: (spoken: String, kind: Kind, action: @MainActor () -> Void)] = [
+        var l: [String: (spoken: String, kind: Kind, action: @MainActor () -> Void)] = [
         // M for the menu (14 Oct 2026: clearer than NVDA's N, and the layer is TurnOver's own); N still opens
         // it, unlisted, for hands used to it. The plugin maker moved from M to W ("write a plugin").
         "m": (String(localized: "menu", comment: "A letter's command in the TurnOver layer (Command Control Comma)"), .list, { TurnOverMenu.shared.open() }),
@@ -84,13 +84,21 @@ final class MenuAnywhere {
         // direct keys clash with apps and will go).
         "v": (String(localized: "copy VoiceOver settings", comment: "A letter's command in the TurnOver layer (Command Control Comma)"), .run, { VoiceOverSettings.startFlow() }),
         ]
+        // A plugin can still use O outside a live screen reading session.
+        if LiveScreenNavigation.shared.isReading, LiveScreenNavigation.shared.currentID != nil {
+            l["o"] = (String(localized: "inspect current control", comment: "A letter's command in the TurnOver layer (Command Control Comma)"),
+                      .run, { MenuAnywhere.runScript("inspectRecognizedControl") })
+        }
         return l
     }
     /// The letters in the list's order, as said when the layer is pressed twice.
     static var letterList: String {
         let names = ["m": String(localized: "M menu", comment: "A letter's command, as the TurnOver layer lists them"), "s": String(localized: "S settings", comment: "A letter's command, as the TurnOver layer lists them"), "t": String(localized: "T switch reader", comment: "A letter's command, as the TurnOver layer lists them"), "a": String(localized: "A ask for this app", comment: "A letter's command, as the TurnOver layer lists them"), "v": String(localized: "V copy VoiceOver settings", comment: "A letter's command, as the TurnOver layer lists them"), "k": String(localized: "K keyboard style", comment: "A letter's command, as the TurnOver layer lists them"), "j": String(localized: "J that was wrong", comment: "A letter's command, as the TurnOver layer lists them"),
-                     "h": String(localized: "H guide", comment: "A letter's command, as the TurnOver layer lists them"), "i": String(localized: "I describe image", comment: "A letter's command, as the TurnOver layer lists them"), "c": String(localized: "C copy last spoken", comment: "A letter's command, as the TurnOver layer lists them"), "g": String(localized: "G gesture control", comment: "A letter's command, as the TurnOver layer lists them"), "r": String(localized: "R recognition", comment: "A letter's command, as the TurnOver layer lists them"), "e": String(localized: "E live screen recognition", comment: "A letter's command, as the TurnOver layer lists them"), "d": String(localized: "D direct", comment: "A letter's command, as the TurnOver layer lists them"), "/": String(localized: "Slash shortcuts", comment: "A letter's command, as the TurnOver layer lists them")]
-        let own = listOrder.filter { letters[$0] != nil }.compactMap { names[$0] } + PluginCommands.layerCommands(bundle: PluginCommands.frontBundle()).map { "\($0.letter.uppercased()) \($0.title)" }
+                     "h": String(localized: "H guide", comment: "A letter's command, as the TurnOver layer lists them"), "i": String(localized: "I describe image", comment: "A letter's command, as the TurnOver layer lists them"), "c": String(localized: "C copy last spoken", comment: "A letter's command, as the TurnOver layer lists them"), "g": String(localized: "G gesture control", comment: "A letter's command, as the TurnOver layer lists them"), "r": String(localized: "R recognition", comment: "A letter's command, as the TurnOver layer lists them"), "e": String(localized: "E live screen recognition", comment: "A letter's command, as the TurnOver layer lists them"), "o": String(localized: "O inspect current control", comment: "A letter's command, as the TurnOver layer lists them"), "d": String(localized: "D direct", comment: "A letter's command, as the TurnOver layer lists them"), "/": String(localized: "Slash shortcuts", comment: "A letter's command, as the TurnOver layer lists them")]
+        let builtIn = letters
+        let commands = pluginLetters(excluding: Set(builtIn.keys))
+        let own = listOrder.filter { builtIn[$0] != nil }.compactMap { names[$0] } +
+            commands.map { "\($0.letter.uppercased()) \($0.title)" }
         return String(localized: "\(own.joined(separator: ", ")). Or Down Arrow for a list", comment: "The TurnOver layer's letters, then the list")
     }
 
@@ -100,16 +108,21 @@ final class MenuAnywhere {
 
     /// The layer's commands as a list to arrow through, Return running one (15 Oct 2026: never read out in one
     /// go; Up and Down through them, hearing each, and Return on it).
-    static let listOrder = ["m", "s", "t", "d", "a", "v", "k", "j", "h", "i", "c", "g", "r", "e", "/"]
+    static let listOrder = ["m", "s", "t", "d", "a", "v", "k", "j", "h", "i", "c", "g", "r", "e", "o", "/"]
     func openLayerList() {
+        let builtIn = Self.letters
         let items = Self.listOrder.compactMap { k -> MenuItem? in
-            guard let l = Self.letters[k] else { return nil }
+            guard let l = builtIn[k] else { return nil }
             return MenuItem(verbatim: "\(k == "/" ? KeyNames.slashName : k.uppercased()), \(l.spoken)", .action { DispatchQueue.main.async { l.action() } })
-        } + PluginCommands.layerCommands(bundle: PluginCommands.frontBundle()).map { c in
+        } + Self.pluginLetters(excluding: Set(builtIn.keys)).map { c in
             MenuItem(verbatim: "\(c.letter.uppercased()), \(c.title)", .action { DispatchQueue.main.async { c.run() } })
         }
         if steppedIn { TurnOverMenu.shared.onClose = { [weak self] in self?.handBack() } }
         TurnOverMenu.shared.openList("TurnOver commands", items: items)
+    }
+
+    private static func pluginLetters(excluding builtIn: Set<String>) -> [(letter: String, title: String, run: @MainActor () -> Void)] {
+        PluginCommands.layerCommands(bundle: PluginCommands.frontBundle()).filter { !builtIn.contains($0.letter) }
     }
 
     static func runScript(_ name: String) {

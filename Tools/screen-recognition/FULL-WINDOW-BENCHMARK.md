@@ -38,3 +38,9 @@ The signed baseline probe and bundled model were replayed on all 50 frames befor
 | OrcaSlicer | 11/29 | 2/29 | 0/29 | 2/29 | 0/29 |
 
 The full DOSZIP window matched all 11 marked checkbox boxes, states and pointer regions. Its diagnostic crop matched 10 roles and states with zero pointer regions. The three measured Debian installer stream captures matched all 15 menu roles, states and Return routes. VLC reported both visible playback times and offered no pointer geometry for the seek track. These counts describe the recorded frames at the stated geometry.
+
+## Adaptive scan replay
+
+On the same full desktop windows at assumed 2×, the updated pipeline with bundled weights found 5 of 56 reviewed regions and published 4 matching read-only hints. Both counts include two additional WinMerge icons. The crop replay retained all 23 matching hints and the full desktop windows still had zero verified pointer regions. Unmatched hints in those full desktop windows rose from 18 to 25. Parts of these toolbars have no review annotations, so the extra hints need separate review.
+
+The four controlled magnifiers were recognised as read-only symbol hints with both light and dark backgrounds. The other 24 controls in that sample retained their hit regions. A separate disposable FreeDOS guest trial used TurnOver's recognised bracket coordinates to toggle and restore the checked mark of an actual DOSZIP option through QMP. Other observed checkbox states stayed the same.

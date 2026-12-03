@@ -62,6 +62,9 @@ VoiceOver does better can stay VoiceOver's: Command Control Shift T.
   key once to leave, or set it to start automatically in the TurnOver menu, This app.
   When TurnOver recognises a keyboard-only menu, Up and Down move the application's highlight. Press Return
   on the highlighted choice to activate it.
+  Press Command Control Comma, then O, or choose **Inspect current control** from Actions to hear the item’s
+  name, recognised role, value, state and available actions without changing it. To assign another shortcut,
+  open the TurnOver menu, then Keys, My own keys, Give a key to a command.
 - **Plugins** teach TurnOver an app: its names for things, its keys, what to read. Anyone can write one, as data, no
   programming needed, and share it. See [Plugins](plugins.html).
 - **Give the app to VoiceOver** with Command Control Shift T.

@@ -64,7 +64,7 @@ final class LiveScreenTrial {
     private let pid: pid_t
     private let session: LiveScreenSession
     private var serial: Int
-    private var spoken: [(text: String, time: UInt64)] = []
+    private var spoken: [(text: String, time: UInt64, isPrivate: Bool)] = []
 
     private var navigation: LiveScreenNavigation { session.navigation }
     private static func ledger(in directory: URL) throws -> Ledger {
@@ -104,7 +104,9 @@ final class LiveScreenTrial {
         let oldMute = AudioOutput.muted
         Speech.mode = .off
         AudioOutput.muted = true
-        Speech.sink = { [weak self] text in self?.spoken.append((text, DispatchTime.now().uptimeNanoseconds)) }
+        Speech.sink = { [weak self] text in
+            self?.spoken.append((text, DispatchTime.now().uptimeNanoseconds, Speech.isPrivateNow))
+        }
         session.readerActivated()
         defer {
             session.readerDeactivated()
@@ -116,7 +118,7 @@ final class LiveScreenTrial {
         let mode = try ledger().mode
         let checks = mode == "glyphs" ? ["glyph-toolbar"] :
             ["checkbox"] + (mode == "canvas" ? [] : ["native"]) +
-            (mode == "native" ? [] : ["popup", "list", "radio", "volume", "balance", "editing", "resize"]) + ["window"]
+            (mode == "native" ? [] : ["popup", "list", "radio", "volume", "balance", "inspection", "editing", "resize"]) + ["window"]
         if let selected, !checks.contains(selected) {
             throw Failure("Available checks in \(mode): \(checks.joined(separator: ", ")).")
         }
@@ -133,6 +135,7 @@ final class LiveScreenTrial {
             case "radio": try await checkRadio()
             case "volume": try await checkSlider("Volume", value: "42%")
             case "balance": try await checkSlider("Balance", value: nil)
+            case "inspection": try await checkInspection()
             case "editing": try await checkEditing()
             case "resize": try await checkResize()
             case "window": try await checkWindowSwitch()
@@ -167,7 +170,7 @@ final class LiveScreenTrial {
 
     private func checkGlyphToolbar() async throws {
         let window = try primaryWindow()
-        guard let boxes = window.screenGlyphs, boxes["Decoration"] != nil else {
+        guard let boxes = window.screenGlyphs, boxes["Decoration"] != nil, boxes["Isolated Search"] != nil else {
             throw Failure("The glyph fixture did not publish its reference bounds.")
         }
         func candidate(_ name: String) -> LiveScreenNode? {
@@ -179,7 +182,7 @@ final class LiveScreenTrial {
                 return box.contains(center)
             }
         }
-        let actions = boxes.keys.filter { $0 != "Decoration" }.sorted()
+        let actions = boxes.keys.filter { $0 != "Decoration" && $0 != "Isolated Search" }.sorted()
         func availableAction() -> (String, LiveScreenNode)? {
             for name in actions {
                 if let node = candidate(name) { return (name, node) }
@@ -190,21 +193,10 @@ final class LiveScreenTrial {
             availableAction() != nil && candidate("Decoration") != nil
         }
         guard let (name, control) = availableAction() else { throw Failure("The toolbar candidate disappeared.") }
-        try focus(control)
-        let beforeAction = try ledger().events.last?.sequence ?? 0
-        _ = navigation.activate()
-        try await until("The \(name) glyph received its click") {
-            try self.ledger().events.contains { $0.sequence > beforeAction && $0.window == "primary" &&
-                $0.control == "toolbar" && $0.kind == "activate" && $0.value == name }
-        }
-        let activity = try ledger().events.filter { $0.sequence > beforeAction && $0.window == "primary" }
-        guard let hover = activity.first(where: { $0.control == "toolbar" && $0.kind == "hover" && $0.value == name }),
-              let press = activity.first(where: { $0.kind == "pointerDown" }), hover.sequence < press.sequence,
-              activity.filter({ $0.kind == "pointerDown" }).count == 1,
-              activity.filter({ $0.kind == "pointerUp" }).count == 1,
-              activity.filter({ $0.kind == "activate" }).count == 1, navigation.currentID == control.id else {
-            throw Failure("A fresh hover response did not precede one click at the retained glyph.")
-        }
+        try await checkGlyphPress(name, at: control)
+        try await until("An isolated search glyph is independently recognised") { candidate("Isolated Search") != nil }
+        guard let isolated = candidate("Isolated Search") else { throw Failure("The isolated glyph disappeared.") }
+        try await checkGlyphPress("Isolated Search", at: isolated)
         guard let decoration = candidate("Decoration") else { throw Failure("The decorative glyph disappeared.") }
         try focus(decoration)
         let beforeRefusal = try ledger().events.last?.sequence ?? 0
@@ -221,7 +213,25 @@ final class LiveScreenTrial {
               navigation.currentID == decoration.id else {
             throw Failure("TurnOver clicked the decoration or moved the reading cursor.")
         }
-        print("PASS toolbar hover verified exactly one click and decoration stayed read-only.")
+        print("PASS toolbar and isolated glyphs each verified one click, and decoration stayed read-only.")
+    }
+
+    private func checkGlyphPress(_ name: String, at control: LiveScreenNode) async throws {
+        try focus(control)
+        let beforeAction = try ledger().events.last?.sequence ?? 0
+        _ = navigation.activate()
+        try await until("The \(name) glyph received its click") {
+            try self.ledger().events.contains { $0.sequence > beforeAction && $0.window == "primary" &&
+                $0.control == "toolbar" && $0.kind == "activate" && $0.value == name }
+        }
+        let activity = try ledger().events.filter { $0.sequence > beforeAction && $0.window == "primary" }
+        guard let hover = activity.first(where: { $0.control == "toolbar" && $0.kind == "hover" && $0.value == name }),
+              let press = activity.first(where: { $0.kind == "pointerDown" }), hover.sequence < press.sequence,
+              activity.filter({ $0.kind == "pointerDown" }).count == 1,
+              activity.filter({ $0.kind == "pointerUp" }).count == 1,
+              activity.filter({ $0.kind == "activate" }).count == 1, navigation.currentID == control.id else {
+            throw Failure("A fresh hover response did not precede one click at the retained glyph.")
+        }
     }
 
     private func checkCheckbox() async throws {
@@ -340,6 +350,48 @@ final class LiveScreenTrial {
         }
         _ = navigation.stopInteracting()
         timing("\(label) command to new published value", since: started)
+    }
+
+    private func checkInspection() async throws {
+        try await until("The Volume slider has a displayed value") { self.node("Volume", .slider)?.value != nil }
+        let target = try focus("Volume", .slider)
+        guard case .text(let value) = target.value else { throw Failure("Volume should have a displayed value.") }
+        let percentage = value.hasSuffix("%") ? Int(value.dropLast().trimmingCharacters(in: .whitespaces)) : nil
+        let spokenValue = percentage.map { Phrases.percent($0) } ?? value
+        let before = try ledger().events.last?.sequence ?? 0
+        let pointer = CGEvent(source: nil)?.location
+        let requested = DispatchTime.now().uptimeNanoseconds
+        guard navigation.inspectCurrent(expectedID: target.id) else { throw Failure("Inspection was not available.") }
+        func reports(named name: String, since request: UInt64) -> [(text: String, time: UInt64, isPrivate: Bool)] {
+            spoken.filter { $0.time >= request && $0.text.localizedCaseInsensitiveContains(name) &&
+                $0.text.localizedCaseInsensitiveContains("Available actions") }
+        }
+        try await until("Private inspection reports the slider value and available actions") {
+            reports(named: "Volume", since: requested).contains {
+                $0.isPrivate && ($0.text.contains(value) || $0.text.contains(spokenValue)) &&
+                    $0.text.localizedCaseInsensitiveContains("Increase") &&
+                    $0.text.localizedCaseInsensitiveContains("Decrease")
+            }
+        }
+        guard navigation.currentID == target.id, reports(named: "Volume", since: requested).count == 1 else {
+            throw Failure("Inspection moved the reading cursor or repeated its report.")
+        }
+
+        let movedAt = DispatchTime.now().uptimeNanoseconds
+        _ = navigation.inspectCurrent(expectedID: target.id)
+        let preview = try focus("Preview", .checkBox)
+        _ = navigation.inspectCurrent(expectedID: preview.id)
+        try await until("The new cursor can be inspected") {
+            reports(named: "Preview", since: movedAt).contains { $0.isPrivate }
+        }
+        let activity = try ledger().events.filter { $0.sequence > before && $0.window == "primary" }
+        let inputEvents: Set<String> = ["pointerDown", "pointerUp", "focus", "edit", "text", "activate"]
+        guard reports(named: "Volume", since: movedAt).isEmpty, navigation.currentID == preview.id,
+              CGEvent(source: nil)?.location == pointer,
+              !activity.contains(where: { inputEvents.contains($0.kind) }) else {
+            throw Failure("Inspection spoke for an old cursor or sent input to the fixture.")
+        }
+        print("PASS inspection spoke privately, kept the cursor, cancelled its stale result and sent no input.")
     }
 
     private func checkEditing() async throws {

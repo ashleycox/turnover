@@ -157,6 +157,9 @@ public final class GlobalCommands: ScriptableObject {
         script("recognizeScreen", String(localized: "Reads the window's text from the screen (OCR). Press twice to enter live screen recognition, or once while live recognition is active to leave it.", comment: "A command, as the key list and keyboard help say it"), gestures: ["kb:turnover+r"], category: sys) { _ in
             DispatchQueue.main.async { ScreenRecognition.shared.keyPressed() }
         }
+        script("inspectRecognizedControl", String(localized: "Inspects the current recognised control and reads its value, state and available actions", comment: "A command, as the key list and keyboard help say it"), gestures: [], category: sys) { _ in
+            _ = LiveScreenNavigation.shared.inspectCurrent()
+        }.isAvailable = { LiveScreenNavigation.shared.isReading }
         // Command Control M, one key for the menu in every style, as NVDA N is (21 Oct 2026); Command Control Comma
         // then M is still the layer's way.
         script("turnOverMenu", String(localized: "Opens the TurnOver menu: settings, keys, tools, help, quit", comment: "A command, as the key list and keyboard help say it"), gestures: ["kb:turnover+n", "kb:command+control+m"], category: sys) { _ in

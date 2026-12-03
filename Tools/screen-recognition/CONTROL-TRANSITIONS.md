@@ -71,4 +71,8 @@ The new detector used 1,244 filtered reference examples and 308 Qt transition ex
 
 Warm model-only CPU plus Neural Engine p50/p95 on the new detector were 13.6/22.4 ms on the GUI regions and 2.9/5.2 ms on the coverage crops. CPU-only measurements were 16.8/23.5 ms and 3.0/6.0 ms. The timings include tile preparation, prediction and decoding. The placement plan prefers the Neural Engine for 36 operations and the CPU for four.
 
-Production fusion on the current probe preserved zero typed matches on both hard sets when substituting the new weights. The GUI regions went from three matched read-only hints and one unmatched hint to two matched and five unmatched. The coverage crops gained one matched and one unmatched read-only hint, with two unmatched typed observations for both models. The independent validation and fused results favour retaining the bundled weights.
+An Instruments replay of the new detector recorded 60 Neural Engine prediction intervals. Hardware p50 was 0.288 ms and p95 was 0.313 ms.
+
+Production fusion on the current probe preserved zero typed matches on both hard crop sets when substituting the new weights. The GUI regions went from three matched read-only hints and one unmatched hint to two matched and five unmatched. The coverage crops gained one matched and one unmatched read-only hint, with two unmatched typed observations for both models.
+
+The three complete held-out desktop windows at assumed 2× produced 17/56 bundled and 16/56 new raw role matches. Fusion with the smaller tiles produced 4 matching read-only hints with the bundled detector and 12 with the new detector. Unmatched hints went from 25 to 32, with zero verified desktop pointer regions for either model. Independent toolkit validation and the additional unmatched hints favour retaining the bundled weights.

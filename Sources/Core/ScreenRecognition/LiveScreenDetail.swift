@@ -37,7 +37,7 @@ nonisolated enum LiveScreenDetail {
         var selected: [CGRect] = []
         for (region, _) in ranked where !selected.contains(where: { $0.intersects(region) }) {
             selected.append(region)
-            if selected.count == 2 { break }
+            if selected.count == 6 { break }
         }
         return selected
     }
@@ -123,7 +123,7 @@ nonisolated enum LiveScreenDetail {
               }) else { return }
         if let index = result.firstIndex(where: { $0.role == .image && sameControl($0.bounds, bounds) }) {
             var updated = glyph
-            updated.label = result[index].label
+            if !result[index].label.isEmpty { updated.label = result[index].label }
             result[index] = updated
         } else {
             result.append(glyph)

@@ -176,6 +176,105 @@ func liveScreenNavigationTests() {
         check(LiveScreenNavigation.details(of: nodes[3]).value?.contains(Phrases.percent(60)) == true, "slider estimates use the ordinary percent wording")
     }
 
+    test("live screen navigation: inspection reads observed values and keeps action evidence separate") {
+        let bounds = CGRect(x: 10, y: 100, width: 100, height: 22)
+        let slider = LiveScreenSlider(start: CGPoint(x: 15, y: 111), end: CGPoint(x: 100, y: 111),
+                                      thumb: CGPoint(x: 65, y: 111))
+        let observed = LiveScreenObservation(role: .slider, label: "Balance", bounds: bounds, hitRect: bounds,
+                                             value: .approximatePosition(0.6), slider: slider)
+        let glyph = LiveScreenObservation(role: .image, label: "", bounds: bounds, visualCandidateRole: .button)
+        let locked = candidate("Passcode", role: .passwordEdit, y: 70, value: .text("current secret"))
+        let off = candidate("Open", y: 90, state: .init(isEnabled: false))
+        var nextID: UInt64 = 0
+        let nodes = LiveScreenTree.update([], with: [Candidate(observation: observed, surface: 1),
+                                                   Candidate(observation: glyph, surface: 2), locked, off], nextID: &nextID)
+        let active = LiveScreenNavigation.actionOptions(for: nodes[0])
+        expect(active.map(\.action), [.adjust(increase: true), .adjust(increase: false)])
+        let words = LiveScreenNavigation.inspectionWords(for: nodes[0], actions: active.map(\.title))
+        expect(words.first, "Balance")
+        check(words.contains { $0.contains(Phrases.percent(60)) }, "the estimated slider position is marked and read")
+        var reread = observed
+        reread.value = .text("61%")
+        let fresh = LiveScreenNavigation.inspectionWords(for: nodes[0], observed: reread, actions: active.map(\.title))
+        check(fresh.contains("61%"), "the current observed value replaces the displayed estimate for inspection")
+        check(LiveScreenNavigation.actionOptions(for: nodes[0], inPopup: true).isEmpty,
+              "an underlying control cannot be operated through an open popup")
+
+        let provisional = LiveScreenNavigation.actionOptions(for: nodes[1])
+        expect(provisional.map(\.action), [.activate])
+        check(!nodes[1].canActivate && nodes[1].observation.hitRect == nil, "inspection keeps a provisional glyph unverified")
+        check(LiveScreenNavigation.inspectionWords(for: nodes[1], actions: provisional.map(\.title)).contains("possible button"),
+              "the provisional role is spoken explicitly")
+        var mistakenPassword = observed
+        mistakenPassword.label = "reread secret"
+        let password = LiveScreenNavigation.inspectionWords(for: nodes[2], observed: mistakenPassword, actions: [])
+        check(!password.contains { $0.contains("secret") }, "a fresh result never overrides the password reading boundary")
+        check(LiveScreenNavigation.actionOptions(for: nodes[2]).isEmpty, "password fields have no recognised input action")
+        check(LiveScreenNavigation.actionOptions(for: nodes[3]).isEmpty, "disabled controls have no available action")
+    }
+
+    test("live screen navigation: an unhighlighted checkbox keeps only its verified pointer route") {
+        let group = candidate("Options", role: .groupBox, y: 10, key: "options")
+        func toggle(_ title: String, index: Int, highlighted: Bool, pointer: Bool) -> Candidate {
+            let bounds = CGRect(x: 10, y: 35 + 20 * index, width: 18, height: 18)
+            return Candidate(observation: .init(role: .checkBox, label: title, bounds: bounds,
+                                                hitRect: pointer ? bounds : nil, state: .init(isFocused: highlighted),
+                                                parentKey: "options", keyboardChoiceUsesSpace: true,
+                                                keyboardChoiceIndex: index), surface: 1)
+        }
+        var nextID: UInt64 = 0
+        let nodes = LiveScreenTree.update([], with: [group, toggle("Keyboard", index: 0, highlighted: true, pointer: false),
+                                                    toggle("Pointer", index: 1, highlighted: false, pointer: true),
+                                                    toggle("Await highlight", index: 2, highlighted: false, pointer: false)],
+                                          nextID: &nextID)
+        expect(LiveScreenNavigation.actionOptions(for: nodes[1]).map(\.title), ["Toggle with Space"])
+        expect(LiveScreenNavigation.actionOptions(for: nodes[2]).map(\.title), ["Toggle"])
+        expect(LiveScreenNavigation.actionOptions(for: nodes[2]).map(\.action), [.activate])
+        check(LiveScreenNavigation.actionOptions(for: nodes[3]).isEmpty, "a keyboard-only checkbox needs a visible highlight")
+    }
+
+    test("live screen navigation: the inspection command is available to custom keyboard bindings") {
+        let name = "inspectRecognizedControl"
+        check(GlobalCommands.shared.script(named: name) != nil, "inspection is a global named command")
+        check(UserGestures.availableCommands().contains { $0.name == name }, "the Keys menu offers it for custom bindings")
+        check(!GlobalCommands.shared.everyBinding.contains { _, commands in commands.contains { $0.name == name } },
+              "inspection leaves all default keyboard styles undisturbed")
+    }
+
+    test("live screen navigation: a retained control reports only its newly observed state") {
+        let unchecked = candidate("Sync", role: .checkBox, y: 10, state: .init(isChecked: false))
+        let checked = candidate("Sync", role: .checkBox, y: 10, state: .init(isChecked: true))
+        let unknown = candidate("Sync", role: .checkBox, y: 10)
+        let other = candidate("Different control", role: .checkBox, y: 50, state: .init(isChecked: true))
+        var nextID: UInt64 = 0
+        let initial = LiveScreenTree.update([], with: [unchecked, other], nextID: &nextID)
+        let changed = LiveScreenTree.update(initial, with: [checked, other], nextID: &nextID)
+        expect(initial[0].id, changed[0].id)
+        let delta = LiveScreenNavigation.changedDetails(from: initial[0], to: changed[0])
+        expect(delta.value, nil)
+        expect(delta.states, [State.checked.displayString])
+        expect(LiveScreenNavigation.changedDetails(from: changed[0], to: changed[0]).states, [])
+        expect(LiveScreenNavigation.changedDetails(from: changed[0], to: changed[1]).states, [])
+        let missed = LiveScreenTree.update(changed, with: [unknown, other], nextID: &nextID)
+        expect(LiveScreenNavigation.changedDetails(from: changed[0], to: missed[0]).states, [])
+        check(!LiveScreenNavigation.inspectionWords(for: missed[0], actions: []).isEmpty,
+              "an explicit check remains available after a frame misses the new state")
+    }
+
+    test("live screen navigation: a scrolled list keeps a surviving row without reusing an old slot") {
+        let list = candidate("Files", role: .list, y: 10, key: "list")
+        @MainActor func row(_ text: String, y: Int) -> Candidate { candidate(text, role: .listItem, y: y, parent: "list") }
+        var nextID: UInt64 = 0
+        let before = LiveScreenTree.update([], with: [list, row("Almond", y: 32), row("Banana", y: 52), row("Cherry", y: 72)],
+                                           nextID: &nextID)
+        let after = LiveScreenTree.update(before, with: [list, row("Banana", y: 32), row("Cherry", y: 52), row("Date", y: 72)],
+                                          nextID: &nextID)
+        expect(after[1].id, before[2].id)
+        check(!after.contains { $0.id == before[1].id }, "a different visible row can't inherit an offscreen row's identity")
+        expect(LiveScreenNavigation.anchor(before[2].id, from: before, in: after), after[1].id)
+        expect(LiveScreenNavigation.anchor(before[1].id, from: before, in: after), after[1].id)
+    }
+
     test("live screen navigation: repeating private speech stays private") {
         let previous = Speech.sink
         let mode = Speech.mode

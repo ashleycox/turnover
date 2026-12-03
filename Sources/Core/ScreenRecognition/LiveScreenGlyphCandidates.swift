@@ -16,21 +16,39 @@ nonisolated package enum LiveScreenGlyphCandidates {
         let buttons = proposals.lazy.filter {
             $0.role == .button && $0.confidence >= 0.30 && frame.contains($0.bounds)
         }
-        guard !buttons.isEmpty, let pixels = LiveScreenPixels(image: image, frame: frame) else { return [] }
+        let contours = existing.filter { $0.role == .image && $0.visualCandidateRole == nil }
+        guard !buttons.isEmpty || !contours.isEmpty,
+              let pixels = LiveScreenPixels(image: image, frame: frame) else { return [] }
         let terminalChoices = Dictionary(grouping: existing.filter { $0.keyboardChoiceUsesSpace && $0.parentKey != nil },
                                          by: \.parentKey)
         let textAreas = terminalChoices.values.map { items in items.reduce(CGRect.null) { $0.union($1.bounds) } }
         let grid = textGrid(in: existing)
         var glyphs: [Glyph] = []
+        var symbols: [LiveScreenObservation] = []
+        let seeds = Array(buttons.prefix(80).map(\.bounds)) + contours.prefix(40).map(\.bounds)
+        for proposal in seeds {
+            guard !Task.isCancelled else { return [] }
+            guard !symbols.contains(where: { LiveScreenControlFusion.overlaps($0.bounds, proposal) }),
+                  let mark = LiveScreenSymbol.magnifier(in: proposal, pixels: pixels, frame: frame),
+                  grid?.contains(bounds: mark.bounds, ink: mark.ink) != true,
+                  !textAreas.contains(where: { $0.contains(center(mark.ink)) }),
+                  !existing.contains(where: { obscures(mark.ink, observation: $0) }) else { continue }
+            symbols.append(.init(role: .image,
+                                 label: String(localized: "magnifier", comment: "The visible shape of an unlabelled icon"),
+                                 bounds: mark.bounds, evidenceRect: mark.bounds, visualCandidateRole: .button,
+                                 hasRecognisedSymbol: true))
+        }
         for proposal in buttons.prefix(80) {
             guard !Task.isCancelled else { return [] }
             guard let glyph = glyph(in: proposal.bounds, pixels: pixels),
-                  grid?.contains(glyph) != true,
-                  !textAreas.contains(where: { $0.contains(CGPoint(x: glyph.ink.midX, y: glyph.ink.midY)) }),
-                  !existing.contains(where: { obscures(glyph, observation: $0) }) else { continue }
+                  grid?.contains(bounds: glyph.bounds, ink: glyph.ink) != true,
+                  !textAreas.contains(where: { $0.contains(center(glyph.ink)) }),
+                  !existing.contains(where: { obscures(glyph.ink, observation: $0) }) else { continue }
             glyphs.append(glyph)
         }
-        return glyphs.enumerated().compactMap { index, item in
+        return symbols + glyphs.enumerated().compactMap { index, item in
+            // Named symbols still corroborate the toolbar's layout. Omit only their duplicate reading item.
+            guard !symbols.contains(where: { $0.bounds.contains(center(item.ink)) }) else { return nil }
             let independentContour = existing.contains { observation in
                 observation.role == .image && observation.visualCandidateRole == nil &&
                     LiveScreenControlFusion.overlaps(observation.bounds, item.ink)
@@ -41,15 +59,17 @@ nonisolated package enum LiveScreenGlyphCandidates {
         }
     }
 
+    private static func center(_ rect: CGRect) -> CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
+
     private struct TextGrid {
         let cellWidth: CGFloat
         let origin: CGFloat
         let lineStep: CGFloat
         let occupiedRows: ClosedRange<CGFloat>
 
-        func contains(_ glyph: Glyph) -> Bool {
-            guard glyph.bounds.width <= cellWidth * 3.1, glyph.bounds.height <= cellWidth * 1.85 else { return false }
-            let y = glyph.ink.midY
+        func contains(bounds: CGRect, ink: CGRect) -> Bool {
+            guard bounds.width <= cellWidth * 3.1, bounds.height <= cellWidth * 1.85 else { return false }
+            let y = ink.midY
             let tolerance = cellWidth * 0.42
             guard (occupiedRows.lowerBound - tolerance...occupiedRows.upperBound + tolerance).contains(y) else { return false }
             let offset = y - origin
@@ -98,8 +118,7 @@ nonisolated package enum LiveScreenGlyphCandidates {
         return best
     }
 
-    private static func obscures(_ glyph: Glyph, observation: LiveScreenObservation) -> Bool {
-        let ink = glyph.ink
+    private static func obscures(_ ink: CGRect, observation: LiveScreenObservation) -> Bool {
         let rect = observation.hitRect ?? observation.bounds
         if observation.hitRect != nil || observation.role == .progressBar || observation.keyboardChoiceIndex != nil {
             return rect.contains(CGPoint(x: ink.midX, y: ink.midY))

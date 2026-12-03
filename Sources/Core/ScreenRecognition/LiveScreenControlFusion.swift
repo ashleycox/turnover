@@ -5,33 +5,41 @@ import Foundation
 nonisolated package enum LiveScreenControlFusion {
     package typealias Proposal = LiveScreenControlDetector.Proposal
 
-    @concurrent static func reread(using detector: LiveScreenControlDetector, image: CGImage, frame: CGRect, areas: [CGRect],
+    @concurrent static func reread(using detector: LiveScreenControlDetector, image: CGImage, frame: CGRect, plan: LiveScreenDetailPlan,
                        existing: [LiveScreenObservation],
                        previousToggles: [LiveScreenDetection.ToggleReference]) async -> [LiveScreenObservation] {
         // Candidate images or text with no confirmed control give the native-scale scan a place to start.
-        let proposals = await detector.proposals(in: image, frame: frame, priorityAreas: areas, tileLimit: 8, minimumConfidence: 0.30)
-        return recover(proposals, in: image, frame: frame, existing: existing, previousToggles: previousToggles)
+        let proposals = await detector.proposals(in: image, frame: frame, priorityAreas: plan.contextual,
+                                                 tileLimit: 8, minimumConfidence: 0.30)
+        guard !Task.isCancelled else { return [] }
+        let precise = plan.precision.isEmpty ? [] : await detector.proposals(in: image, frame: frame,
+            priorityAreas: plan.precision, tileLimit: plan.precision.count, minimumConfidence: 0.30, precision: true)
+        return recover(LiveScreenControlDetector.merged(proposals + precise), in: image, frame: frame,
+                       existing: existing, previousToggles: previousToggles, priority: plan.precision)
     }
 
     static func recover(_ proposals: [Proposal], in image: CGImage, frame: CGRect,
-                        existing: [LiveScreenObservation], previousToggles: [LiveScreenDetection.ToggleReference]) -> [LiveScreenObservation] {
+                        existing: [LiveScreenObservation], previousToggles: [LiveScreenDetection.ToggleReference],
+                        priority: [CGRect] = []) -> [LiveScreenObservation] {
         guard let transform = LiveScreenPixelTransform(
             pixels: CGRect(x: 0, y: 0, width: image.width, height: image.height), points: frame
         ) else { return [] }
+        func rank(_ proposal: Proposal) -> Float {
+            proposal.confidence + (proposal.role == .button ? 0 : 0.13) +
+                (priority.contains(where: { $0.contains(center(proposal.bounds)) }) ? 0.16 : 0)
+        }
         let candidates = proposals.filter { proposal in
             proposal.role != .progressBar &&
                 (proposal.role != .button || proposal.confidence >= 0.42) &&
                 !existing.contains { blocks(proposal, existing: $0) }
-        }.sorted {
-            let a = $0.confidence + ($0.role == .button ? 0 : 0.13)
-            let b = $1.confidence + ($1.role == .button ? 0 : 0.13)
-            return a > b
-        }
+        }.sorted { rank($0) > rank($1) }
         var result: [LiveScreenObservation] = []
         var covered: [CGRect] = []
+        let started = ContinuousClock.now
+        let limit = priority.isEmpty ? 2 : 4
         for proposal in candidates {
             guard !Task.isCancelled else { return [] }
-            guard covered.count < 2 else { break }
+            guard covered.count < limit, covered.count < 2 || started.duration(to: .now) < .milliseconds(110) else { break }
             var bounds = proposal.bounds.insetBy(dx: -max(42, proposal.bounds.width * 0.28), dy: -36)
             if proposal.role == .checkBox || proposal.role == .radioButton { bounds.size.width += 76 }
             if proposal.role == .radioButton {

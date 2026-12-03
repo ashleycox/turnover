@@ -4971,6 +4971,9 @@
     "Activate" : {
       "comment" : "Performs a control's usual action"
     },
+    "Activate with Return" : {
+      "comment" : "Activates a highlighted text-mode choice"
+    },
     "Activates Claude's focused menu item" : {
       "comment" : "A command, as the key list and keyboard help say it"
     },
@@ -5659,6 +5662,9 @@
           }
         }
       }
+    },
+    "Available actions are %@" : {
+      "comment" : "Introduces actions the recognised control currently offers"
     },
     "Back" : {
       "comment" : "A welcome page's button",
@@ -11326,6 +11332,12 @@
         }
       }
     },
+    "Inspect current control" : {
+      "comment" : "Reads the recognised control's details and its available actions"
+    },
+    "Inspects the current recognised control and reads its value, state and available actions" : {
+      "comment" : "A command, as the key list and keyboard help say it"
+    },
     "Install %@" : {
       "localizations" : {
         "ru" : {
@@ -16393,6 +16405,9 @@
           }
         }
       }
+    },
+    "O inspect current control" : {
+      "comment" : "A letter's command, as the TurnOver layer lists them"
     },
     "Object navigation" : {
       "comment" : "A group of commands in the key list",
@@ -26784,6 +26799,12 @@
         }
       }
     },
+    "Toggle" : {
+      "comment" : "Changes a checkbox with a verified pointer target"
+    },
+    "Toggle with Space" : {
+      "comment" : "Changes a highlighted text-mode checkbox"
+    },
     "Toggles bold and reports it" : {
       "comment" : "A command, as the key list and keyboard help say it",
       "localizations" : {
@@ -26904,6 +26925,9 @@
           }
         }
       }
+    },
+    "Try activating" : {
+      "comment" : "Requests a press only if the possible button can be verified"
     },
     "Try changing selection" : {
       "comment" : "Tries a modifier click in a possibly multi-select list"
@@ -30965,6 +30989,9 @@
         }
       }
     },
+    "available" : {
+      "comment" : "A previously disabled control can now be operated"
+    },
     "banner landmark" : {
       "comment" : "A web page's landmark",
       "localizations" : {
@@ -34688,6 +34715,9 @@
         }
       }
     },
+    "inspect current control" : {
+      "comment" : "A letter's command in the TurnOver layer (Command Control Comma)"
+    },
     "installed" : {
       "comment" : "A library plugin's state",
       "localizations" : {
@@ -36885,6 +36915,9 @@
           }
         }
       }
+    },
+    "magnifier" : {
+      "comment" : "The visible shape of an unlabelled icon"
     },
     "main landmark" : {
       "comment" : "A web page's landmark",
@@ -45881,6 +45914,9 @@
         }
       }
     },
+    "unlabelled" : {
+      "comment" : "The recognised control has no readable name"
+    },
     "unlabelled control" : {
       "comment" : "Spoken when the keyboard is on a control that the browser hides inside a button and that has no name TurnOver can read"
     },
@@ -46057,6 +46093,9 @@
           }
         }
       }
+    },
+    "value unknown" : {
+      "comment" : "The slider has no readable value or position"
     },
     "version %@" : {
       "comment" : "An application's version: %@ is the version",

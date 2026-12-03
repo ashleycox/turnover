@@ -6,11 +6,16 @@ import CoreGraphics
 package final class LiveScreenNavigation {
     package static var shared: LiveScreenNavigation { LiveScreenSession.shared.navigation }
 
-    package private(set) var currentID: UInt64?
+    package private(set) var currentID: UInt64? {
+        didSet {
+            if oldValue != currentID { cancelInspection() }
+        }
+    }
     private var popupID: UInt64?
     private var editingID: UInt64?
     private var adjustingID: UInt64?
     private var sessionGeneration = 0
+    private var inspection: Task<Void, Never>?
     private unowned let session: LiveScreenSession
 
     init(session: LiveScreenSession) { self.session = session }
@@ -41,8 +46,17 @@ package final class LiveScreenNavigation {
                                             nodes: nodes, keeping: choice, followKeyboardHighlight: followKeyboardHighlight)
         if let adjustingID, currentID != adjustingID { self.adjustingID = nil }
         guard editingID == nil, session.isCurrentWindow else { return }
-        if let item = current, former.map({ Self.words(for: $0) }) != Self.words(for: item) || former?.id != item.id {
-            report(item)
+        if let item = current {
+            if let former, Self.samePresentation(former, item) {
+                if inspection == nil {
+                    let change = Self.changedDetails(from: former, to: item)
+                    if change.value != nil || !change.states.isEmpty {
+                        speak(Self.arranged([("value", change.value.map { [$0] } ?? []), ("state", change.states)]))
+                    }
+                }
+            } else {
+                report(item)
+            }
         }
         Braille.refreshSoon()
     }
@@ -51,6 +65,7 @@ package final class LiveScreenNavigation {
         guard currentID == id, session.isCurrentWindow else { session.finishEditing(); return }
         editingID = id
         adjustingID = nil
+        cancelInspection()
         ArrowQuickNav.updateApplicability()
         Speech.speakMessage(String(localized: "editing", comment: "Recognised text field is ready to type into"))
         Braille.refreshSoon()
@@ -65,6 +80,7 @@ package final class LiveScreenNavigation {
 
     package func didEndSession() {
         sessionGeneration += 1
+        cancelInspection()
         currentID = nil
         popupID = nil
         editingID = nil
@@ -296,6 +312,31 @@ package final class LiveScreenNavigation {
         return true
     }
 
+    package func inspectCurrent(expectedID: UInt64? = nil) -> Bool {
+        guard isReading else { return false }
+        guard let current, expectedID == nil || current.id == expectedID else { return true }
+        cancelInspection()
+        let id = current.id
+        let generation = sessionGeneration
+        let readProtected = current.role == .passwordEdit
+        let session = self.session
+        inspection = Task { [weak self, weak session] in
+            let observation = readProtected ? nil : await session?.inspect(id: id)
+            guard !Task.isCancelled, let self else { return }
+            self.inspection = nil
+            guard self.sessionGeneration == generation, self.isReading, let item = self.current, item.id == id else { return }
+            let actions = self.actions(for: item).map(\.title)
+            self.speak(Self.inspectionWords(for: item, observed: observation, actions: actions))
+            Braille.refreshSoon()
+        }
+        return true
+    }
+
+    private func cancelInspection() {
+        inspection?.cancel()
+        inspection = nil
+    }
+
     package func toFocus() -> Bool {
         guard isReading else { return false }
         let items = activeItems
@@ -368,47 +409,75 @@ package final class LiveScreenNavigation {
 
     package func actionsMenu() -> Bool {
         guard isReading else { return false }
-        guard let current, Self.isTabStop(current) else {
+        guard let current else {
             Speech.speakMessage(String(localized: "no actions", comment: "No actions for this item"))
             return true
         }
         let id = current.id
-        let actions: [(String, LiveScreenAction)]
-        switch current.role {
+        let inspect = MenuItem(verbatim: String(localized: "Inspect current control",
+                                                comment: "Reads the recognised control's details and its available actions"), .action { [weak self] in
+            _ = self?.inspectCurrent(expectedID: id)
+        })
+        let items = actions(for: current).map { title, action in
+            MenuItem(verbatim: title, .action { [weak self] in
+                guard let self, self.isReading, self.currentID == id else { return }
+                self.session.perform(action, on: id)
+            })
+        }
+        TurnOverMenu.shared.openList("Actions", items: [inspect] + items)
+        return true
+    }
+
+    private func actions(for item: LiveScreenNode) -> [(title: String, action: LiveScreenAction)] {
+        Self.actionOptions(for: item, inPopup: popupID != nil, selection: extensionSupport(for: item))
+    }
+
+    package static func actionOptions(for item: LiveScreenNode, inPopup: Bool = false,
+                                      selection: LiveScreenSelectionSupport = .unavailable) -> [(title: String, action: LiveScreenAction)] {
+        guard isTabStop(item), !inPopup || isPopupItem(item) else { return [] }
+        if item.isKeyboardChoice {
+            if item.state.isFocused != true, item.observation.keyboardChoiceUsesSpace,
+               item.observation.hitRect != nil {
+                return [(String(localized: "Toggle", comment: "Changes a checkbox with a verified pointer target"), .activate)]
+            }
+            guard item.state.isFocused == true else { return [] }
+            if item.observation.keyboardChoiceUsesSpace {
+                return [(String(localized: "Toggle with Space", comment: "Changes a highlighted text-mode checkbox"), .activate)]
+            }
+            return [(String(localized: "Activate with Return", comment: "Activates a highlighted text-mode choice"), .activate)]
+        }
+        switch item.role {
+        case .image where item.observation.visualCandidateRole == .button:
+            return [(String(localized: "Try activating", comment: "Requests a press only if the possible button can be verified"), .activate)]
         case .slider:
-            actions = [(String(localized: "Increase", comment: "Increases a slider's value"), .adjust(increase: true)),
-                       (String(localized: "Decrease", comment: "Decreases a slider's value"), .adjust(increase: false))]
+            var actions: [(String, LiveScreenAction)] = []
+            if item.native?.supports(.adjust(increase: true)) == true || item.observation.slider?.movement(increase: true) != nil {
+                actions.append((String(localized: "Increase", comment: "Increases a slider's value"), .adjust(increase: true)))
+            }
+            if item.native?.supports(.adjust(increase: false)) == true || item.observation.slider?.movement(increase: false) != nil {
+                actions.append((String(localized: "Decrease", comment: "Decreases a slider's value"), .adjust(increase: false)))
+            }
+            return actions
         case .editableText, .searchField:
-            actions = [(String(localized: "Edit", comment: "Focuses a text field for editing"), .edit)]
-        case .listItem where current.isKeyboardChoice:
-            actions = [(String(localized: "Activate", comment: "Performs a control's usual action"), .activate)]
+            return [(String(localized: "Edit", comment: "Focuses a text field for editing"), .edit)]
         case .radioButton, .listItem, .tableRow, .tableCell:
             var choices = [(String(localized: "Select", comment: "Selects an item"), LiveScreenAction.select(extend: false))]
-            switch extensionSupport(for: current) {
+            switch selection {
             case .known:
                 choices.append((String(localized: "Change selection", comment: "Toggles an item in a multi-selection"), .select(extend: true)))
             case .possible:
                 choices.append((String(localized: "Try changing selection", comment: "Tries a modifier click in a possibly multi-select list"), .select(extend: true)))
             case .unavailable: break
             }
-            if extensionSupport(for: current) != .unavailable, current.observation.hitRect != nil,
-               current.native?.supports(.select(extend: true)) != true {
+            if selection != .unavailable, item.observation.hitRect != nil, item.native?.supports(.select(extend: true)) != true {
                 choices.append((String(localized: "Change selection using Control",
                                        comment: "Toggles an item with Control in a list that expects that modifier"),
                                 .extendSelectionWithControl))
             }
-            actions = choices
+            return choices
         default:
-            actions = [(String(localized: "Activate", comment: "Performs a control's usual action"), .activate)]
+            return [(String(localized: "Activate", comment: "Performs a control's usual action"), .activate)]
         }
-        let items = actions.map { title, action in
-            MenuItem(verbatim: title, .action { [weak self] in
-                guard let self, self.isReading, self.currentID == id else { return }
-                self.session.perform(action, on: id)
-            })
-        }
-        TurnOverMenu.shared.openList("Actions", items: items)
-        return true
     }
 
     private func extensionSupport(for item: LiveScreenNode) -> LiveScreenSelectionSupport {
@@ -543,28 +612,95 @@ package final class LiveScreenNavigation {
         return (current.id, Self.words(for: current), current.role)
     }
 
+    private func speak(_ words: [String]) {
+        guard !words.isEmpty else { return }
+        Speech.asSource("live screen recognition") { Speech.speakPrivate(words.joined(separator: ", ")) }
+    }
+
     private func report(_ item: LiveScreenNode) {
-        let words = Self.words(for: item).joined(separator: ", ")
-        Speech.asSource("live screen recognition") { Speech.speakPrivate(words) }
+        speak(Self.words(for: item))
         Braille.recognizedItemChanged()
         if item.label.isEmpty { session.refineIcon(id: item.id) }
+    }
+
+    private static func roleDescription(for node: LiveScreenNode) -> String {
+        if node.role == .image, node.observation.visualCandidateRole == .button {
+            return String(localized: "possible button", comment: "A visual icon that may respond to activation")
+        }
+        return node.role.displayString
+    }
+
+    private static func arranged(_ pieces: [(String, [String])]) -> [String] {
+        Speech.arranged(pieces, by: config.presentation.verbosity(for: AppRequest.frontApp?.bundleIdentifier))
     }
 
     private static func words(for node: LiveScreenNode) -> [String] {
         let label = Speech.withoutIconGlyphs(node.label)
         var pieces: [(String, [String])] = []
         if !label.isEmpty { pieces.append(("name", [label])) }
-        if node.role == .image, node.observation.visualCandidateRole == .button {
-            pieces.append(("role", [String(localized: "possible button", comment: "A visual icon that may respond to activation")]))
-        } else if node.role != .staticText, node.role != .unknown {
-            pieces.append(("role", [node.role.displayString]))
+        if node.role != .staticText, node.role != .unknown {
+            pieces.append(("role", [roleDescription(for: node)]))
         }
         let details = details(of: node)
         if let value = details.value { pieces.append(("value", [value])) }
         pieces.append(("state", details.states))
-        let bundle = AppRequest.frontApp?.bundleIdentifier
-        let words = Speech.arranged(pieces, by: config.presentation.verbosity(for: bundle))
+        let words = arranged(pieces)
         return words.isEmpty ? [String(localized: "item", comment: "Recognised item with no readable name or role")] : words
+    }
+
+    private static func samePresentation(_ first: LiveScreenNode, _ second: LiveScreenNode) -> Bool {
+        first.id == second.id && first.surface == second.surface && first.role == second.role &&
+            first.label == second.label && first.observation.visualCandidateRole == second.observation.visualCandidateRole
+    }
+
+    package static func changedDetails(from previous: LiveScreenNode, to current: LiveScreenNode)
+        -> (value: String?, states: [String]) {
+        guard samePresentation(previous, current) else { return (nil, []) }
+        let old = details(of: previous)
+        let new = details(of: current)
+        var changedStates = new.states.filter { !old.states.contains($0) && $0 != unknownState }
+        if previous.state.isEnabled == false, current.state.isEnabled == true {
+            changedStates.append(String(localized: "available", comment: "A previously disabled control can now be operated"))
+        }
+        return (new.value != old.value ? new.value : nil, changedStates)
+    }
+
+    package static func inspectionWords(for item: LiveScreenNode, observed: LiveScreenObservation? = nil,
+                                       actions: [String]) -> [String] {
+        var observation = observed ?? item.observation
+        if observation.label.isEmpty { observation.label = item.label }
+        if item.role == .passwordEdit {
+            observation = item.observation
+        }
+        let current = LiveScreenNode(id: item.id, parentID: item.parentID, observation: observation,
+                                     native: item.native, surface: item.surface)
+        let label = Speech.withoutIconGlyphs(current.label)
+        var words: [String] = []
+        if !label.isEmpty { words.append(label) }
+        else if current.role != .staticText, current.role != .unknown {
+            words.append(String(localized: "unlabelled", comment: "The recognised control has no readable name"))
+        }
+        words.append(roleDescription(for: current))
+        let details = details(of: current)
+        if let value = details.value { words.append(value) }
+        else if current.role == .slider {
+            words.append(String(localized: "value unknown", comment: "The slider has no readable value or position"))
+        }
+        words.append(contentsOf: details.states)
+        if !actions.isEmpty {
+            words.append(String(localized: "Available actions are \(ListFormatter.localizedString(byJoining: actions))",
+                                comment: "Introduces actions the recognised control currently offers"))
+        } else if item.isKeyboardChoice, item.state.isEnabled != false, item.state.isFocused != true {
+            words.append(String(localized: "Use Up or Down to highlight the choice before activating it.",
+                                comment: "The recognised menu item can only activate when the application highlights it"))
+        } else {
+            words.append(String(localized: "no actions", comment: "No actions for this item"))
+        }
+        return words
+    }
+
+    private static var unknownState: String {
+        String(localized: "state unknown", comment: "A recognised control's state could not be read from the screen")
     }
 
     /// Values and states explicitly observed. Native speech defaults for absent flags would invent visual states.
@@ -587,7 +723,7 @@ package final class LiveScreenNavigation {
             default: states.append(checked ? State.checked.displayString : State.checked.negativeDisplayString)
             }
         } else if [.checkBox, .switchControl, .toggleButton].contains(role) || (role == .radioButton && state.isSelected == nil) {
-            states.append(String(localized: "state unknown", comment: "A recognised control's state could not be read from the screen"))
+            states.append(unknownState)
         }
         if let selected = state.isSelected, role != .radioButton || state.isChecked == nil {
             states.append(selected ? State.selected.displayString : State.selected.negativeDisplayString)

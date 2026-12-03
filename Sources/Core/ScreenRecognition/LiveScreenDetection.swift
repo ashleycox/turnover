@@ -44,12 +44,13 @@ nonisolated package enum LiveScreenDetection {
                                                    detector: LiveScreenControlDetector? = nil) async
         -> (observations: [LiveScreenObservation], fastScan: ScanTimings) {
         let result = scan(image, frame: frame, popupAnchor: popupAnchor, findDetail: includeDetail || detector != nil)
+        let plan = LiveScreenDetailPlan(frame: frame, suggested: result.detailAreas)
         guard let transform = LiveScreenPixelTransform(
             pixels: CGRect(x: 0, y: 0, width: image.width, height: image.height), points: frame
         ) else { return (result.observations, result.timings) }
         var observations = result.observations
         if includeDetail {
-            for area in result.detailAreas {
+            for area in plan.local {
                 guard !Task.isCancelled else { return ([], result.timings) }
                 guard let rect = transform.pixelCrop(forScreenRect: area), let crop = image.cropping(to: rect) else { continue }
                 let bounds = transform.screenRect(forPixels: rect)
@@ -61,7 +62,7 @@ nonisolated package enum LiveScreenDetection {
         }
         if let detector, popupAnchor == nil {
             let guided = await LiveScreenControlFusion.reread(using: detector, image: image, frame: frame,
-                                                              areas: result.detailAreas, existing: observations, previousToggles: [])
+                                                              plan: plan, existing: observations, previousToggles: [])
             observations = LiveScreenDetail.merge(observations, adding: guided)
         }
         return (observations, result.timings)

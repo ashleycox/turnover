@@ -68,11 +68,14 @@ nonisolated package struct LiveScreenObservation: Sendable, Equatable {
     package var keyboardChoiceIndex: Int? = nil
     /// A role proposed by the detector at a visually corroborated mark. Input needs its own evidence.
     package var visualCandidateRole: Role? = nil
+    /// Independent recognition of a specific glyph shape can support a deliberate hover check.
+    package var hasRecognisedSymbol: Bool = false
 
     package init(role: Role, label: String, bounds: CGRect, hitRect: CGRect? = nil,
                  state: LiveScreenState = .init(), value: LiveScreenValue? = nil, key: String? = nil,
                  parentKey: String? = nil, slider: LiveScreenSlider? = nil, multiSelect: Bool? = nil,
-                 evidenceRect: CGRect? = nil, keyboardChoiceUsesSpace: Bool = false, keyboardChoiceIndex: Int? = nil, visualCandidateRole: Role? = nil) {
+                 evidenceRect: CGRect? = nil, keyboardChoiceUsesSpace: Bool = false, keyboardChoiceIndex: Int? = nil,
+                 visualCandidateRole: Role? = nil, hasRecognisedSymbol: Bool = false) {
         self.role = role
         self.label = label
         self.bounds = bounds
@@ -87,6 +90,7 @@ nonisolated package struct LiveScreenObservation: Sendable, Equatable {
         self.keyboardChoiceUsesSpace = keyboardChoiceUsesSpace
         self.keyboardChoiceIndex = keyboardChoiceIndex
         self.visualCandidateRole = visualCandidateRole
+        self.hasRecognisedSymbol = hasRecognisedSymbol
     }
 }
 

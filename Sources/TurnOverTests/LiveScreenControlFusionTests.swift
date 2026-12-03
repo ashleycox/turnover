@@ -32,6 +32,41 @@ func liveScreenControlFusionTests() {
               "the missed sibling is already visually verified in the same group")
     }
 
+    test("live recognition: an isolated magnifier has a reading hint at both scales") {
+        let frame = CGRect(x: 0, y: 0, width: 96, height: 72)
+        let hint = CGRect(x: 25, y: 17, width: 31, height: 29)
+        let proposal = LiveScreenControlDetector.Proposal(role: .button, bounds: hint, confidence: 0.7)
+        for scale: CGFloat in [1, 2] {
+            for (paper, ink) in [(0.93, 0.18), (0.17, 0.02)] {
+                guard let context = CGContext(data: nil, width: Int(frame.width * scale), height: Int(frame.height * scale),
+                                              bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                    return check(false, "create the symbol image")
+                }
+                context.translateBy(x: 0, y: frame.height * scale)
+                context.scaleBy(x: scale, y: -scale)
+                context.setFillColor(gray: paper, alpha: 1)
+                context.fill(frame)
+                context.setStrokeColor(gray: ink, alpha: 1)
+                context.setLineWidth(2)
+                context.strokeEllipse(in: CGRect(x: 31, y: 22, width: 15, height: 15))
+                guard let ring = context.makeImage() else { return check(false, "draw the unadorned ring") }
+                check(LiveScreenGlyphCandidates.read([proposal], image: ring, frame: frame, existing: []).isEmpty,
+                      "an isolated ring gives insufficient evidence")
+                context.move(to: CGPoint(x: 44.5, y: 35.5))
+                context.addLine(to: CGPoint(x: 50, y: 41))
+                context.strokePath()
+                guard let image = context.makeImage() else { return check(false, "draw the magnifier") }
+                let candidates = LiveScreenGlyphCandidates.read([proposal], image: image, frame: frame, existing: [])
+                expect(candidates.count, 1)
+                expect(candidates.first?.role, .image)
+                expect(candidates.first?.visualCandidateRole, .button)
+                expect(candidates.first?.hitRect, nil)
+                check(candidates.first?.hasRecognisedSymbol == true, "the silhouette can support a later hover check")
+            }
+        }
+    }
+
     test("live recognition: aligned borderless glyphs are readable at both backing scales") {
         let frame = CGRect(x: -25, y: 12, width: 146, height: 104)
         let row = (0..<3).map { CGRect(x: -10 + 27 * $0, y: 27, width: 22, height: 22) }

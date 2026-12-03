@@ -13,18 +13,30 @@ python3 Tools/screen-recognition/run-live-fixture.py "$build/release/turnover-co
 
 Canvas mode draws its controls in one AppKit view with no actionable accessibility children. Native mode uses AppKit controls. Hybrid mode adds a real AppKit button to the canvas. Each mode has two windows in the same process. Use `--dark` to repeat a trial with dark appearance or `--check radio` to replay one check.
 
-Glyph mode draws a row of unlabelled icons, including a decorative copy of an actionable glyph. Use the model compiled into the local developer app:
+Glyph mode draws a row of unlabelled icons, a separate search glyph, and a decorative copy of an actionable glyph. Use the model compiled into the local developer app:
 
 ```sh
 python3 Tools/screen-recognition/run-live-fixture.py "$build/release/turnover-coretest" --mode glyphs \
   --control-model "$build/TurnOver Developer.app/Contents/Resources/VisualControls.mlmodelc"
 ```
 
-The glyph trial checks that both marks are navigable with no click target before activation. A real toolbar glyph draws a hover background, receives exactly one click after the hover, and retains the reading cursor. The decorative glyph draws no hover background. The probe requests activation and checks that TurnOver refuses it without sending a click. Run this case in the default light appearance.
+The glyph trial checks that the marks are navigable with no click target before activation. A toolbar glyph and
+the separate search glyph each draw a hover background, receive exactly one click after the hover, and keep the
+reading cursor. The decorative glyph draws no hover background. TurnOver refuses its requested activation
+without sending a click. Run this case in the default light appearance.
 
 The canvas and hybrid resize check moves the same window, changes the size and letterboxing of its drawn guest surface, and restores its original size. It checks that TurnOver retains the reading cursor, publishes the new target bounds, and delivers one click and one observed checkbox change at the new position.
 
+Run `--check inspection` in canvas or hybrid mode to verify the inspector on a recognised slider and checkbox.
+The probe checks that it reads the displayed value and available actions privately, keeps the reading cursor, and
+drops a pending result when navigation moves to another control. It also checks that the pointer stays in place
+and the fixture receives no input.
+
 The wrapper reports the path of each trial’s output. `ledger.json` contains window identities and observable control state, with window-specific action receipts. `probe.txt` contains the probe assertions and timings. The application writes its ledger atomically and acknowledges control requests with `lastCommand`. Event receipts use `uptimeNanoseconds` from the same boot clock available to the probe.
+
+## Foreground checks on 3 December 2026
+
+On arm64 macOS 27.2.1, the canvas probe published its first tree in 1,266 ms. The checkbox announcement arrived 1,413 ms after the activation command and 1,122 ms after the fixture recorded the checked state. Displayed and estimated slider updates took 495 ms and 476 ms respectively. The same run passed the dynamic popup, list selection, radio, inspection, text editing, resize and stale-target checks. The glyph probe sent one click each to a toolbar icon and an isolated magnifier after hover verification. The matching decorative mark received no click.
 
 ## Inspect the drawing without opening a live window
 

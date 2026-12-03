@@ -52,11 +52,13 @@ package actor LiveScreenControlDetector {
     }
 
     package func proposals(in image: CGImage, frame: CGRect, priorityAreas: [CGRect] = [],
-                           tileLimit: Int = 4, minimumConfidence: Float = 0.35) -> [Proposal] {
+                           tileLimit: Int = 4, minimumConfidence: Float = 0.35,
+                           precision: Bool = false) -> [Proposal] {
         guard !Task.isCancelled, let model = loadedModel() else { return [] }
         let pixels = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         guard let transform = LiveScreenPixelTransform(pixels: pixels, points: frame) else { return [] }
-        let tiles = Self.tiles(in: pixels, transform: transform, priorityAreas: priorityAreas, limit: max(0, tileLimit))
+        let tiles = Self.tiles(in: pixels, transform: transform, priorityAreas: priorityAreas,
+                               limit: max(0, tileLimit), precision: precision)
         var proposed: [Proposal] = []
         let request = VNCoreMLRequest(model: model)
         request.imageCropAndScaleOption = .scaleFill
@@ -83,6 +85,10 @@ package actor LiveScreenControlDetector {
                 proposed.append(Proposal(role: output.role, bounds: transform.screenRect(forPixels: box), confidence: output.confidence))
             }
         }
+        return Self.merged(proposed)
+    }
+
+    nonisolated static func merged(_ proposed: [Proposal]) -> [Proposal] {
         var kept: [Proposal] = []
         for item in proposed.sorted(by: { $0.confidence > $1.confidence }) {
             guard !kept.contains(where: { $0.role == item.role && LiveScreenControlFusion.overlaps($0.bounds, item.bounds) }) else { continue }
@@ -158,10 +164,11 @@ package actor LiveScreenControlDetector {
     }
 
     private static func tiles(in pixels: CGRect, transform: LiveScreenPixelTransform,
-                              priorityAreas: [CGRect], limit: Int) -> [CGRect] {
+                              priorityAreas: [CGRect], limit: Int, precision: Bool) -> [CGRect] {
         guard limit > 0 else { return [] }
         let scale = min(pixels.width / transform.points.width, pixels.height / transform.points.height)
-        let edge = min(576, max(320, (300 * scale).rounded()))
+        let edge = precision ? min(352, max(184, (168 * scale).rounded()))
+            : min(576, max(320, (300 * scale).rounded()))
         let width = min(edge, pixels.width)
         let height = min(edge, pixels.height)
 
@@ -185,6 +192,7 @@ package actor LiveScreenControlDetector {
                 if ordered.count == limit { return ordered }
             }
         }
+        if precision { return ordered }
         var remaining = offsets(length: pixels.height, tile: height).flatMap { y in
             offsets(length: pixels.width, tile: width).map { x in alignedTile(x: x, y: y) }
         }.filter { !ordered.contains($0) }

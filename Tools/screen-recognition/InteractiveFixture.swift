@@ -32,7 +32,8 @@ private enum Layout {
         Glyph(name: "Folder", symbol: "folder", bounds: CGRect(x: 72, y: 27, width: 26, height: 26), actionable: true),
         Glyph(name: "Preview", symbol: "play.fill", bounds: CGRect(x: 104, y: 27, width: 26, height: 26), actionable: true),
         Glyph(name: "Decoration", symbol: "magnifyingglass", bounds: CGRect(x: 136, y: 27, width: 26, height: 26), actionable: false),
-        Glyph(name: "Refresh", symbol: "arrow.clockwise", bounds: CGRect(x: 168, y: 27, width: 26, height: 26), actionable: true)
+        Glyph(name: "Refresh", symbol: "arrow.clockwise", bounds: CGRect(x: 168, y: 27, width: 26, height: 26), actionable: true),
+        Glyph(name: "Isolated Search", symbol: "magnifyingglass", bounds: CGRect(x: 375, y: 168, width: 26, height: 26), actionable: true)
     ]
 
     static func menuRow(_ index: Int) -> CGRect {

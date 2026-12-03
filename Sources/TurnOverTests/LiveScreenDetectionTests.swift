@@ -3,6 +3,30 @@ import CoreGraphics
 import TurnOverCore
 
 func liveScreenDetectionTests() {
+    test("live screen detail prioritises the current control and local changes") {
+        let frame = CGRect(x: -900, y: 120, width: 720, height: 460)
+        let focus = CGRect(x: -740, y: 202, width: 26, height: 24)
+        let change = CGRect(x: -400, y: 295, width: 100, height: 34)
+        let layout = CGRect(x: -685, y: 410, width: 168, height: 90)
+        let plan = LiveScreenDetailPlan(frame: frame, suggested: [layout], focus: focus,
+                                        changes: [frame, change, change.insetBy(dx: 7, dy: 2)])
+        expect(plan.local, [layout])
+        expect(plan.precision, [focus.insetBy(dx: -28, dy: -22), change.insetBy(dx: -28, dy: -22), layout])
+        expect(plan.contextual, plan.precision)
+        check(plan.precision.allSatisfy { frame.contains($0) }, "a full redraw adds no targeted crop")
+    }
+
+    test("live screen inspection requires a unique observation of the same control") {
+        let bounds = CGRect(x: -110, y: 23, width: 90, height: 22)
+        let original = LiveScreenObservation(role: .slider, label: "Balance", bounds: bounds, value: .approximatePosition(0.4))
+        let changed = LiveScreenObservation(role: .slider, label: "Balance", bounds: bounds,
+                                            value: .approximatePosition(0.6))
+        let replacement = LiveScreenObservation(role: .slider, label: "Volume", bounds: bounds)
+        expect(LiveScreenInspection.matching(original, in: [replacement, changed])?.value, .approximatePosition(0.6))
+        check(LiveScreenInspection.matching(original, in: [changed, changed]) == nil, "ambiguous readings are withheld")
+        check(LiveScreenInspection.matching(original, in: [replacement]) == nil, "a different label cannot replace the target")
+    }
+
     test("live screen detection: long repeating texture gets a bounded contour image") {
         func raster(_ pattern: CGRect) -> CGImage? {
             guard let context = CGContext(data: nil, width: 640, height: 640, bitsPerComponent: 8,
