@@ -26,6 +26,8 @@ final class LiveScreenTrial {
             }
 
             let windowID: CGWindowID
+            let bounds: CGRect
+            let screenPreview: CGRect
             let state: State
         }
 
@@ -112,7 +114,7 @@ final class LiveScreenTrial {
 
         let mode = try ledger().mode
         let checks = ["checkbox"] + (mode == "canvas" ? [] : ["native"]) +
-            (mode == "native" ? [] : ["popup", "list", "radio", "volume", "balance", "editing"]) + ["window"]
+            (mode == "native" ? [] : ["popup", "list", "radio", "volume", "balance", "editing", "resize"]) + ["window"]
         if let selected, !checks.contains(selected) {
             throw Failure("Available checks in \(mode): \(checks.joined(separator: ", ")).")
         }
@@ -130,6 +132,7 @@ final class LiveScreenTrial {
             case "volume": try await checkSlider("Volume", value: "42%")
             case "balance": try await checkSlider("Balance", value: nil)
             case "editing": try await checkEditing()
+            case "resize": try await checkResize()
             case "window": try await checkWindowSwitch()
             default: break
             }
@@ -300,6 +303,64 @@ final class LiveScreenTrial {
         print("PASS focus was verified and retired, typing reached only its field.")
     }
 
+    private func checkResize() async throws {
+        let target = try focus("Preview", .checkBox)
+        let original = try primaryWindow()
+        try await command("move", window: "primary")
+        let moved = try primaryWindow()
+        guard moved.windowID == original.windowID, moved.bounds.origin != original.bounds.origin,
+              moved.bounds.size == original.bounds.size else {
+            throw Failure("The fixture did not move the same window.")
+        }
+        try await verifyPreview(target.id, in: moved, after: "the window moved")
+        print("PASS the reading cursor stayed on Preview after moving the window.")
+
+        try await command("resizeGuest", window: "primary")
+        let resized = try primaryWindow()
+        guard resized.windowID == moved.windowID, resized.bounds.size != moved.bounds.size,
+              !resized.screenPreview.intersects(moved.screenPreview) else {
+            throw Failure("The letterboxed guest did not move Preview out of its old hit region.")
+        }
+        try await verifyPreview(target.id, in: resized, after: "the letterboxed guest resized")
+
+        let before = try ledger().events.last?.sequence ?? 0
+        _ = navigation.activate()
+        try await until("A click reached the resized Preview and TurnOver observed its new state") {
+            let current = try self.ledger()
+            let expected = !resized.state.preview
+            return current.windows["primary"]?.state.preview == expected &&
+                self.node("Preview", .checkBox)?.state.isChecked == expected &&
+                current.events.contains { $0.sequence > before && $0.window == "primary" &&
+                    $0.control == "preview" && $0.kind == "toggle" && $0.value == String(expected) }
+        }
+        let receipts = try ledger().events.filter { $0.sequence > before }
+        guard receipts.filter({ $0.control == "preview" && $0.kind == "toggle" }).count == 1,
+              receipts.filter({ $0.window == "primary" && $0.kind == "pointerDown" }).count == 1,
+              receipts.filter({ $0.window == "primary" && $0.kind == "pointerUp" }).count == 1,
+              navigation.currentID == target.id else {
+            throw Failure("The action after resizing did not produce one pointer click at the retained control.")
+        }
+        print("PASS the letterboxed guest retained focus and received one click at Preview's new position.")
+
+        try await command("restoreGuest", window: "primary")
+        let restored = try primaryWindow()
+        guard restored.windowID == moved.windowID, restored.bounds == moved.bounds,
+              restored.screenPreview == moved.screenPreview else {
+            throw Failure("The fixture did not restore the guest's original size and target geometry.")
+        }
+        try await verifyPreview(target.id, in: restored, after: "the guest size was restored")
+    }
+
+    private func verifyPreview(_ id: UInt64, in window: Ledger.Window, after transition: String) async throws {
+        try await until("Preview geometry updated after \(transition)") {
+            guard let hit = self.node("Preview", .checkBox)?.observation.hitRect else { return false }
+            return window.screenPreview.insetBy(dx: -2, dy: -2).contains(CGPoint(x: hit.midX, y: hit.midY))
+        }
+        guard node("Preview", .checkBox)?.id == id, navigation.currentID == id else {
+            throw Failure("The reading cursor left Preview after \(transition). Tree: \(summary()).")
+        }
+    }
+
     private func checkWindowSwitch() async throws {
         let old = try focus("Preview", .checkBox)
         let before = try ledger().events.filter { $0.control == "preview" }.count
@@ -343,10 +404,12 @@ final class LiveScreenTrial {
         throw Failure("\(description) timed out. Recent speech: \(tail). Tree: \(summary()).")
     }
 
-    private func primaryState() throws -> Ledger.Window.State {
-        guard let state = try ledger().windows["primary"]?.state else { throw Failure("Primary fixture window disappeared.") }
-        return state
+    private func primaryWindow() throws -> Ledger.Window {
+        guard let window = try ledger().windows["primary"] else { throw Failure("Primary fixture window disappeared.") }
+        return window
     }
+
+    private func primaryState() throws -> Ledger.Window.State { try primaryWindow().state }
 
     private func summary() -> String {
         session.nodes.prefix(24).map { "\($0.label) (\($0.role.rawValue))" }.joined(separator: ", ")

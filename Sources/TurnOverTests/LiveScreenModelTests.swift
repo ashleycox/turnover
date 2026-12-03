@@ -1,8 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CoreGraphics
+import Foundation
 import TurnOverCore
 
 func liveScreenModelTests() {
+    test("live screen tree: a uniquely named control keeps its ID through a viewport resize") {
+        let oldFrame = CGRect(x: -500, y: 25, width: 640, height: 400)
+        let newFrame = CGRect(x: -730, y: 110, width: 920, height: 630)
+        var next: UInt64 = 0
+        func checkBox(_ label: String, x: CGFloat, y: CGFloat) -> LiveScreenTree.Candidate {
+            let hit = CGRect(x: x, y: y, width: 18, height: 18)
+            return .init(observation: .init(role: .checkBox, label: label, bounds: hit.insetBy(dx: -4, dy: 0),
+                                            hitRect: hit), surface: 7)
+        }
+        let older = LiveScreenTree.update([], with: [checkBox("Preview", x: -455, y: 150)], nextID: &next)
+        let target = checkBox("Preview", x: -595, y: 330)
+        let resize = LiveScreenTree.Resize(surface: 7, from: oldFrame, to: newFrame)
+        let updated = LiveScreenTree.update(older, with: [target],
+                                            displacement: CGPoint(x: -230, y: 85), resize: resize, nextID: &next)
+        expect(updated.first?.id, older.first?.id)
+        expect(updated.first?.observation.hitRect, CGRect(x: -595, y: 330, width: 18, height: 18))
+        let duplicated = LiveScreenTree.update(older, with: [target, checkBox("Preview", x: -388, y: 351)],
+                                               displacement: CGPoint(x: -230, y: 85), resize: resize, nextID: &next)
+        check(!duplicated.contains { $0.id == older.first?.id }, "a same-named replacement cannot inherit this identity")
+    }
     func candidate(_ role: Role, _ label: String, y: CGFloat, surface: CGWindowID = 1,
                    key: String? = nil, parent: String? = nil) -> LiveScreenTree.Candidate {
         .init(observation: LiveScreenObservation(role: role, label: label,
@@ -62,6 +83,39 @@ func liveScreenModelTests() {
         let point = CGPoint(x: 100, y: 100)
         check(LiveScreenWindow.receives(point, window: 1, in: [dock, target]), "passive Dock container")
         check(!LiveScreenWindow.receives(point, window: 1, in: [dock, panel, target]), "the Dock panel still gets the click")
+    }
+
+    test("live screen: capture metadata accepts a rectangle dictionary and an NSValue") {
+        let rect = CGRect(x: 20.25, y: 12.5, width: 440, height: 246)
+        expect(LiveScreenPixelTransform.rectangle(from: rect.dictionaryRepresentation), rect)
+        expect(LiveScreenPixelTransform.rectangle(from: NSValue(rect: rect)), rect)
+        expect(LiveScreenPixelTransform.rectangle(from: ["width": 440]), nil)
+    }
+
+    test("live screen: a cropped capture maps through padding and fractional backing pixels") {
+        let buffer = CGSize(width: 1200, height: 900)
+        let bounds = CGRect(x: -920, y: -144, width: 800, height: 600)
+        let content = CGRect(x: 62.5, y: 31.25, width: 600, height: 450)
+        let transform = LiveScreenPixelTransform(contentRect: content, scaleFactor: 1.5, contentScale: 0.75,
+                                                 bufferSize: buffer, screenBounds: bounds)
+        expect(transform?.completePixels(in: buffer), CGRect(x: 94, y: 47, width: 899, height: 674))
+        let glyph = CGRect(x: 206.25, y: 103.125, width: 18, height: 18)
+        expect(transform?.screenRect(forPixels: glyph), CGRect(x: -820, y: -94, width: 16, height: 16))
+        let hit = CGRect(x: -824, y: -96, width: 16, height: 20)
+        expect(transform?.pixelCrop(forScreenRect: hit), CGRect(x: 201, y: 100, width: 19, height: 24))
+        expect(transform?.pixelCrop(forScreenRect: CGRect(x: -930, y: -150, width: 5, height: 5)), nil)
+    }
+
+    test("live screen: a clipped capture and metadata from before a resize are rejected") {
+        let buffer = CGSize(width: 1200, height: 900)
+        let bounds = CGRect(x: -920, y: -144, width: 800, height: 600)
+        let content = CGRect(x: 62.5, y: 31.25, width: 600, height: 450)
+        let clipped = content.offsetBy(dx: 145, dy: 0)
+        check(LiveScreenPixelTransform(contentRect: clipped, scaleFactor: 1.5, contentScale: 0.75,
+                                      bufferSize: buffer, screenBounds: bounds) == nil, "padding cannot cover missing window content")
+        let resized = CGRect(origin: bounds.origin, size: CGSize(width: 840, height: 630))
+        check(LiveScreenPixelTransform(contentRect: content, scaleFactor: 1.5, contentScale: 0.75,
+                                      bufferSize: buffer, screenBounds: resized) == nil, "same aspect ratio with stale capture scale")
     }
 
     test("live screen: a slider moves from its observed thumb and stops at either end") {

@@ -41,6 +41,10 @@ package final class LiveScreenSession {
     private var recognized: [CGWindowID: [LiveScreenTree.Candidate]] = [:]
     private var previousVisual: [CGWindowID: [LiveScreenObservation]] = [:]
     private var analysis: Task<Void, Never>?
+    private var detailTask: Task<Void, Never>?
+    private var pendingDetail: Detail?
+    private var detailed: Detail?
+    private var detailStartedAt: ContinuousClock.Instant?
     private var actionTask: Task<Void, Never>?
     private var followup: Task<Void, Never>?
     private var captionTask: Task<Void, Never>?
@@ -144,6 +148,11 @@ package final class LiveScreenSession {
         previousVisual.removeAll()
         analysis?.cancel()
         analysis = nil
+        detailTask?.cancel()
+        detailTask = nil
+        pendingDetail = nil
+        detailed = nil
+        detailStartedAt = nil
         actionTask?.cancel()
         actionTask = nil
         followup?.cancel()
@@ -224,9 +233,15 @@ package final class LiveScreenSession {
         streams[window.id] = Task { [weak self] in
             do {
                 let stream = try await capture.open()
+                var resize = LiveScreenCapture.ResizePolicy()
                 for await frame in capture.frames {
                     guard !Task.isCancelled, let self, cycle == self.generation else { break }
                     self.receive(frame)
+                    if let sizing = frame.streamSize,
+                       let size = resize.update(for: sizing, at: frame.receivedAt) {
+                        // The current stream continues if changing its output configuration fails.
+                        try? await capture.updateSize(of: stream, to: size)
+                    }
                 }
                 capture.finish()
                 try? await stream.stopCapture()
@@ -248,13 +263,24 @@ package final class LiveScreenSession {
 
     private func analyseNext() {
         guard analysis == nil, let main = primary else { return }
+        if let pending = pendingDetail {
+            pendingDetail = nil
+            if pending.frame.window == main, let current = publishedFrames[main.id],
+               popupOpenerID == nil, actionIntent == nil, editingID == nil {
+                applyDetail(pending, to: current)
+                return
+            }
+        }
         let preferred = overlay?.id ?? main.id
         guard let frame = pendingFrames.removeValue(forKey: preferred) ?? pendingFrames.removeValue(forKey: main.id) else { return }
         let cycle = generation
         let isPrimary = frame.window.id == main.id
         let anchor = popupOpenerID.flatMap { id in nodes.first { $0.id == id }?.bounds }
         let previousFrame = publishedFrames[frame.window.id]
-        let unchanged = previousFrame?.window == frame.window
+        let unchanged = previousFrame.map {
+            $0.window == frame.window && $0.imageBounds == frame.imageBounds &&
+                $0.image.width == frame.image.width && $0.image.height == frame.image.height
+        } ?? false
         let includeAX = isPrimary &&
             (refreshAX || !unchanged || nativeReadAt.map { $0.duration(to: .now) > .milliseconds(500) } != false)
         let previousAX = lastNative
@@ -265,10 +291,16 @@ package final class LiveScreenSession {
         // Dirty rectangles describe one frame transition. A coalesced or separately captured frame needs a full scan.
         let consecutive = previousFrame?.sequence.map { frame.sequence == $0 + 1 } == true
         let patch = unchanged && consecutive && anchor == nil ? scanRegion(for: frame) : nil
+        let previousToggles = unchanged ? previousVisual[frame.window.id, default: []]
+            .compactMap(LiveScreenDetection.ToggleReference.init) : []
+        let findDetail = isPrimary && patch == nil && anchor == nil && detailTask == nil && editingID == nil &&
+            actionIntent == nil && (detailStartedAt.map { $0.duration(to: .now) >= .seconds(1) } ?? true)
+        let detail = isPrimary && unchanged ? detailed : nil
         if includeAX { refreshAX = false; nativeReadAt = .now }
         analysis = Task { [weak self] in
             let result = await Self.analyse(frame, popupAnchor: anchor, patch: patch,
-                                            native: includeAX ? nil : (isPrimary ? previousAX : []))
+                                            native: includeAX ? nil : (isPrimary ? previousAX : []),
+                                            previousToggles: previousToggles, detail: detail, findDetail: findDetail)
             guard let self, !Task.isCancelled, cycle == self.generation else { return }
             self.analysis = nil
             if !self.privateScreen, NSWorkspace.shared.frontmostApplication?.processIdentifier == frame.window.pid,
@@ -278,17 +310,30 @@ package final class LiveScreenSession {
                     CGPoint(x: frame.window.bounds.minX - $0.window.bounds.minX,
                             y: frame.window.bounds.minY - $0.window.bounds.minY)
                 } ?? .zero
-                if isPrimary { self.lastNative = result.native; self.primary = frame.window }
+                if isPrimary {
+                    self.lastNative = result.native
+                    self.primary = frame.window
+                    if !unchanged { self.detailed = nil }
+                }
                 self.recognized[frame.window.id] = result.nodes
                 self.previousVisual[frame.window.id] = result.visual
                 self.publishedFrames[frame.window.id] = frame
                 self.removeChangedCaptions(in: frame)
-                self.publish(displacement: displacement)
+                let oldBounds = previousFrame?.window.bounds
+                let resized = oldBounds.flatMap { bounds -> LiveScreenTree.Resize? in
+                    bounds.size == frame.window.bounds.size ? nil :
+                        LiveScreenTree.Resize(surface: frame.window.id, from: bounds, to: frame.window.bounds)
+                }
+                if resized != nil { self.queuedAction = nil }
+                self.publish(displacement: displacement, resize: resized)
                 if let editing = self.editingID, isPrimary,
                    self.nodes.first(where: { $0.id == editing })?.state.isFocused != true {
                     self.finishEditing()
                 }
                 self.confirm(from: frame)
+                if self.detailTask == nil, !result.detailAreas.isEmpty {
+                    self.startDetail(of: frame, areas: result.detailAreas, previousToggles: previousToggles)
+                }
             }
             self.analyseNext()
         }
@@ -298,6 +343,94 @@ package final class LiveScreenSession {
         let area: CGRect
         let focus: LiveScreenObservation
         let earlier: [LiveScreenObservation]
+    }
+
+    private nonisolated struct Detail: Sendable {
+        let frame: LiveScreenFrame
+        let observations: [LiveScreenObservation]
+
+        func verified(in fresh: LiveScreenFrame) -> [LiveScreenObservation] {
+            observations.filter { item in
+                guard let hit = item.hitRect else { return false }
+                let evidence = (item.evidenceRect ?? item.bounds).union(hit).intersection(frame.window.bounds)
+                return frame.matches(fresh, in: hit) && (evidence == hit || frame.matches(fresh, in: evidence))
+            }
+        }
+    }
+
+    private func startDetail(of frame: LiveScreenFrame, areas: [CGRect],
+                             previousToggles: [LiveScreenDetection.ToggleReference]) {
+        let cycle = generation
+        detailStartedAt = .now
+        detailTask = Task(priority: .utility) { [weak self] in
+            let source = await Self.detailSource(for: frame)
+            guard let self, !Task.isCancelled, cycle == self.generation else { return }
+            defer {
+                if cycle == self.generation { self.detailTask = nil }
+            }
+            for accurate in [false, true] {
+                guard self.isCurrentWindow, self.primary == frame.window, self.popupOpenerID == nil else { return }
+                let found = await Self.recoverDetail(of: source, areas: areas, accurateText: accurate,
+                                                     previousToggles: previousToggles)
+                guard !Task.isCancelled, cycle == self.generation, self.primary == frame.window else { return }
+                if !found.isEmpty {
+                    let prior = self.pendingDetail?.frame.receivedAt == source.receivedAt
+                        ? self.pendingDetail?.observations ?? [] : []
+                    self.pendingDetail = Detail(frame: source, observations: LiveScreenDetail.merge(prior, adding: found))
+                    self.analyseNext()
+                }
+            }
+        }
+    }
+
+    private func applyDetail(_ found: Detail, to current: LiveScreenFrame) {
+        let cycle = generation
+        let existing = detailed
+        analysis = Task { [weak self] in
+            let confirmed = await Self.verifyDetail(found, previous: existing, in: current)
+            guard let self, !Task.isCancelled, cycle == self.generation else { return }
+            self.analysis = nil
+            if !confirmed.isEmpty, self.isCurrentWindow, self.primary == current.window,
+               self.popupOpenerID == nil, self.actionIntent == nil, self.editingID == nil,
+               let previous = self.previousVisual[current.window.id] {
+                self.detailed = Detail(frame: current, observations: confirmed)
+                let visual = LiveScreenDetail.merge(previous, adding: confirmed)
+                if visual != previous {
+                    self.previousVisual[current.window.id] = visual
+                    self.recognized[current.window.id] = LiveScreenNative.merge(visual, with: self.lastNative,
+                                                                               surface: current.window.id)
+                    self.publish()
+                }
+            }
+            self.analyseNext()
+        }
+    }
+
+    @concurrent nonisolated private static func verifyDetail(_ detail: Detail, previous: Detail?,
+                                                              in frame: LiveScreenFrame) async -> [LiveScreenObservation] {
+        LiveScreenDetail.merge(previous?.verified(in: frame) ?? [], adding: detail.verified(in: frame))
+    }
+
+    @concurrent nonisolated private static func detailSource(for frame: LiveScreenFrame) async -> LiveScreenFrame {
+        // At the stream's size cap range some Retina detail may still be available in a single screenshot.
+        let image = frame.image
+        let capped = max(image.width, image.height) >= 2_550
+        let capture = capped ? try? await LiveScreenCapture.snapshot(of: frame.window, highDetail: true) : nil
+        return capture ?? frame
+    }
+
+    @concurrent nonisolated private static func recoverDetail(of source: LiveScreenFrame, areas: [CGRect],
+                                                               accurateText: Bool,
+                                                               previousToggles: [LiveScreenDetection.ToggleReference]) async -> [LiveScreenObservation] {
+        var observations: [LiveScreenObservation] = []
+        for area in areas {
+            guard !Task.isCancelled else { return [] }
+            guard let crop = source.cropWithBounds(area) else { continue }
+            let local = LiveScreenDetail.recover(crop.image, frame: crop.bounds, accurateText: accurateText,
+                                                 previousToggles: previousToggles)
+            observations = LiveScreenDetail.merge(observations, adding: local)
+        }
+        return observations
     }
 
     private func scanRegion(for frame: LiveScreenFrame) -> Patch? {
@@ -317,26 +450,37 @@ package final class LiveScreenSession {
     }
 
     @concurrent nonisolated private static func analyse(_ frame: LiveScreenFrame, popupAnchor: CGRect?, patch: Patch?,
-                                                        native cached: [LiveScreenNative.Element]?) async
-        -> (nodes: [LiveScreenTree.Candidate], native: [LiveScreenNative.Element], visual: [LiveScreenObservation]) {
-        async let recognition = detect(frame, popupAnchor: popupAnchor, patch: patch)
+                                                        native cached: [LiveScreenNative.Element]?,
+                                                        previousToggles: [LiveScreenDetection.ToggleReference],
+                                                        detail: Detail?, findDetail: Bool) async
+        -> (nodes: [LiveScreenTree.Candidate], native: [LiveScreenNative.Element],
+            visual: [LiveScreenObservation], detailAreas: [CGRect]) {
+        async let recognition = detect(frame, popupAnchor: popupAnchor, patch: patch,
+                                       previousToggles: previousToggles, findDetail: findDetail)
         let native = cached ?? LiveScreenNative.read(pid: frame.window.pid, in: frame.window.bounds)
-        let visual = await recognition
-        return (LiveScreenNative.merge(visual, with: native, surface: frame.window.id), native, visual)
+        let scan = await recognition
+        let visual = LiveScreenDetail.merge(scan.observations, adding: detail?.verified(in: frame) ?? [])
+        return (LiveScreenNative.merge(visual, with: native, surface: frame.window.id), native, visual, scan.detailAreas)
     }
 
-    nonisolated private static func detect(_ frame: LiveScreenFrame, popupAnchor: CGRect?, patch: Patch?) async -> [LiveScreenObservation] {
-        if let patch, let image = frame.crop(patch.area) {
-            let local = await LiveScreenDetection.detect(image, frame: patch.area)
+    @concurrent nonisolated private static func detect(_ frame: LiveScreenFrame, popupAnchor: CGRect?, patch: Patch?,
+                                                       previousToggles: [LiveScreenDetection.ToggleReference],
+                                                       findDetail: Bool) async -> LiveScreenDetection.Scan {
+        if let patch, let crop = frame.cropWithBounds(patch.area), !patch.earlier.contains(where: {
+            let bounds = $0.evidenceRect ?? $0.bounds
+            return bounds.intersects(crop.bounds) && (!crop.bounds.contains(bounds) || $0.key != nil || $0.parentKey != nil)
+        }) {
+            let local = LiveScreenDetection.scan(crop.image, frame: crop.bounds, previousToggles: previousToggles).observations
             if local.contains(where: { $0.role == patch.focus.role && $0.bounds.intersects(patch.focus.bounds) }) {
-                let outside = patch.earlier.filter { !patch.area.intersects($0.evidenceRect ?? $0.bounds) }
-                return outside + local
+                let outside = patch.earlier.filter { !crop.bounds.intersects($0.evidenceRect ?? $0.bounds) }
+                return .init(observations: outside + local)
             }
         }
-        return await LiveScreenDetection.detect(frame.image, frame: frame.window.bounds, popupAnchor: popupAnchor)
+        return LiveScreenDetection.scan(frame.image, frame: frame.imageBounds, popupAnchor: popupAnchor,
+                                        previousToggles: previousToggles, findDetail: findDetail)
     }
 
-    private func publish(displacement: CGPoint = .zero) {
+    private func publish(displacement: CGPoint = .zero, resize: LiveScreenTree.Resize? = nil) {
         guard let main = primary else { return }
         let old = nodes
         var candidates = recognized[main.id] ?? []
@@ -362,7 +506,7 @@ package final class LiveScreenSession {
             if ar.minX != br.minX { return ar.minX < br.minX }
             return ar.minY < br.minY
         }
-        nodes = LiveScreenTree.update(old, with: candidates, displacement: displacement, nextID: &nextID).map { node in
+        nodes = LiveScreenTree.update(old, with: candidates, displacement: displacement, resize: resize, nextID: &nextID).map { node in
             guard node.label.isEmpty, let label = captions[node.id] else { return node }
             var named = node.observation
             named.label = label
@@ -547,7 +691,8 @@ package final class LiveScreenSession {
         guard ready(window: main, target: node.surface, windows: first),
               LiveScreenWindow.receives(from, window: node.surface, in: first),
               LiveScreenWindow.receives(to, window: node.surface, in: first),
-              let window = first.first(where: { $0.id == node.surface }) else {
+              let window = first.first(where: { $0.id == node.surface }),
+              LiveScreenGeometry.near(frame.window.bounds, window.bounds, within: 1) else {
             reportRefusal("the initial hit region is covered or its window changed")
             return nil
         }
@@ -558,9 +703,9 @@ package final class LiveScreenSession {
             reportRefusal("the target window could not be captured again")
             return nil
         }
-        let region = (node.observation.evidenceRect ?? node.bounds).union(hit)
-            .insetBy(dx: -2, dy: -2).intersection(window.bounds)
-        guard await Self.sameRegion(frame, fresh, region: region) else {
+        let shared = frame.imageBounds.intersection(fresh.imageBounds)
+        let region = (node.observation.evidenceRect ?? node.bounds).union(hit).insetBy(dx: -2, dy: -2).intersection(shared)
+        guard shared.contains(hit), await Self.sameRegion(frame, fresh, region: region) else {
             reportRefusal("the target pixels changed before input")
             return nil
         }

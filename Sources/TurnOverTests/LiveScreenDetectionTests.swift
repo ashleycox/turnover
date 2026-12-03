@@ -118,6 +118,35 @@ func liveScreenDetectionTests() {
         check(abs((slider?.thumb.x ?? 0) - rect(121, 0, 1, 1).minX) <= 2, "thumb comes from the wider part")
     }
 
+    test("live screen detection: a quiet slider needs thumb pixels above and below both rails") {
+        @MainActor func sample(drawThumb: Bool) -> [LiveScreenObservation] {
+            let image = pixels { context in
+                context.setFillColor(gray: 0.95, alpha: 1)
+                context.fill(frame)
+                context.setFillColor(gray: 0.72, alpha: 1)
+                context.fill(rect(56, 79, 212, 5))
+                context.setFillColor(gray: 0.85, alpha: 1)
+                context.fill(rect(170, 79, 98, 5))
+                if drawThumb {
+                    context.setFillColor(gray: 1, alpha: 1)
+                    context.fillEllipse(in: rect(160, 73, 20, 17))
+                }
+            }
+            return LiveScreenDetection.classify(lines: [], contours: [], pixels: image, frame: frame)
+        }
+
+        let slider = sample(drawThumb: true).first { $0.role == .slider }
+        check(slider?.hitRect?.contains(CGPoint(x: rect(170, 82, 1, 1).minX,
+                                               y: rect(170, 82, 1, 1).minY)) == true,
+              "the detected hit region includes the thumb")
+        if case .approximatePosition(let position) = slider?.value {
+            check(abs(position - 0.54) < 0.07, "the position follows the thumb")
+        } else {
+            check(false, "a slider with no number reports an approximate position")
+        }
+        check(!sample(drawThumb: false).contains { $0.role == .slider }, "a progress rail is read-only")
+    }
+
     test("live screen detection: an accent focus outline verifies a text field, a plain outline leaves focus unknown") {
         let field = rect(110, 75, 160, 24)
         let label = rect(61, 82, 36, 11)

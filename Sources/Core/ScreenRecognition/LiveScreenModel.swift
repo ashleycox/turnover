@@ -104,6 +104,23 @@ nonisolated package struct LiveScreenNode: Sendable {
 }
 
 nonisolated package enum LiveScreenTree {
+    package struct Resize: Sendable {
+        let surface: CGWindowID
+        let from: CGRect
+        let to: CGRect
+
+        package init(surface: CGWindowID, from: CGRect, to: CGRect) {
+            self.surface = surface
+            self.from = from
+            self.to = to
+        }
+
+        func project(_ point: CGPoint) -> CGPoint {
+            CGPoint(x: to.minX + (point.x - from.minX) * (to.width / from.width),
+                    y: to.minY + (point.y - from.minY) * (to.height / from.height))
+        }
+    }
+
     package struct Candidate: Sendable {
         var observation: LiveScreenObservation
         var native: LiveScreenNative.Element?
@@ -121,16 +138,30 @@ nonisolated package enum LiveScreenTree {
     }
 
     package static func update(_ old: [LiveScreenNode], with candidates: [Candidate],
-                       displacement: CGPoint = .zero, nextID: inout UInt64) -> [LiveScreenNode] {
+                       displacement: CGPoint = .zero, resize: Resize? = nil, nextID: inout UInt64) -> [LiveScreenNode] {
         var ids = [UInt64?](repeating: nil, count: candidates.count)
         var offers: [UInt64: [(index: Int, score: CGFloat)]] = [:]
+        var oldNames: [Name: Int] = [:]
+        var newNames: [Name: Int] = [:]
+        if let resize {
+            for node in old where node.surface == resize.surface {
+                if let name = Name(node.observation) { oldNames[name, default: 0] += 1 }
+            }
+            for candidate in candidates where candidate.surface == resize.surface {
+                if let name = Name(candidate.observation) { newNames[name, default: 0] += 1 }
+            }
+        }
         for index in candidates.indices {
             let candidate = candidates[index]
             if let native = candidate.native, let match = old.first(where: { $0.native?.identity == native.identity }) {
                 offers[match.id, default: []].append((index, 1_000))
                 continue
             }
-            if let match = unique(old.compactMap { score($0, candidate, displacement: displacement) }, separation: 0.18) {
+            let name = resize?.surface == candidate.surface ? Name(candidate.observation) : nil
+            let uniqueName = name.map { oldNames[$0] == 1 && newNames[$0] == 1 } ?? false
+            if let match = unique(old.compactMap {
+                score($0, candidate, displacement: displacement, resize: uniqueName ? resize : nil)
+            }, separation: 0.18) {
                 offers[match.item, default: []].append((index, match.score))
             }
         }
@@ -153,7 +184,7 @@ nonisolated package enum LiveScreenTree {
     /// A geometry match alone is useful for a renamed stationary control. Label and container help it survive a move.
     /// Losing an ambiguous identity is preferable to associating a new row with the old action target.
     private static func score(_ old: LiveScreenNode, _ new: Candidate,
-                              displacement: CGPoint) -> (UInt64, CGFloat)? {
+                              displacement: CGPoint, resize: Resize?) -> (UInt64, CGFloat)? {
         let observation = new.observation
         guard old.surface == new.surface, old.role == observation.role,
               old.native == nil || new.native == nil else { return nil }
@@ -161,15 +192,41 @@ nonisolated package enum LiveScreenTree {
         let b = observation.bounds
         let intersection = a.intersection(b)
         let overlap = intersection.isNull ? 0 : intersection.width * intersection.height / max(a.width * a.height, b.width * b.height, 1)
-        let labelMatches = !old.label.isEmpty && old.label.compare(observation.label, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
-        let grouped = old.observation.parentKey != nil && old.observation.parentKey == observation.parentKey
         let choice = [.listItem, .menuItem, .checkMenuItem, .radioMenuItem, .radioButton].contains(old.role)
-        // Replacing a row in the same slot must not transfer the removed choice's identity to the new one.
-        if choice, !old.label.isEmpty, !observation.label.isEmpty, !labelMatches { return nil }
         let distance = hypot(a.midX - b.midX, a.midY - b.midY)
         let range = choice ? max(110, a.height * 6) : max(48, a.height * 2.5)
-        guard overlap >= 0.55 || (labelMatches && distance <= range) else { return nil }
+        // Resize can move a uniquely named control farther than an ordinary one-frame motion. A projected
+        // location helps with reflow and centered guest viewports. It never establishes an unnamed identity.
+        var coherentResize = false
+        if let resize, resize.from.width > 0, resize.from.height > 0,
+           resize.to.width > 0, resize.to.height > 0 {
+            let projected = resize.project(CGPoint(x: old.bounds.midX, y: old.bounds.midY))
+            coherentResize = hypot((b.midX - projected.x) / resize.to.width,
+                                   (b.midY - projected.y) / resize.to.height) <= 0.22
+        }
+        guard overlap >= 0.55 || distance <= range || coherentResize else { return nil }
+        let labelMatches = sameName(old.observation, observation)
+        let grouped = old.observation.parentKey != nil && old.observation.parentKey == observation.parentKey
+        // Replacing a row in the same slot must not transfer the removed choice's identity to the new one.
+        if choice, !old.label.isEmpty, !observation.label.isEmpty, !labelMatches { return nil }
+        guard overlap >= 0.55 || (labelMatches && (distance <= range || coherentResize)) else { return nil }
         return (old.id, overlap + (labelMatches ? 1.3 : 0) + (grouped ? 0.25 : 0) - min(0.35, distance / 240))
+    }
+
+    private static func sameName(_ first: LiveScreenObservation, _ second: LiveScreenObservation) -> Bool {
+        first.role == second.role && !first.label.isEmpty &&
+            first.label.compare(second.label, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+    }
+
+    private struct Name: Hashable {
+        let role: Role
+        let foldedLabel: String
+
+        init?(_ observation: LiveScreenObservation) {
+            guard !observation.label.isEmpty else { return nil }
+            role = observation.role
+            foldedLabel = observation.label.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        }
     }
 
     private static func unique<Item>(_ matches: [(Item, CGFloat)], separation: CGFloat) -> (item: Item, score: CGFloat)? {

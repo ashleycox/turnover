@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import CoreGraphics
+import Foundation
+
+/// Uses the fast scan to find places worth rereading at the capture's native resolution.
+nonisolated enum LiveScreenDetail {
+    static func areas(frame: CGRect, image: CGImage, contours: [LiveScreenDetection.Contour],
+                      observations: [LiveScreenObservation]) -> [CGRect] {
+        let scale = min(CGFloat(image.width) / frame.width, CGFloat(image.height) / frame.height)
+        let likelyControls = observations.compactMap(\.hitRect)
+        let readText = observations.filter { $0.role == .staticText }.map(\.bounds)
+        let compact = contours.lazy.filter { contour in
+            let rect = contour.rect
+            let shorter = min(rect.width, rect.height)
+            let longer = max(rect.width, rect.height)
+            return shorter >= 5 && longer <= 42 && longer <= shorter * 2.2 &&
+                (shorter * scale <= 32 || contour.shape == .oval || contour.shape == .rectangle) &&
+                !likelyControls.contains(where: { $0.intersects(rect) }) &&
+                !readText.contains(where: { $0.intersects(rect) })
+        }.map(\.rect)
+        var seeds: [CGRect] = []
+        for rect in compact where !seeds.contains(where: { $0.insetBy(dx: -4, dy: -4).contains(center(rect)) }) {
+            seeds.append(rect)
+            if seeds.count == 72 { break }
+        }
+        let regions = seeds.map { rect in
+            // Keep the mark, its possible label and enough of the adjacent rows to identify grouped controls.
+            CGRect(x: rect.midX - 58, y: rect.midY - 60, width: 240, height: 120).intersection(frame)
+        }.filter { $0.width >= 40 && $0.height >= 35 }
+        let ranked = regions.map { region in
+            (region, seeds.reduce(0) { $0 + (region.contains(center($1)) ? 1 : 0) })
+        }.sorted { a, b in
+            if a.1 != b.1 { return a.1 > b.1 }
+            if a.0.minY != b.0.minY { return a.0.minY < b.0.minY }
+            return a.0.minX < b.0.minX
+        }
+        var selected: [CGRect] = []
+        for (region, _) in ranked where !selected.contains(where: { $0.intersects(region) }) {
+            selected.append(region)
+            if selected.count == 2 { break }
+        }
+        return selected
+    }
+
+    static func recover(_ image: CGImage, frame: CGRect, accurateText: Bool,
+                        previousToggles: [LiveScreenDetection.ToggleReference]) -> [LiveScreenObservation] {
+        let native = LiveScreenDetection.scan(image, frame: frame, previousToggles: previousToggles,
+                                              accurateText: accurateText).observations
+        let complete = native.filter { completeControl($0, in: frame) }
+        guard !Task.isCancelled, !accurateText, let enlarged = magnify(image, in: frame) else { return complete }
+        let larger = LiveScreenDetection.scan(enlarged, frame: frame, previousToggles: previousToggles).observations
+        return merge(complete, adding: larger.filter { completeControl($0, in: frame) })
+    }
+
+    private static func completeControl(_ item: LiveScreenObservation, in frame: CGRect) -> Bool {
+        // A cropped rail or panel edge can look like a track. Its actionable geometry needs room on all sides.
+        guard let hit = item.hitRect, frame.insetBy(dx: 3, dy: 3).contains(hit) else { return false }
+        if let slider = item.slider {
+            let interior = frame.insetBy(dx: 6, dy: 6)
+            return interior.contains(slider.start) && interior.contains(slider.end)
+        }
+        return true
+    }
+
+    private static func magnify(_ image: CGImage, in frame: CGRect) -> CGImage? {
+        let sourceScale = min(CGFloat(image.width) / frame.width, CGFloat(image.height) / frame.height)
+        let scale = min(2.1 / sourceScale, 768 / CGFloat(max(image.width, image.height)))
+        guard scale >= 1.2, let color = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: Int((CGFloat(image.width) * scale).rounded()),
+                                      height: Int((CGFloat(image.height) * scale).rounded()),
+                                      bitsPerComponent: 8, bytesPerRow: 0, space: color,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: context.width, height: context.height))
+        return context.makeImage()
+    }
+
+    static func merge(_ base: [LiveScreenObservation], adding local: [LiveScreenObservation]) -> [LiveScreenObservation] {
+        var result = base
+        var addedRadio = false
+        for var item in local {
+            guard let hit = item.hitRect, !hit.isEmpty,
+                  [.checkBox, .radioButton, .slider, .button, .popUpButton, .editableText, .searchField].contains(item.role)
+            else { continue }
+            if let index = result.firstIndex(where: { $0.hitRect.map { sameControl($0, hit) } == true }) {
+                guard result[index].role == item.role, namesMatch(result[index].label, item.label) else { continue }
+                if result[index].state.isChecked == nil, let checked = item.state.isChecked {
+                    result[index].state.isChecked = checked
+                    if item.role == .radioButton { addedRadio = true }
+                }
+                continue
+            }
+            // Ignore group IDs generated inside a crop. The full window owns the grouped reading order.
+            item.key = nil
+            item.parentKey = nil
+            result.removeAll {
+                ($0.role == .staticText && item.bounds.contains(center($0.bounds)) && namesMatch($0.label, item.label)) ||
+                    ($0.role == .image && hit.contains(center($0.bounds)))
+            }
+            result.append(item)
+            if item.role == .radioButton { addedRadio = true }
+        }
+        if addedRadio { LiveScreenDetection.addRadioGroups(to: &result) }
+        return result
+    }
+
+    private static func center(_ rect: CGRect) -> CGPoint {
+        CGPoint(x: rect.midX, y: rect.midY)
+    }
+
+    private static func sameControl(_ a: CGRect, _ b: CGRect) -> Bool {
+        a.contains(center(b)) && b.contains(center(a))
+    }
+
+    private static func namesMatch(_ a: String, _ b: String) -> Bool {
+        !a.isEmpty && a.compare(b, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+    }
+}

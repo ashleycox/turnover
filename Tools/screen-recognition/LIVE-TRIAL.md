@@ -8,9 +8,12 @@ python3 Tools/screen-recognition/run-live-fixture.py "$build/release/turnover-co
 python3 Tools/screen-recognition/run-live-fixture.py "$build/release/turnover-coretest" --mode native
 python3 Tools/screen-recognition/run-live-fixture.py "$build/release/turnover-coretest" --mode hybrid
 python3 Tools/screen-recognition/run-live-fixture.py "$build/release/turnover-coretest" --check popup
+python3 Tools/screen-recognition/run-live-fixture.py "$build/release/turnover-coretest" --check resize
 ```
 
 Canvas mode draws its controls in one AppKit view with no actionable accessibility children. Native mode uses AppKit controls. Hybrid mode adds a real AppKit button to the canvas. Each mode has two windows in the same process. Use `--dark` to repeat a trial with dark appearance or `--check radio` to replay one check.
+
+The canvas and hybrid resize check moves the same window, changes the size and letterboxing of its drawn guest surface, and restores its original size. It checks that TurnOver retains the reading cursor, publishes the new target bounds, and delivers one click and one observed checkbox change at the new position.
 
 The wrapper reports the path of each trial’s output. `ledger.json` contains window identities and observable control state, with window-specific action receipts. `probe.txt` contains the probe assertions and timings. The application writes its ledger atomically and acknowledges control requests with `lastCommand`. Event receipts use `uptimeNanoseconds` from the same boot clock available to the probe.
 
@@ -23,6 +26,9 @@ scratch=$(mktemp -d "${TMPDIR%/}/turnover-live-fixture.XXXXXXXX")
 app=$(Tools/screen-recognition/build-live-fixture.sh "$scratch")
 "$app/Contents/MacOS/TurnOverScreenFixture" --render "$scratch/frames"
 "$build/release/turnover-coretest" --live-screen-fixtures "$scratch/frames"
+"$build/release/turnover-coretest" --live-screen-fixtures "$scratch/frames" --with-detail
 ```
 
-The offline command has no popup context, so the open-menu frames show what ordinary detection can find before the live session supplies the opener. The live trial checks capture, navigation and control actions. The hardware keyboard tap, braille display and VoiceOver handover still need an installed-app trial.
+The second command also runs the bounded detail pass and reports its combined time with the initial scan. In the live session the first tree is available while that pass runs in the background.
+
+The offscreen frames include a letterboxed guest surface in each appearance. The offline command has no popup context, so the open-menu frames show what ordinary detection can find before the live session supplies the opener. The live trial checks capture, navigation and control actions. The hardware keyboard tap, braille display and VoiceOver handover still need an installed-app trial.

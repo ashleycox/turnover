@@ -70,41 +70,55 @@ nonisolated package struct LiveScreenWindow: Equatable, Sendable {
     }
 }
 
+nonisolated struct LiveScreenCrop: Sendable {
+    let image: CGImage
+    let bounds: CGRect
+}
+
 nonisolated struct LiveScreenFrame: Sendable {
     let image: CGImage
+    let imageBounds: CGRect
     let window: LiveScreenWindow
     let dirty: [CGRect]
     let receivedAt: ContinuousClock.Instant
     var sequence: UInt64? = nil
+    var streamSize: LiveScreenCapture.StreamSize? = nil
 
     func crop(_ points: CGRect) -> CGImage? {
-        let bounds = window.bounds
-        let sx = CGFloat(image.width) / bounds.width, sy = CGFloat(image.height) / bounds.height
-        let rect = CGRect(x: (points.minX - bounds.minX) * sx, y: (points.minY - bounds.minY) * sy,
-                          width: points.width * sx, height: points.height * sy).integral
-        guard CGRect(x: 0, y: 0, width: image.width, height: image.height).contains(rect) else { return nil }
-        return image.cropping(to: rect)
+        cropWithBounds(points)?.image
+    }
+
+    func cropWithBounds(_ points: CGRect) -> LiveScreenCrop? {
+        guard let transform = LiveScreenPixelTransform(
+            pixels: CGRect(x: 0, y: 0, width: image.width, height: image.height), points: imageBounds
+        ), let rect = transform.pixelCrop(forScreenRect: points),
+           let cropped = image.cropping(to: rect) else { return nil }
+        return LiveScreenCrop(image: cropped, bounds: transform.screenRect(forPixels: rect))
     }
 
     /// Check the action region against a new screenshot immediately before posting. Resize, scroll and replacements
     /// can invalidate a hit even if the window server says the same window still owns these points.
     func matches(_ other: LiveScreenFrame, in rect: CGRect) -> Bool {
-        guard window.id == other.window.id, LiveScreenGeometry.near(window.bounds, other.window.bounds, within: 1),
-              let a = crop(rect), let b = other.crop(rect),
-              let first = Self.samples(a), let second = Self.samples(b) else { return false }
+        guard window.id == other.window.id, window.pid == other.window.pid,
+              LiveScreenGeometry.near(window.bounds, other.window.bounds, within: 1),
+              let a = cropWithBounds(rect), let b = other.cropWithBounds(rect),
+              let first = Self.samples(a, in: rect), let second = Self.samples(b, in: rect) else { return false }
         let differences = zip(first, second).map { abs(Int($0) - Int($1)) }
         return differences.reduce(0, +) <= 5 * differences.count &&
             differences.lazy.filter { $0 > 28 }.prefix(10).count < 10
     }
 
-    private static func samples(_ image: CGImage) -> [UInt8]? {
+    private static func samples(_ crop: LiveScreenCrop, in rect: CGRect) -> [UInt8]? {
         var data = [UInt8](repeating: 0, count: 32 * 20 * 4)
         let success = data.withUnsafeMutableBytes { pixels -> Bool in
             guard let context = CGContext(data: pixels.baseAddress, width: 32, height: 20, bitsPerComponent: 8,
                                           bytesPerRow: 32 * 4, space: CGColorSpaceCreateDeviceRGB(),
                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
             context.interpolationQuality = .low
-            context.draw(image, in: CGRect(x: 0, y: 0, width: 32, height: 20))
+            let sx = 32 / rect.width, sy = 20 / rect.height
+            context.draw(crop.image, in: CGRect(x: (crop.bounds.minX - rect.minX) * sx,
+                                               y: (rect.maxY - crop.bounds.maxY) * sy,
+                                               width: crop.bounds.width * sx, height: crop.bounds.height * sy))
             return true
         }
         return success ? data : nil
@@ -113,6 +127,57 @@ nonisolated struct LiveScreenFrame: Sendable {
 
 /// The stream delivers on this object's serial queue. Buffering newest(1) drops frames while inference is busy.
 nonisolated final class LiveScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, Sendable {
+    struct Size: Equatable, Sendable {
+        let width: Int
+        let height: Int
+
+        init(pixels: CGSize) {
+            width = Int(pixels.width)
+            height = Int(pixels.height)
+        }
+
+        init(bounds: CGRect, scale: CGFloat, maximumDimension: CGFloat) {
+            let ratio = min(scale, maximumDimension / max(bounds.width, bounds.height))
+            width = max(1, Int(bounds.width * ratio))
+            height = max(1, Int(bounds.height * ratio))
+        }
+
+        func differsMeaningfully(from other: Self) -> Bool {
+            func differs(_ dimension: Int, _ previous: Int) -> Bool {
+                abs(dimension - previous) >= max(32, previous / 10)
+            }
+            return differs(width, other.width) || differs(height, other.height)
+        }
+    }
+
+    struct StreamSize: Sendable {
+        let current: Size
+        let preferred: Size
+    }
+
+    /// The session's capture task owns this policy and awaits each configuration change.
+    struct ResizePolicy {
+        private var pending: (size: Size, since: ContinuousClock.Instant)?
+        private var lastRequest: ContinuousClock.Instant?
+
+        mutating func update(for frame: StreamSize, at time: ContinuousClock.Instant) -> Size? {
+            guard frame.preferred.differsMeaningfully(from: frame.current) else {
+                pending = nil
+                return nil
+            }
+            guard let target = pending, target.size == frame.preferred else {
+                pending = (frame.preferred, time)
+                return nil
+            }
+            guard target.since.duration(to: time) >= .milliseconds(180),
+                  lastRequest.map({ $0.duration(to: time) >= .seconds(1) }) != false else { return nil }
+            pending = nil
+            lastRequest = time
+            return frame.preferred
+        }
+    }
+
+    private static let maximumStreamDimension: CGFloat = 2560
     private let original: LiveScreenWindow
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let queue = DispatchQueue(label: "turnover.screen-recognition.capture", qos: .userInitiated)
@@ -137,6 +202,11 @@ nonisolated final class LiveScreenCapture: NSObject, SCStreamOutput, SCStreamDel
 
     func stream(_ stream: SCStream, didStopWithError error: any Error) { finish() }
 
+    func updateSize(of stream: SCStream, to size: Size) async throws {
+        try Task.checkCancellation()
+        try await stream.updateConfiguration(Self.configuration(size: size))
+    }
+
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
                 of type: SCStreamOutputType) {
         guard type == .screen, let buffer = sampleBuffer.imageBuffer,
@@ -145,43 +215,54 @@ nonisolated final class LiveScreenCapture: NSObject, SCStreamOutput, SCStreamDel
               let window = LiveScreenWindow.onScreen().first(where: { $0.id == original.id && $0.pid == original.pid }) else { return }
         let number = sequence.withLock { counter in counter += 1; return counter }
         let image = CIImage(cvPixelBuffer: buffer)
-        let scale = (info[.scaleFactor] as? NSNumber)?.doubleValue ?? 1
-        let content = (info[.contentRect] as? CGRect).map {
-            CGRect(x: $0.minX * scale, y: $0.minY * scale, width: $0.width * scale, height: $0.height * scale)
-        }?.integral ?? image.extent
-        let area = content.intersection(image.extent)
+        // ScreenCaptureKit reports the content rectangle in output points and dirty rectangles in buffer pixels.
+        guard let content = LiveScreenPixelTransform.rectangle(from: info[.contentRect]),
+              let scale = info[.scaleFactor] as? NSNumber,
+              let transform = LiveScreenPixelTransform(contentRect: content, scaleFactor: CGFloat(scale.doubleValue),
+                                                       contentScale: (info[.contentScale] as? NSNumber).map { CGFloat($0.doubleValue) },
+                                                       bufferSize: image.extent.size, screenBounds: window.bounds) else { return }
+        let area = transform.completePixels(in: image.extent.size)
         guard area.width > 1, area.height > 1 else { return }
         let crop = CGRect(x: area.minX, y: image.extent.height - area.maxY, width: area.width, height: area.height)
         guard let snapshot = context.createCGImage(image, from: crop) else { return }
-        let sx = window.bounds.width / area.width, sy = window.bounds.height / area.height
+        let bounds = transform.screenRect(forPixels: area)
         let updates = (info[.dirtyRects] as? [CGRect]).map { rectangles in
-            rectangles.map { dirty in
-                CGRect(x: window.bounds.minX + (dirty.minX - area.minX) * sx,
-                       y: window.bounds.minY + (dirty.minY - area.minY) * sy,
-                       width: dirty.width * sx, height: dirty.height * sy).intersection(window.bounds)
-            }.filter { !$0.isNull && !$0.isEmpty }
-        } ?? [window.bounds]
-        continuation.yield(.init(image: snapshot, window: window, dirty: updates, receivedAt: .now, sequence: number))
+            rectangles.map { $0.intersection(area) }.filter { !$0.isEmpty }.map(transform.screenRect(forPixels:))
+        } ?? [bounds]
+        let output = StreamSize(current: Size(pixels: image.extent.size),
+                                preferred: Size(bounds: window.bounds, scale: CGFloat(scale.doubleValue),
+                                                maximumDimension: Self.maximumStreamDimension))
+        continuation.yield(.init(image: snapshot, imageBounds: bounds, window: window, dirty: updates,
+                                 receivedAt: .now, sequence: number, streamSize: output))
     }
 
-    static func snapshot(of window: LiveScreenWindow) async throws -> LiveScreenFrame {
-        let (filter, options) = try await filter(for: window)
+    @concurrent static func snapshot(of window: LiveScreenWindow, highDetail: Bool = false) async throws -> LiveScreenFrame {
+        let (filter, options) = try await filter(for: window, maximumDimension: highDetail ? 4096 : maximumStreamDimension)
+        try Task.checkCancellation()
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: options)
-        return LiveScreenFrame(image: image, window: window, dirty: [window.bounds], receivedAt: .now)
+        try Task.checkCancellation()
+        guard image.width == options.width, image.height == options.height,
+              LiveScreenWindow.onScreen().contains(window) else { throw CocoaError(.fileReadCorruptFile) }
+        return LiveScreenFrame(image: image, imageBounds: window.bounds, window: window, dirty: [window.bounds], receivedAt: .now)
     }
 
-    private static func filter(for window: LiveScreenWindow) async throws -> (SCContentFilter, SCStreamConfiguration) {
+    private static func filter(for window: LiveScreenWindow, maximumDimension: CGFloat = maximumStreamDimension) async throws
+        -> (SCContentFilter, SCStreamConfiguration) {
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
         guard let match = content.windows.first(where: { $0.windowID == window.id && $0.owningApplication?.processID == window.pid && $0.isOnScreen })
         else { throw CocoaError(.fileNoSuchFile) }
         let filter = SCContentFilter(desktopIndependentWindow: match)
+        let size = Size(bounds: window.bounds, scale: CGFloat(filter.pointPixelScale), maximumDimension: maximumDimension)
+        return (filter, configuration(size: size))
+    }
+
+    private static func configuration(size: Size) -> SCStreamConfiguration {
         let options = SCStreamConfiguration()
-        let ratio = min(CGFloat(filter.pointPixelScale), 2560 / max(window.bounds.width, window.bounds.height))
-        options.width = max(1, Int(window.bounds.width * ratio))
-        options.height = max(1, Int(window.bounds.height * ratio))
+        options.width = size.width
+        options.height = size.height
         options.showsCursor = false
         options.ignoreShadowsSingleWindow = true
         options.minimumFrameInterval = CMTime(value: 1, timescale: 10)
-        return (filter, options)
+        return options
     }
 }

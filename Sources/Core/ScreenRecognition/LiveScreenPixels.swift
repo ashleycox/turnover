@@ -3,7 +3,7 @@ import CoreGraphics
 import Foundation
 
 nonisolated struct LiveScreenPixels {
-    private struct Colour {
+    struct Colour {
         let r: Double
         let g: Double
         let b: Double
@@ -40,7 +40,7 @@ nonisolated struct LiveScreenPixels {
         bytes = buffer
     }
 
-    private func colour(at point: CGPoint) -> Colour? {
+    func colour(at point: CGPoint) -> Colour? {
         guard frame.contains(point) else { return nil }
         let x = min(width - 1, Int((point.x - frame.minX) / frame.width * CGFloat(width)))
         let y = min(height - 1, Int((point.y - frame.minY) / frame.height * CGFloat(height)))
@@ -61,6 +61,72 @@ nonisolated struct LiveScreenPixels {
             if original.distance(to: sample) >= 0.055 { return next }
         }
         return nil
+    }
+
+    /// Scan near the label at its displayed scale. Vision can miss the outer silhouette while finding
+    /// only the centre of a radio button or the checkmark. The sampling never assumes Retina backing.
+    func toggleBeside(_ text: CGRect) -> (rect: CGRect, round: Bool, isChecked: Bool)? {
+        guard (5...28).contains(text.height), text.width >= text.height else { return nil }
+        let unit = text.height / 11
+        let pixel = max(frame.width / CGFloat(width), frame.height / CGFloat(height))
+        let step = max(unit, pixel)
+        guard var shape = toggleSilhouette(near: text, unit: unit, step: step) else { return nil }
+        let finer = max(unit * 0.65, pixel)
+        if shape.fill > 0.81, shape.fill < 0.83, finer < step {
+            // Downsampling makes a quiet, round edge appear square if its corners fall between samples.
+            // Read only this ambiguous patch again at finer spacing, up to its captured resolution.
+            guard let detailed = toggleSilhouette(near: text, unit: unit, step: finer) else { return nil }
+            shape = detailed
+        }
+        let round = (0.68...0.81).contains(shape.fill)
+        guard round || shape.fill >= 0.83, let isChecked = checked(in: shape.rect, round: round) else { return nil }
+        return (shape.rect, round, isChecked)
+    }
+
+    private func toggleSilhouette(near text: CGRect, unit: CGFloat, step: CGFloat) -> (rect: CGRect, fill: CGFloat)? {
+        let right = text.minX - 2 * unit
+        let region = CGRect(x: right - 43 * unit, y: text.midY - 15.5 * unit,
+                            width: 43 * unit, height: 31 * unit).intersection(frame)
+        guard region.width >= 11 * unit, region.height >= 15 * unit else { return nil }
+        let backgroundSamples = [
+            CGPoint(x: region.maxX - step, y: region.minY + step),
+            CGPoint(x: region.maxX - step, y: region.maxY - step),
+            CGPoint(x: region.minX + step, y: region.midY),
+            CGPoint(x: region.maxX - step, y: region.midY)
+        ].compactMap { colour(at: $0) }
+        guard let background = backgroundSamples.first, backgroundSamples.count == 4,
+              backgroundSamples.allSatisfy({ $0.distance(to: background) <= 0.035 }) else { return nil }
+        let xs = Array(stride(from: region.minX + step / 2, to: region.maxX, by: step))
+        let ys = Array(stride(from: region.minY + step / 2, to: region.maxY, by: step))
+        func contrast(_ x: CGFloat, _ y: CGFloat) -> Bool {
+            colour(at: CGPoint(x: x, y: y)).map { $0.distance(to: background) >= 0.06 } == true
+        }
+        guard xs.lazy.filter({ contrast($0, region.midY) }).prefix(2).count == 2 else { return nil }
+        let marksByColumn = xs.map { x in ys.filter { contrast(x, $0) } }
+        let occupied = marksByColumn.indices.filter { marksByColumn[$0].count >= 2 }
+        guard let first = occupied.first, let last = occupied.last,
+              first > 0, last < xs.count - 1, occupied.count == last - first + 1,
+              (8 * unit...26 * unit).contains(CGFloat(occupied.count) * step),
+              let top = occupied.compactMap({ marksByColumn[$0].first }).min(),
+              let bottom = occupied.compactMap({ marksByColumn[$0].last }).max(),
+              top > ys[0], bottom < ys[ys.count - 1],
+              (8 * unit...26 * unit).contains(bottom - top + step),
+              abs(CGFloat(last - first) * step - (bottom - top)) <= 3 * unit else { return nil }
+        let rect = CGRect(x: xs[first] - step / 2, y: top - step / 2, width: CGFloat(occupied.count) * step,
+                          height: bottom - top + step)
+        guard (1.5 * unit...23 * unit).contains(text.minX - rect.maxX),
+              abs(rect.midY - text.midY) <= 4.5 * unit else { return nil }
+        let midpoints = [(0.50, 0.08), (0.08, 0.50), (0.92, 0.50), (0.50, 0.92)]
+        guard midpoints.allSatisfy({ x, y in
+            contrast(rect.minX + rect.width * x, rect.minY + rect.height * y)
+        }) else { return nil }
+        // Closing each column removes the hollow centre from the measure. A circle covers about 79% of
+        // its bounding square. Rounded boxes occupy more and the small band between them is ambiguous.
+        let area = occupied.reduce(CGFloat.zero) { sum, column in
+            guard let low = marksByColumn[column].first, let high = marksByColumn[column].last else { return sum }
+            return sum + (high - low + step) * step
+        }
+        return (rect, area / (rect.width * rect.height))
     }
 
     /// Recover quiet button/field chrome by tracing its boundary around an OCR line. All four edges must
@@ -183,7 +249,7 @@ nonisolated struct LiveScreenPixels {
         return LiveScreenSlider(start: rail.start, end: rail.end, thumb: CGPoint(x: rect.midX, y: rect.midY))
     }
 
-    private func track(from start: CGFloat, to end: CGFloat, y: CGFloat, background: Colour) -> (start: CGPoint, end: CGPoint)? {
+    func track(from start: CGFloat, to end: CGFloat, y: CGFloat, background: Colour) -> (start: CGPoint, end: CGPoint)? {
         func marked(_ x: CGFloat) -> Bool {
             colour(at: CGPoint(x: x, y: y)).map { $0.distance(to: background) >= 0.055 } == true
         }

@@ -5,6 +5,7 @@ private enum Mode: String, Codable { case canvas, native, hybrid }
 
 private enum Layout {
     static let frame = CGRect(x: 0, y: 0, width: 640, height: 500)
+    static let letterboxSize = CGSize(width: 800, height: 535)
     static let apply = CGRect(x: 43, y: 46, width: 94, height: 28)
     static let preview = CGRect(x: 43, y: 94, width: 18, height: 18)
     static let format = CGRect(x: 115, y: 130, width: 148, height: 29)
@@ -68,17 +69,20 @@ private final class FixtureWindow: NSObject, NSWindowDelegate, NSTextFieldDelega
     var state = State()
     var didChange: ((String, String, String, String) -> Void)?
     private var preview: NSButton?
+    private var nativeStatus: NSButton?
     private var popup: NSPopUpButton?
     private var nameField: NSTextField?
     private var commentField: NSTextField?
     private var volumeValue: NSTextField?
     private var radioButtons: [NSButton] = []
     private var destinationTable: NSTableView?
+    private var frameBeforeGuestResize: CGRect?
 
     init(id: String, mode: Mode, appearance: NSAppearance) {
         self.id = id
         view = FixtureView(mode: mode)
-        window = NSWindow(contentRect: Layout.frame, styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: Layout.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
         super.init()
         window.title = "TurnOver Screen Fixture \(id)"
         window.identifier = NSUserInterfaceItemIdentifier(id)
@@ -88,7 +92,11 @@ private final class FixtureWindow: NSObject, NSWindowDelegate, NSTextFieldDelega
         window.delegate = self
         view.owner = self
         if mode == .native { addNativeControls() }
-        if mode != .canvas { add(NSButton(title: "Native status", target: self, action: #selector(pressNative)), at: Layout.nativeStatus) }
+        if mode != .canvas {
+            let status = NSButton(title: "Native status", target: self, action: #selector(pressNative))
+            nativeStatus = status
+            add(status, at: Layout.nativeStatus)
+        }
         window.initialFirstResponder = view
     }
 
@@ -144,6 +152,45 @@ private final class FixtureWindow: NSObject, NSWindowDelegate, NSTextFieldDelega
     func windowDidBecomeKey(_ notification: Notification) { record("window", "front") }
     func windowDidResignKey(_ notification: Notification) { record("window", "resign") }
     func windowDidMove(_ notification: Notification) { record("window", "move") }
+    func windowDidResize(_ notification: Notification) {
+        updateGuestLayout()
+        record("window", "resize")
+    }
+
+    func resizeGuest() {
+        guard view.mode != .native, frameBeforeGuestResize == nil, let screen = window.screen else { return }
+        let original = window.frame
+        let available = screen.visibleFrame.insetBy(dx: 12, dy: 12)
+        let proposed = window.frameRect(forContentRect: CGRect(origin: .zero, size: Layout.letterboxSize))
+        let width = min(proposed.width, available.width)
+        let height = min(proposed.height, available.height)
+        let x = min(max(original.minX, available.minX), available.maxX - width)
+        let y = min(max(original.maxY - height, available.minY), available.maxY - height)
+        frameBeforeGuestResize = original
+        view.letterboxed = true
+        window.setFrame(CGRect(x: x, y: y, width: width, height: height), display: true)
+        updateGuestLayout()
+    }
+
+    func restoreGuest() {
+        guard let frame = frameBeforeGuestResize else { return }
+        frameBeforeGuestResize = nil
+        view.letterboxed = false
+        window.setFrame(frame, display: true)
+        updateGuestLayout()
+    }
+
+    var screenPreview: CGRect {
+        let local = view.convert(view.displayRect(Layout.preview), to: nil)
+        let screen = window.convertToScreen(local)
+        let top = NSScreen.screens.first?.frame.maxY ?? 0
+        return CGRect(x: screen.minX, y: top - screen.maxY, width: screen.width, height: screen.height)
+    }
+
+    private func updateGuestLayout() {
+        nativeStatus?.frame = view.displayRect(Layout.nativeStatus)
+        view.needsDisplay = true
+    }
 
     private func add(_ control: NSView, at frame: CGRect) {
         control.frame = frame
@@ -300,6 +347,7 @@ private final class FixtureWindow: NSObject, NSWindowDelegate, NSTextFieldDelega
 private final class FixtureView: NSView {
     let mode: Mode
     weak var owner: FixtureWindow?
+    var letterboxed = false
     private var activeSlider: String?
     private var pointerDown: CGPoint?
 
@@ -314,8 +362,37 @@ private final class FixtureView: NSView {
     private var border: NSColor { NSColor(white: dark ? 0.74 : 0.21, alpha: 1) }
     private let blue = NSColor(srgbRed: 0.08, green: 0.37, blue: 0.87, alpha: 1)
 
+    private var guestScale: CGFloat {
+        guard letterboxed else { return 1 }
+        return min(bounds.width / Layout.frame.width, bounds.height / Layout.frame.height)
+    }
+
+    private var guestOrigin: CGPoint {
+        guard letterboxed else { return .zero }
+        return CGPoint(x: (bounds.width - Layout.frame.width * guestScale) / 2,
+                       y: (bounds.height - Layout.frame.height * guestScale) / 2)
+    }
+
+    func displayRect(_ rect: CGRect) -> CGRect {
+        let scale = guestScale, origin = guestOrigin
+        return CGRect(x: origin.x + rect.minX * scale, y: origin.y + rect.minY * scale,
+                      width: rect.width * scale, height: rect.height * scale)
+    }
+
+    private func guestPoint(_ point: CGPoint) -> CGPoint {
+        let scale = guestScale, origin = guestOrigin
+        return CGPoint(x: (point.x - origin.x) / scale, y: (point.y - origin.y) / scale)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        paper.setFill(); bounds.fill()
+        if letterboxed { NSColor.black.setFill(); bounds.fill() }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        let transform = NSAffineTransform()
+        transform.translateX(by: guestOrigin.x, yBy: guestOrigin.y)
+        transform.scale(by: guestScale)
+        transform.concat()
+        paper.setFill(); (letterboxed ? Layout.frame : bounds).fill()
         guard let state = owner?.state else { return }
         text("Export settings", at: CGPoint(x: 43, y: 14), size: 21)
         label("Format", atY: 135)
@@ -428,22 +505,24 @@ private final class FixtureView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         recordPointer(point, kind: "pointerDown", in: owner)
         window?.makeFirstResponder(self)
-        pointerDown = point
+        let target = guestPoint(point)
+        pointerDown = target
         guard !owner.state.popupOpen else { return }
-        if Layout.volume.contains(point) { activeSlider = "volume" }
-        else if Layout.balance.contains(point) { activeSlider = "balance" }
-        if activeSlider != nil { moveSlider(to: point) }
+        if Layout.volume.contains(target) { activeSlider = "volume" }
+        else if Layout.balance.contains(target) { activeSlider = "balance" }
+        if activeSlider != nil { moveSlider(to: target) }
     }
 
     override func mouseDragged(with event: NSEvent) {
-        moveSlider(to: convert(event.locationInWindow, from: nil))
+        moveSlider(to: guestPoint(convert(event.locationInWindow, from: nil)))
     }
 
     override func mouseUp(with event: NSEvent) {
         defer { pointerDown = nil; activeSlider = nil }
         guard mode != .native, let owner, let down = pointerDown else { return }
-        let point = convert(event.locationInWindow, from: nil)
-        recordPointer(point, kind: "pointerUp", in: owner)
+        let rawPoint = convert(event.locationInWindow, from: nil)
+        recordPointer(rawPoint, kind: "pointerUp", in: owner)
+        let point = guestPoint(rawPoint)
         if activeSlider != nil { moveSlider(to: point); return }
         func hit(_ rect: CGRect) -> Bool { rect.contains(down) && rect.contains(point) }
         if owner.state.popupOpen {
@@ -525,6 +604,7 @@ private final class FixtureApp: NSObject, NSApplicationDelegate {
         let title: String
         let windowID: Int
         let bounds: CGRect
+        let screenPreview: CGRect
         let state: State
     }
     private struct Ledger: Codable {
@@ -605,7 +685,8 @@ private final class FixtureApp: NSObject, NSApplicationDelegate {
         let records = windows.mapValues { fixture in
             let frame = fixture.window.frame
             let bounds = CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height)
-            return WindowRecord(title: fixture.window.title, windowID: fixture.window.windowNumber, bounds: bounds, state: fixture.state)
+            return WindowRecord(title: fixture.window.title, windowID: fixture.window.windowNumber, bounds: bounds,
+                                screenPreview: fixture.screenPreview, state: fixture.state)
         }
         let front = windows.first { $0.value.window.isKeyWindow }?.key
         let ledger = Ledger(pid: ProcessInfo.processInfo.processIdentifier, mode: mode, front: front,
@@ -631,6 +712,8 @@ private final class FixtureApp: NSObject, NSApplicationDelegate {
             case "move":
                 let point = fixture.window.frame.origin
                 fixture.window.setFrameOrigin(CGPoint(x: point.x + 63, y: point.y - 41))
+            case "resizeGuest": fixture.resizeGuest()
+            case "restoreGuest": fixture.restoreGuest()
             case "cover": coverPreview(in: fixture)
             case "uncover": cover?.orderOut(nil); cover = nil
             case "updatePopup": fixture.changeOptions(replacing: false)
@@ -651,7 +734,7 @@ private final class FixtureApp: NSObject, NSApplicationDelegate {
 
     private func coverPreview(in fixture: FixtureWindow) {
         cover?.orderOut(nil)
-        let box = Layout.preview.insetBy(dx: -12, dy: -12)
+        let box = fixture.view.displayRect(Layout.preview).insetBy(dx: -12, dy: -12)
         let local = fixture.view.convert(box, to: nil)
         let screen = fixture.window.convertToScreen(local)
         let panel = NSPanel(contentRect: screen, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -680,12 +763,16 @@ private enum Main {
             for dark in [false, true] {
                 let appearance = NSAppearance(named: dark ? .darkAqua : .aqua) ?? NSApplication.shared.effectiveAppearance
                 let fixture = FixtureWindow(id: "render", mode: mode, appearance: appearance)
-                let states = mode == .native ? ["initial"] : ["initial", "popup", "focused", "unselected", "checked"]
+                let states = mode == .native ? ["initial"] : ["initial", "popup", "focused", "unselected", "checked", "letterbox"]
                 for state in states {
                     fixture.state.popupOpen = state == "popup"
                     fixture.state.focus = state == "focused" ? "name" : nil
                     fixture.state.selection = state == "unselected" ? [] : ["Local"]
                     fixture.state.preview = state == "checked"
+                    if state == "letterbox" {
+                        fixture.view.letterboxed = true
+                        fixture.window.setContentSize(Layout.letterboxSize)
+                    }
                     fixture.view.needsDisplay = true
                     let name = "\(mode.rawValue)-\(dark ? "dark" : "light")-\(state)"
                     guard let bitmap = fixture.view.bitmapImageRepForCachingDisplay(in: fixture.view.bounds) else {
@@ -694,7 +781,7 @@ private enum Main {
                     fixture.view.cacheDisplay(in: fixture.view.bounds, to: bitmap)
                     guard let png = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.fileWriteUnknown) }
                     try png.write(to: folder.appendingPathComponent(name + ".png"))
-                    fixtures.append(ImageFixture(name: name, width: Layout.frame.width, height: Layout.frame.height))
+                    fixtures.append(ImageFixture(name: name, width: fixture.view.bounds.width, height: fixture.view.bounds.height))
                 }
             }
         }
