@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import AppKit
 import ApplicationServices
 import CoreImage
 import CoreMedia
@@ -18,12 +19,14 @@ nonisolated package struct LiveScreenWindow: Equatable, Sendable {
     let pid: pid_t
     let bounds: CGRect
     let layer: Int
+    let isDockContainer: Bool
 
-    package init(id: CGWindowID, pid: pid_t, bounds: CGRect, layer: Int) {
+    package init(id: CGWindowID, pid: pid_t, bounds: CGRect, layer: Int, isDockContainer: Bool = false) {
         self.id = id
         self.pid = pid
         self.bounds = bounds
         self.layer = layer
+        self.isDockContainer = isDockContainer
     }
 
     static func onScreen() -> [Self] {
@@ -35,8 +38,22 @@ nonisolated package struct LiveScreenWindow: Equatable, Sendable {
                   let dictionary = entry[kCGWindowBounds as String] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: dictionary), !bounds.isEmpty,
                   ((entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0.05 else { return nil }
-            return Self(id: id, pid: pid, bounds: bounds, layer: layer)
+            let dockContainer: Bool
+            if layer == CGWindowLevelForKey(.dockWindow), entry[kCGWindowName as String] as? String == "Dock",
+               let bytes = (entry[kCGWindowMemoryUsage as String] as? NSNumber)?.intValue, bytes <= 16_384,
+               isSystemDock(pid) {
+                var display = CGDirectDisplayID.zero
+                var count: UInt32 = 0
+                dockContainer = CGGetDisplaysWithRect(bounds, 1, &display, &count) == .success &&
+                    count == 1 && LiveScreenGeometry.near(bounds, CGDisplayBounds(display), within: 1)
+            } else { dockContainer = false }
+            return Self(id: id, pid: pid, bounds: bounds, layer: layer, isDockContainer: dockContainer)
         }
+    }
+
+    private static func isSystemDock(_ pid: pid_t) -> Bool {
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
+        return app.bundleIdentifier == "com.apple.dock" && app.bundleURL?.path == "/System/Library/CoreServices/Dock.app"
     }
 
     package static func primary(in windows: [Self], pid: pid_t, ignoring: CGWindowID? = nil) -> Self? {
@@ -46,8 +63,10 @@ nonisolated package struct LiveScreenWindow: Equatable, Sendable {
     }
 
     /// A desktop-independent capture can see underneath other windows. Only send a point to its visible surface.
+    /// On macOS 27.2.1 (3 Dec 2026) Dock reported a display-sized 2,432-byte container above the fixture, even
+    /// though the point belonged to the fixture. The Dock's actual windows and panels still block their own points.
     package static func receives(_ point: CGPoint, window id: CGWindowID, in windows: [Self]) -> Bool {
-        windows.first { $0.bounds.contains(point) }?.id == id
+        windows.first { !$0.isDockContainer && $0.bounds.contains(point) }?.id == id
     }
 }
 

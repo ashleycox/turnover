@@ -4,14 +4,16 @@ import CoreGraphics
 
 /// The reader's cursor in a live screen. It never stands in for the application's keyboard focus.
 package final class LiveScreenNavigation {
-    package static let shared = LiveScreenNavigation()
+    package static var shared: LiveScreenNavigation { LiveScreenSession.shared.navigation }
 
     package private(set) var currentID: UInt64?
     private var popupID: UInt64?
     private var editingID: UInt64?
     private var adjustingID: UInt64?
     private var sessionGeneration = 0
-    private var session: LiveScreenSession { .shared }
+    private unowned let session: LiveScreenSession
+
+    init(session: LiveScreenSession) { self.session = session }
     private var nodes: [LiveScreenNode] { session.nodes }
     private var current: LiveScreenNode? { nodes.first { $0.id == currentID } }
 
@@ -258,7 +260,7 @@ package final class LiveScreenNavigation {
     package func select(extend: Bool) -> Bool {
         guard isReading, let current else { return false }
         if extend {
-            guard Self.isTabStop(current), allowsMultipleSelection(current) else { return false }
+            guard Self.isTabStop(current), extensionSupport(for: current) != .unavailable else { return false }
             session.perform(.select(extend: true), on: current.id)
         } else if Self.isTabStop(current), [.listItem, .tableRow, .tableCell, .radioButton].contains(current.role) {
             session.perform(.select(extend: false), on: current.id)
@@ -303,8 +305,12 @@ package final class LiveScreenNavigation {
             actions = [(String(localized: "Edit", comment: "Focuses a text field for editing"), .edit)]
         case .radioButton, .listItem, .tableRow, .tableCell:
             var choices = [(String(localized: "Select", comment: "Selects an item"), LiveScreenAction.select(extend: false))]
-            if allowsMultipleSelection(current) {
+            switch extensionSupport(for: current) {
+            case .known:
                 choices.append((String(localized: "Change selection", comment: "Toggles an item in a multi-selection"), .select(extend: true)))
+            case .possible:
+                choices.append((String(localized: "Try changing selection", comment: "Tries a modifier click in a possibly multi-select list"), .select(extend: true)))
+            case .unavailable: break
             }
             actions = choices
         default:
@@ -320,17 +326,8 @@ package final class LiveScreenNavigation {
         return true
     }
 
-    private func allowsMultipleSelection(_ item: LiveScreenNode) -> Bool {
-        guard [.listItem, .tableRow, .tableCell, .cell].contains(item.role) else { return false }
-        if let multiSelect = item.multiSelect { return multiSelect }
-        let byID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
-        var parent = item.parentID
-        var visited: Set<UInt64> = []
-        while let id = parent, visited.insert(id).inserted, let item = byID[id] {
-            if let multiSelect = item.multiSelect { return multiSelect }
-            parent = item.parentID
-        }
-        return false
+    private func extensionSupport(for item: LiveScreenNode) -> LiveScreenSelectionSupport {
+        LiveScreenSelectionSupport.forItem(item, in: nodes) { session.selectionWasExtended(in: $0) }
     }
 
     private func adjust(increase: Bool) -> Bool {
@@ -372,7 +369,7 @@ package final class LiveScreenNavigation {
         guard ["tab", "space", "enter", "numpadEnter", "leftArrow", "downArrow", "rightArrow", "upArrow", "home", "end", "escape"].contains(key),
               isReading else { return nil }
         if key == "tab" { return tabStops.isEmpty ? nil : .nextTabStop(gesture.modifiers.isEmpty) }
-        if key == "space", gesture.modifiers == .shift, let current, Self.isTabStop(current), allowsMultipleSelection(current) {
+        if key == "space", gesture.modifiers == .shift, let current, Self.isTabStop(current), extensionSupport(for: current) != .unavailable {
             return gesture.isRepeat ? .held : .extendSelection(current.id)
         }
         guard gesture.modifiers.isEmpty else { return nil }

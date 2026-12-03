@@ -237,14 +237,37 @@ nonisolated struct LiveScreenPixels {
         return nil
     }
 
-    /// A saturated band extending well past the text is usable selection evidence. A grey stripe may just alternate rows.
+    /// Repeated thin rules are evidence of row chrome, even if the list has no visible selection.
+    func hasRowDivider(in rect: CGRect, between top: CGFloat, and bottom: CGFloat) -> Bool {
+        guard bottom - top >= 5 else { return false }
+        let positions: [CGFloat] = [0.08, 0.25, 0.42, 0.58, 0.75, 0.92]
+        return stride(from: top + 2, through: bottom - 2, by: 1).contains { y in
+            let at = (y - rect.minY) / rect.height
+            let edge = 2 / rect.height
+            let marks = positions.compactMap { x -> Colour? in
+                guard let rule = colour(in: rect, x: x, y: at),
+                      let above = colour(in: rect, x: x, y: at - edge),
+                      let below = colour(in: rect, x: x, y: at + edge),
+                      rule.distance(to: above) >= 0.095, rule.distance(to: below) >= 0.095,
+                      above.distance(to: below) < 0.075 else { return nil }
+                return rule
+            }
+            return marks.count >= 5 && marks.dropFirst().allSatisfy { $0.distance(to: marks[0]) < 0.10 }
+        }
+    }
+
+    /// A filled accent band extending well past the text is usable selection evidence. A thin stroke may be
+    /// an outline, and a grey stripe may just alternate rows.
     func highlight(in rect: CGRect, at y: CGFloat, rowHeight: CGFloat) -> Bool {
         let offset = max(8, rowHeight * 0.65)
         let y = (y - rect.minY) / rect.height
         let step = offset / rect.height
+        let inner = min(4, rowHeight * 0.22) / rect.height
         let positions: [CGFloat] = [0.07, 0.77, 0.9]
         let marked = positions.compactMap { x -> Colour? in
-            guard let middle = colour(in: rect, x: x, y: y), middle.chroma >= 0.18 else { return nil }
+            guard let middle = colour(in: rect, x: x, y: y), middle.chroma >= 0.18,
+                  let above = colour(in: rect, x: x, y: y - inner), let below = colour(in: rect, x: x, y: y + inner),
+                  middle.distance(to: above) < 0.12, middle.distance(to: below) < 0.12 else { return nil }
             let adjacent = [y - step, y + step].filter { (0...1).contains($0) }.compactMap { colour(in: rect, x: x, y: $0) }
             return adjacent.contains(where: { middle.distance(to: $0) > 0.2 }) ? middle : nil
         }

@@ -162,8 +162,54 @@ func liveScreenDetectionTests() {
         let children = options.filter { $0.role == .menuItem }
         expect(children.map(\.label), ["Small", "Large", "Extra large"])
         expect(children.compactMap(\.parentKey), Array(repeating: menu?.key ?? "", count: 3))
+        check(children.allSatisfy { child in child.hitRect.map { child.bounds.contains($0) && panel.contains($0) } == true },
+              "option hits stay in their own row and popup")
         let plain = LiveScreenDetection.classify(lines: original, contours: [], pixels: nil, frame: panel)
         check(plain.allSatisfy { $0.hitRect == nil }, "matching text in a regular document stays read-only")
+    }
+
+    test("live screen detection: visible list rows with zero or one selected keep capability unknown") {
+        let list = rect(45, 50, 180, 100)
+        let lines = [Text("Mercury", rect(60, 58, 48, 12)), Text("Venus", rect(60, 85, 39, 12)), Text("Earth", rect(60, 112, 32, 12))]
+        let outlines = [Contour(list, .rectangle)]
+        let empty = pixels { context in
+            context.setFillColor(gray: 0.76, alpha: 1)
+            context.fill(rect(46, 78, 178, 1))
+            context.fill(rect(46, 105, 178, 1))
+        }
+        let result = LiveScreenDetection.classify(lines: lines, contours: outlines, pixels: empty, frame: frame)
+        let group = result.first { $0.role == .list }
+        let rows = result.filter { $0.role == .listItem }
+        expect(rows.map(\.label), ["Mercury", "Venus", "Earth"])
+        check(rows.allSatisfy { $0.parentKey == group?.key && $0.hitRect != nil && $0.state.isSelected == nil },
+              "dividers ground actions without inventing selection state")
+        expect(group?.multiSelect, nil)
+
+        let oneSelected = pixels { context in
+            context.setFillColor(red: 0.18, green: 0.37, blue: 0.88, alpha: 1)
+            context.fill(rect(46, 80, 178, 22))
+        }
+        let updated = LiveScreenDetection.classify(lines: lines, contours: outlines, pixels: oneSelected, frame: frame)
+        expect(updated.first { $0.role == .list }?.key, group?.key)
+        expect(updated.first { $0.role == .list }?.multiSelect, nil)
+        expect(updated.filter { $0.state.isSelected == true }.map(\.label), ["Venus"])
+        expect(updated.first { $0.label == "Mercury" }?.state.isSelected, nil)
+    }
+
+    test("live screen detection: boxed lines without repeated row chrome stay text") {
+        let box = rect(45, 50, 180, 100)
+        let lines = [Text("Introduction", rect(60, 58, 72, 12)), Text("General notes", rect(60, 85, 81, 12)),
+                     Text("More information", rect(60, 112, 109, 12))]
+        let image = pixels { context in
+            context.setFillColor(gray: 0.76, alpha: 1)
+            context.fill(rect(46, 78, 178, 1))
+            context.setFillColor(red: 0.18, green: 0.37, blue: 0.88, alpha: 1)
+            context.fill(rect(46, 91, 178, 1))
+        }
+        let result = LiveScreenDetection.classify(lines: lines, contours: [Contour(box, .rectangle)], pixels: image, frame: frame)
+        expect(result.map(\.role), [.staticText, .staticText, .staticText])
+        check(result.allSatisfy { $0.hitRect == nil && $0.state.isSelected == nil },
+              "one separator and a thin accent stroke are insufficient")
     }
 
     test("live screen detection: a bounded list with two visible selections allows multi-selection") {

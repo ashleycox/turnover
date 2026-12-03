@@ -19,6 +19,20 @@ func opt(_ name: String) -> String? { args.firstIndex(of: name).flatMap { args.i
 let bundle = opt("--bundle") ?? "com.microsoft.Word"
 let allowMoves = args.contains("--move")
 
+if let path = opt("--exercise-live-screen") {
+    Task { @MainActor in
+        do {
+            try await LiveScreenTrial(directory: URL(fileURLWithPath: path, isDirectory: true)).run(check: opt("--live-screen-check"))
+            exit(0)
+        } catch {
+            print("Live screen trial failed: \(error.localizedDescription)")
+            exit(1)
+        }
+    }
+    RunLoop.main.run()
+    exit(1)
+}
+
 if let folder = opt("--live-screen-fixtures") {
     // The vision-only detector on recorded public controls. No live capture, Accessibility, or Core.start.
     struct Fixture: Decodable {

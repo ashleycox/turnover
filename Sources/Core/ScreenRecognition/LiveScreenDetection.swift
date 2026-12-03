@@ -195,7 +195,7 @@ nonisolated package enum LiveScreenDetection {
             }
             guard rect.height <= 44, contents.count <= 1 else { continue }
             if let (control, consumed) = enclosedControl(rect, contents: contents, contours: contours, text: text, pixels: pixels,
-                                                         excluding: usedText, popupAnchor: popupAnchor) {
+                                                         excluding: usedText) {
                 result.append(control)
                 usedText.formUnion(consumed)
                 usedShapes.insert(index)
@@ -357,7 +357,7 @@ nonisolated package enum LiveScreenDetection {
     }
 
     private static func enclosedControl(_ rect: CGRect, contents: [Int], contours: [Contour], text: [TextLine], pixels: LiveScreenPixels?,
-                                        excluding: Set<Int>, popupAnchor: CGRect?) -> (LiveScreenObservation, [Int])? {
+                                        excluding: Set<Int>) -> (LiveScreenObservation, [Int])? {
         let inside = contents.first.map { text[$0] }
         let before = labelBefore(rect, text: text, except: excluding)
         let label = before.map { text[$0].text }
@@ -369,9 +369,8 @@ nonisolated package enum LiveScreenDetection {
                 && abs(arrow.midY - rect.midY) <= 7 && (inside?.rect.maxX ?? rect.minX) + 3 < arrow.minX
         }
         if arrow || pixels?.popupMark(in: rect, after: inside?.rect.maxX ?? rect.midX) == true, inside != nil || label != nil {
-            let expanded: Bool? = popupAnchor.map { $0.insetBy(dx: -4, dy: -4).contains(center(rect)) } == true ? true : nil
             return (LiveScreenObservation(role: .popUpButton, label: label ?? inside?.text ?? "", bounds: rect,
-                                          hitRect: rect, state: LiveScreenState(isExpanded: expanded),
+                                          hitRect: rect,
                                           value: inside.map { .text($0.text) }, evidenceRect: evidence), contents + [before].compactMap { $0 })
         }
         if let inside, abs(inside.rect.midX - rect.midX) <= max(4, rect.width * 0.10),
@@ -417,9 +416,19 @@ nonisolated package enum LiveScreenDetection {
     private static func list(in rect: CGRect, items: [Int], text: [TextLine], pixels: LiveScreenPixels) -> Bool {
         let rows = items.map { text[$0].rect }.sorted { $0.midY < $1.midY }
         let separation = zip(rows, rows.dropFirst()).map { $1.midY - $0.midY }
-        return rows.allSatisfy { abs($0.minX - rows[0].minX) <= 9 }
-            && separation.allSatisfy { (12...42).contains($0) }
-            && rows.contains { pixels.highlight(in: rect, at: $0.midY, rowHeight: $0.height + 8) }
+        guard rows.allSatisfy({ abs($0.minX - rows[0].minX) <= 9 }),
+              separation.allSatisfy({ (12...42).contains($0) }) else { return false }
+        if rows.contains(where: { pixels.highlight(in: rect, at: $0.midY, rowHeight: $0.height + 8) }) { return true }
+
+        // A list can start with no selection at all. Require repeated row dividers in the pixels in addition
+        // to evenly spaced, short labels, since a box around aligned text can also be a block of prose.
+        guard let shortest = separation.min(), let longest = separation.max(),
+              longest - shortest <= max(4, shortest * 0.2),
+              rows.allSatisfy({ $0.height <= shortest * 0.7 && $0.maxX < rect.maxX - 12 }),
+              items.allSatisfy({ text[$0].text.split(whereSeparator: \.isWhitespace).count <= 8 }) else { return false }
+        return zip(rows, rows.dropFirst()).allSatisfy { upper, lower in
+            pixels.hasRowDivider(in: rect, between: upper.maxY, and: lower.minY)
+        }
     }
 
     private static func collection(_ rect: CGRect, items: [Int], text: [TextLine], pixels: LiveScreenPixels?,
@@ -436,12 +445,14 @@ nonisolated package enum LiveScreenDetection {
             let bounds = CGRect(x: rect.minX, y: max(lower, line.rect.minY - 5), width: rect.width,
                                 height: min(upper, line.rect.maxY + 5) - max(lower, line.rect.minY - 5))
             guard bounds.height > 1, bounds.contains(center(line.rect)) else { continue }
+            let hit = line.rect.intersection(bounds.insetBy(dx: 1, dy: 1))
+            guard hit.width >= 4, hit.height >= 3 else { continue }
             let highlighted = pixels?.highlight(in: rect, at: line.rect.midY, rowHeight: bounds.height) == true
             if highlighted { highlightedRows += 1 }
             let state = isMenu ? LiveScreenState(isFocused: highlighted ? true : nil)
                 : LiveScreenState(isSelected: highlighted ? true : nil)
             result.append(LiveScreenObservation(role: isMenu ? .menuItem : .listItem, label: line.text, bounds: bounds,
-                                                hitRect: line.rect, state: state, parentKey: key))
+                                                hitRect: hit, state: state, parentKey: key))
         }
         if !isMenu, highlightedRows >= 2 { result[0].multiSelect = true }
         return result

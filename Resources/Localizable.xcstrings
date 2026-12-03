@@ -25449,6 +25449,9 @@
         }
       }
     },
+    "The list replaced its selection." : {
+      "comment" : "Spoken message after trying to add an item to a selection"
+    },
     "The moments you marked, with what TurnOver said" : {
       "localizations" : {
         "ru" : {
@@ -26892,6 +26895,9 @@
           }
         }
       }
+    },
+    "Try changing selection" : {
+      "comment" : "Tries a modifier click in a possibly multi-select list"
     },
     "Turn Steam reading on first: the Steam program restarts Steam." : {
       "comment" : "Spoken message",

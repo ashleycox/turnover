@@ -6,7 +6,16 @@ import ScreenCaptureKit
 
 /// Main owns the window, the published tree and the user action. Capture and recognition feed it value snapshots.
 package final class LiveScreenSession {
-    package static let shared = LiveScreenSession()
+    package static let shared = LiveScreenSession(readerOwns: { _ in Core.active })
+    private let readerOwns: (NSRunningApplication) -> Bool
+    private let reportRefusal: (String) -> Void
+    package private(set) lazy var navigation = LiveScreenNavigation(session: self)
+
+    package init(readerOwns: @escaping (NSRunningApplication) -> Bool,
+                 reportRefusal: @escaping (String) -> Void = { Log.io("live screen action: \($0)") }) {
+        self.readerOwns = readerOwns
+        self.reportRefusal = reportRefusal
+    }
     private let active = Locked(false)
     package nonisolated var isActive: Bool { active.value }
     package private(set) var nodes: [LiveScreenNode] = []
@@ -14,9 +23,9 @@ package final class LiveScreenSession {
     package var isWaitingForEditing: Bool { actionIntent?.kind == .edit }
     var hasPendingHandBack: Bool { isActive && onEnd != nil }
     package var isCurrentWindow: Bool {
-        guard let primary, isActive, !privateScreen else { return false }
-        return primary.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier &&
-            InputManager.directPid != primary.pid && !InputManager.isAsleep(primary.pid)
+        guard let primary, isActive, !privateScreen, let app = NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier == primary.pid, readerOwns(app) else { return false }
+        return InputManager.directPid != primary.pid && !InputManager.isAsleep(primary.pid)
     }
     private var editingID: UInt64?
     private var primary: LiveScreenWindow?
@@ -44,18 +53,20 @@ package final class LiveScreenSession {
     private var nativeReadAt: ContinuousClock.Instant?
     private var refreshAX = true
     private var popupShown = false
+    private var confirmedMultiSelect: Set<UInt64> = []
     private var windowsBeforePopup: Set<CGWindowID> = []
 
     private struct Intent {
         let kind: LiveScreenAction
         let node: LiveScreenNode
-        let deadline: ContinuousClock.Instant
+        let selectionBefore: Set<UInt64>
         var sentAt: ContinuousClock.Instant?
     }
 
     private var actionIntent: Intent?
+    private var queuedAction: (kind: LiveScreenAction, node: LiveScreenNode, expires: ContinuousClock.Instant)?
 
-    func readerActivated() {
+    package func readerActivated() {
         guard observations.isEmpty else { return }
         let workspace = NSWorkspace.shared.notificationCenter
         observations.append(workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
@@ -85,7 +96,7 @@ package final class LiveScreenSession {
         checkWindow()
     }
 
-    func readerDeactivated() {
+    package func readerDeactivated() {
         let workspace = NSWorkspace.shared.notificationCenter
         for token in observations { workspace.removeObserver(token) }
         observations.removeAll()
@@ -107,7 +118,7 @@ package final class LiveScreenSession {
             if let callback { callback() }
             return
         }
-        guard Core.active, !privateScreen, let app = NSWorkspace.shared.frontmostApplication,
+        guard !privateScreen, let app = NSWorkspace.shared.frontmostApplication, readerOwns(app),
               app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
               let window = LiveScreenWindow.primary(in: LiveScreenWindow.onScreen(), pid: app.processIdentifier) else {
             Speech.speakMessage(String(localized: "No window available for live screen recognition.", comment: "Spoken message"))
@@ -141,13 +152,15 @@ package final class LiveScreenSession {
         captionAttempts = []
         captions = [:]
         actionIntent = nil
+        queuedAction = nil
         lastNative = []
         nativeReadAt = nil
         refreshAX = true
         nodes = []
+        confirmedMultiSelect = []
         editingID = nil
         clearPopup()
-        LiveScreenNavigation.shared.didEndSession()
+        navigation.didEndSession()
         if announce { Speech.speakMessage(String(localized: "Live screen recognition off", comment: "Spoken message")) }
         let callback = onEnd
         onEnd = nil
@@ -171,7 +184,7 @@ package final class LiveScreenSession {
     /// A focused window can change without the foreground PID changing. Recheck separately from frame delivery.
     func checkWindow() {
         guard primary != nil || !config.recognition.liveBundles.isEmpty else { return }
-        guard Core.active, !privateScreen, let app = NSWorkspace.shared.frontmostApplication else {
+        guard !privateScreen, let app = NSWorkspace.shared.frontmostApplication, readerOwns(app) else {
             end(announce: false, suppressAutomatic: false)
             return
         }
@@ -186,8 +199,7 @@ package final class LiveScreenSession {
         if let main = primary, main.pid == pid {
             updateOverlay(in: windows, primary: main)
             if popupOpenerID != nil, popupShown, overlay == nil, recognized[main.id]?.contains(where: { $0.observation.role == .menuItem }) != true {
-                clearPopup()
-                publish()
+                finishPopup()
             }
             if automatic && !optedIn { end(announce: false, suppressAutomatic: false) }
         }
@@ -289,7 +301,7 @@ package final class LiveScreenSession {
     }
 
     private func scanRegion(for frame: LiveScreenFrame) -> Patch? {
-        let id = actionIntent?.node.id ?? LiveScreenNavigation.shared.currentID
+        let id = actionIntent?.node.id ?? navigation.currentID
         guard !frame.dirty.isEmpty, let earlier = previousVisual[frame.window.id],
               let focus = nodes.first(where: { $0.id == id && $0.surface == frame.window.id }),
               [.checkBox, .radioButton, .slider, .editableText, .searchField].contains(focus.role) else { return nil }
@@ -356,11 +368,12 @@ package final class LiveScreenSession {
             named.label = label
             return LiveScreenNode(id: node.id, parentID: node.parentID, observation: named, native: node.native, surface: node.surface)
         }
+        confirmedMultiSelect.formIntersection(nodes.map(\.id))
         if old.isEmpty, !nodes.isEmpty {
             Speech.speakMessage(String(localized: "Live screen recognition on", comment: "Spoken message"))
         }
-        LiveScreenNavigation.shared.didPublish(previous: old)
-        if let current = LiveScreenNavigation.shared.currentID { refineIcon(id: current) }
+        navigation.didPublish(previous: old)
+        if let current = navigation.currentID { refineIcon(id: current) }
     }
 
     package func refineIcon(id: UInt64) {
@@ -408,7 +421,13 @@ package final class LiveScreenSession {
         }
         overlay = current
         if let current { startStream(for: current) }
-        else if popupShown { clearPopup(); publish() }
+        else if popupShown { finishPopup() }
+    }
+
+    private func finishPopup() {
+        clearPopup()
+        publish()
+        confirmLatestAction()
     }
 
     private func clearPopup() {
@@ -420,6 +439,7 @@ package final class LiveScreenSession {
     package func finishEditing() {
         if actionIntent?.kind == .edit {
             actionIntent = nil
+            queuedAction = nil
             actionTask?.cancel()
             actionTask = nil
             followup?.cancel()
@@ -427,12 +447,21 @@ package final class LiveScreenSession {
         }
         guard editingID != nil else { return }
         editingID = nil
-        LiveScreenNavigation.shared.didEndEditing()
+        navigation.didEndEditing()
     }
 
     package func perform(_ action: LiveScreenAction, on id: UInt64) {
-        guard let main = primary, !privateScreen, actionTask == nil, actionIntent == nil,
+        // The menu may have closed after the frame was published. Settle that action before
+        // deciding whether the next user command has to wait.
+        confirmLatestAction()
+        guard let main = primary, isCurrentWindow,
               let node = nodes.first(where: { $0.id == id }), node.state.isEnabled != false else { return }
+        if actionTask != nil || actionIntent != nil {
+            if navigation.currentID == id {
+                queuedAction = (action, node, .now + .seconds(2))
+            }
+            return
+        }
         let windows = LiveScreenWindow.onScreen()
         guard ready(window: main, target: node.surface, windows: windows) else { actionUnavailable(); return }
         if action == .activate && [.popUpButton, .menuButton, .comboBox, .dropDownList].contains(node.role) {
@@ -441,56 +470,69 @@ package final class LiveScreenSession {
             windowsBeforePopup = Set(windows.map(\.id))
         }
         let cycle = generation
-        actionIntent = Intent(kind: action, node: node, deadline: .now + .seconds(2))
+        let selection = action == .select(extend: true) ? selectedSiblings(of: node) : []
+        actionIntent = Intent(kind: action, node: node, selectionBefore: selection)
         let oldFrame = publishedFrames[node.surface]
         actionTask = Task { [weak self] in
             guard let self else { return }
-            var sent = false
+            let sentAt: ContinuousClock.Instant?
             if let native = node.native, native.supports(action) {
-                sent = await Self.runNative(action, on: native)
+                sentAt = await Self.runNative(action, on: native)
             } else if action == .dismissPopup, self.popupShown {
-                sent = self.postEscape()
+                sentAt = self.postEscape()
             } else if let oldFrame {
-                sent = await self.sendVisual(action, node: node, frame: oldFrame, primary: main, cycle: cycle)
-            }
+                sentAt = await self.sendVisual(action, node: node, frame: oldFrame, primary: main, cycle: cycle)
+            } else { sentAt = nil }
             guard !Task.isCancelled, self.generation == cycle else { return }
             self.actionTask = nil
-            guard sent else {
+            guard let sentAt else {
                 self.actionIntent = nil
                 if self.popupOpenerID == id && !self.popupShown { self.clearPopup(); self.publish() }
                 self.actionUnavailable()
+                self.completeAction()
                 return
             }
             self.refreshAX = true
-            self.actionIntent?.sentAt = .now
-            self.requestVerification(for: main, cycle: cycle)
+            if action == .activate && [.button, .link, .tab].contains(node.role) {
+                // Sending the press does not require the button to redraw.
+                self.completeAction()
+                return
+            }
+            self.actionIntent?.sentAt = sentAt
+            // A streamed frame may already show the result by the time the mouse button is released.
+            self.confirmLatestAction()
+            if self.actionIntent != nil { self.requestVerification(for: main, cycle: cycle) }
         }
     }
 
-    @concurrent nonisolated private static func runNative(_ action: LiveScreenAction, on element: LiveScreenNative.Element) async -> Bool {
-        guard !Task.isCancelled else { return false }
+    @concurrent nonisolated private static func runNative(_ action: LiveScreenAction,
+                                                        on element: LiveScreenNative.Element) async -> ContinuousClock.Instant? {
+        guard !Task.isCancelled else { return nil }
         return LiveScreenNative.perform(action, element: element)
     }
 
     private func ready(window main: LiveScreenWindow, target: CGWindowID, windows: [LiveScreenWindow]) -> Bool {
-        isCurrentWindow && Core.active && NSWorkspace.shared.frontmostApplication?.processIdentifier == main.pid &&
+        isCurrentWindow && NSWorkspace.shared.frontmostApplication?.processIdentifier == main.pid &&
             LiveScreenWindow.primary(in: windows, pid: main.pid, ignoring: overlay?.id)?.id == main.id &&
             (target == main.id || target == overlay?.id) &&
             windows.contains { $0.pid == main.pid && $0.id == target }
     }
 
     private func sendVisual(_ kind: LiveScreenAction, node: LiveScreenNode, frame: LiveScreenFrame,
-                            primary main: LiveScreenWindow, cycle: Int) async -> Bool {
-        guard let hit = node.observation.hitRect else { return false }
+                            primary main: LiveScreenWindow, cycle: Int) async -> ContinuousClock.Instant? {
+        guard let hit = node.observation.hitRect else {
+            reportRefusal("no verified hit region")
+            return nil
+        }
         let from: CGPoint
         let to: CGPoint
         var flags: CGEventFlags = []
         switch kind {
         case .adjust(let increase):
-            guard let movement = node.observation.slider?.movement(increase: increase) else { Tones.edge(); return false }
+            guard let movement = node.observation.slider?.movement(increase: increase) else { Tones.edge(); return nil }
             (from, to) = movement
         case .activate, .edit, .select:
-            guard kind != .edit || [.editableText, .searchField].contains(node.role) else { return false }
+            guard kind != .edit || [.editableText, .searchField].contains(node.role) else { return nil }
             from = CGPoint(x: hit.midX, y: hit.midY)
             to = from
             if case .select(extend: true) = kind, node.role != .checkBox {
@@ -499,27 +541,40 @@ package final class LiveScreenSession {
                 let guest = ["com.parallels.", "com.vmware.", "com.utmapp."].contains { bundle.hasPrefix($0) }
                 flags = guest ? .maskControl : .maskCommand
             }
-        case .dismissPopup: return false
+        case .dismissPopup: return nil
         }
         let first = LiveScreenWindow.onScreen()
         guard ready(window: main, target: node.surface, windows: first),
               LiveScreenWindow.receives(from, window: node.surface, in: first),
               LiveScreenWindow.receives(to, window: node.surface, in: first),
-              let window = first.first(where: { $0.id == node.surface }) else { return false }
+              let window = first.first(where: { $0.id == node.surface }) else {
+            reportRefusal("the initial hit region is covered or its window changed")
+            return nil
+        }
         Mouse.move(to: from)
         try? await Task.sleep(for: .milliseconds(65))
-        guard !Task.isCancelled, generation == cycle,
-              let fresh = try? await LiveScreenCapture.snapshot(of: window) else { return false }
+        guard !Task.isCancelled, generation == cycle else { return nil }
+        guard let fresh = try? await LiveScreenCapture.snapshot(of: window) else {
+            reportRefusal("the target window could not be captured again")
+            return nil
+        }
         let region = (node.observation.evidenceRect ?? node.bounds).union(hit)
             .insetBy(dx: -2, dy: -2).intersection(window.bounds)
-        let matches = await Self.sameRegion(frame, fresh, region: region)
+        guard await Self.sameRegion(frame, fresh, region: region) else {
+            reportRefusal("the target pixels changed before input")
+            return nil
+        }
         let now = LiveScreenWindow.onScreen()
-        guard !Task.isCancelled, generation == cycle, matches,
+        guard !Task.isCancelled, generation == cycle,
               now.contains(where: { $0 == window }), ready(window: main, target: node.surface, windows: now),
               LiveScreenWindow.receives(from, window: node.surface, in: now),
               LiveScreenWindow.receives(to, window: node.surface, in: now),
               let down = Self.mouse(.leftMouseDown, at: from, flags: flags),
-              let up = Self.mouse(.leftMouseUp, at: from, flags: flags) else { return false }
+              let up = Self.mouse(.leftMouseUp, at: from, flags: flags) else {
+            reportRefusal("the window or hit region changed before input")
+            return nil
+        }
+        let dispatched = ContinuousClock.now
         down.post(tap: .cghidEventTap)
         var release = up
         // A cancellation or app change still has to release a button that was already pressed.
@@ -531,12 +586,12 @@ package final class LiveScreenSession {
                   latest.contains(where: { $0 == window }),
                   LiveScreenWindow.receives(to, window: node.surface, in: latest),
                   let drag = Self.mouse(.leftMouseDragged, at: to, flags: flags),
-                  let dragUp = Self.mouse(.leftMouseUp, at: to, flags: flags) else { return false }
+                  let dragUp = Self.mouse(.leftMouseUp, at: to, flags: flags) else { return nil }
             drag.post(tap: .cghidEventTap)
             release = dragUp
             try? await Task.sleep(for: .milliseconds(30))
         }
-        return !Task.isCancelled && generation == cycle
+        return !Task.isCancelled && generation == cycle ? dispatched : nil
     }
 
     @concurrent nonisolated private static func sameRegion(_ old: LiveScreenFrame, _ fresh: LiveScreenFrame, region: CGRect) async -> Bool {
@@ -550,11 +605,12 @@ package final class LiveScreenSession {
         return event
     }
 
-    private func postEscape() -> Bool {
+    private func postEscape() -> ContinuousClock.Instant? {
         guard let main = primary, ready(window: main, target: overlay?.id ?? main.id, windows: LiveScreenWindow.onScreen()),
-              let escape = KeyboardGesture(identifier: "kb:escape"), KeyboardGesture.poster != nil else { return false }
+              let escape = KeyboardGesture(identifier: "kb:escape"), KeyboardGesture.poster != nil else { return nil }
+        let dispatched = ContinuousClock.now
         escape.send()
-        return true
+        return dispatched
     }
 
     private func requestVerification(for main: LiveScreenWindow, cycle: Int) {
@@ -575,6 +631,30 @@ package final class LiveScreenSession {
         }
     }
 
+    private func completeAction() {
+        actionIntent = nil
+        followup?.cancel()
+        followup = nil
+        performQueuedAction()
+    }
+
+    private func performQueuedAction() {
+        guard actionTask == nil, actionIntent == nil, let queued = queuedAction else { return }
+        queuedAction = nil
+        guard .now <= queued.expires, navigation.isReading, navigation.currentID == queued.node.id,
+              let current = nodes.first(where: { $0.id == queued.node.id }),
+              current.role == queued.node.role, current.surface == queued.node.surface,
+              current.label == queued.node.label else { return }
+        perform(queued.kind, on: current.id)
+    }
+
+    private func confirmLatestAction() {
+        guard actionTask == nil, let intent = actionIntent else { return }
+        if let frame = publishedFrames[intent.node.surface] ?? primary.flatMap({ publishedFrames[$0.id] }) {
+            confirm(from: frame)
+        }
+    }
+
     private func confirm(from frame: LiveScreenFrame) {
         guard let intent = actionIntent, let sentAt = intent.sentAt, frame.receivedAt >= sentAt else { return }
         let current = nodes.first { $0.id == intent.node.id }
@@ -582,26 +662,43 @@ package final class LiveScreenSession {
         case .edit:
             guard current?.state.isFocused == true else { expireIntent(); return }
             editingID = intent.node.id
-            actionIntent = nil
-            LiveScreenNavigation.shared.didBeginEditing(id: intent.node.id)
+            queuedAction = nil
+            completeAction()
+            navigation.didBeginEditing(id: intent.node.id)
         case .dismissPopup:
             guard popupOpenerID == nil || !popupShown else { expireIntent(); return }
-            actionIntent = nil
+            completeAction()
+        case .select(extend: true):
+            let remaining = intent.selectionBefore.subtracting([intent.node.id])
+            let selected = current.map { selectedSiblings(of: $0) } ?? []
+            if let current, LiveScreenActionConfirmation.extensionObserved(before: intent.node.state, after: current.state),
+               remaining.isSubset(of: selected) {
+                if let parent = current.parentID, selected.count >= 2 { confirmedMultiSelect.insert(parent) }
+                completeAction()
+            } else if let current, current.state.isSelected == true,
+                      remaining.contains(where: { id in nodes.contains { $0.id == id && $0.state.isSelected == false } }) {
+                Speech.speakMessage(String(localized: "The list replaced its selection.", comment: "Spoken message after trying to add an item to a selection"))
+                completeAction()
+            } else { expireIntent() }
         case .adjust, .select, .activate:
             let before = intent.node
             if popupOpenerID == before.id && popupShown ||
-                (current != nil && (current?.state.isChecked != before.state.isChecked ||
-                    current?.state.isSelected != before.state.isSelected || current?.value != before.value)) ||
-                (current == nil && [.button, .link, .menuItem].contains(before.role)) {
-                actionIntent = nil
-            } else if intent.kind == .activate, [.button, .link, .tab].contains(before.role) {
-                actionIntent = nil   // these actions need not change a value
+                (before.role == .menuItem && !popupShown && current == nil) ||
+                LiveScreenActionConfirmation.observed(intent.kind, from: before, to: current) {
+                completeAction()
             } else { expireIntent() }
         }
     }
 
+    func selectionWasExtended(in group: UInt64) -> Bool { confirmedMultiSelect.contains(group) }
+
+    private func selectedSiblings(of node: LiveScreenNode) -> Set<UInt64> {
+        guard let group = node.parentID else { return node.state.isSelected == true ? [node.id] : [] }
+        return Set(nodes.filter { $0.parentID == group && $0.state.isSelected == true }.map(\.id))
+    }
+
     private func expireIntent() {
-        guard let intent = actionIntent, intent.deadline <= .now else { return }
+        guard let intent = actionIntent, let sentAt = intent.sentAt, sentAt.duration(to: .now) >= .seconds(2) else { return }
         actionIntent = nil
         if popupOpenerID == intent.node.id && !popupShown { clearPopup(); publish() }
         if intent.kind == .edit {
@@ -609,6 +706,7 @@ package final class LiveScreenSession {
         } else {
             Speech.speakMessage(String(localized: "Could not confirm a change to this control.", comment: "Spoken message"))
         }
+        completeAction()
     }
 
     private func actionUnavailable() {

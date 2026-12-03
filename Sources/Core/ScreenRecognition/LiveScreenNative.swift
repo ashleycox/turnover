@@ -106,7 +106,7 @@ nonisolated enum LiveScreenNative {
         return output
     }
 
-    static func perform(_ action: LiveScreenAction, element: Element) -> Bool {
+    static func perform(_ action: LiveScreenAction, element: Element) -> ContinuousClock.Instant? {
         let target = element.identity.element
         let app = AXUIElementCreateApplication(target.pid)
         AXUIElementSetMessagingTimeout(app, 0.15)
@@ -115,30 +115,31 @@ nonisolated enum LiveScreenNative {
               let bounds = TurnOverObject.frame(target),
               LiveScreenGeometry.near(bounds, element.observation.bounds, within: 8),
               (target.attr(kAXEnabledAttribute) as? NSNumber)?.boolValue != false,
-              !Task.isCancelled else { return false }
+              !Task.isCancelled else { return nil }
+        let dispatched = ContinuousClock.now
         switch action {
         case .activate:
             let name: String
             if element.actions.contains(kAXPressAction) { name = kAXPressAction }
             else if element.actions.contains(kAXPickAction) { name = kAXPickAction }
             else if element.actions.contains(kAXShowMenuAction) { name = kAXShowMenuAction }
-            else { return false }
-            return target.actionResult(name).value == true
+            else { return nil }
+            return target.actionResult(name).value == true ? dispatched : nil
         case .adjust(let increase):
             let name = increase ? kAXIncrementAction : kAXDecrementAction
-            guard element.actions.contains(name) else { return false }
-            return target.actionResult(name).value == true
+            guard element.actions.contains(name) else { return nil }
+            return target.actionResult(name).value == true ? dispatched : nil
         case .select(let extend):
             if !extend, element.actions.contains(kAXPressAction) {
-                return target.actionResult(kAXPressAction).value == true
+                return target.actionResult(kAXPressAction).value == true ? dispatched : nil
             }
             let selected = extend && (target.attr(kAXSelectedAttribute) as? NSNumber)?.boolValue == true
-            return target.set(kAXSelectedAttribute, selected ? kCFBooleanFalse : kCFBooleanTrue) == .success
+            return target.set(kAXSelectedAttribute, selected ? kCFBooleanFalse : kCFBooleanTrue) == .success ? dispatched : nil
         case .edit:
-            guard element.observation.role != .passwordEdit else { return false }
-            return target.set(kAXFocusedAttribute, kCFBooleanTrue) == .success
+            guard element.observation.role != .passwordEdit else { return nil }
+            return target.set(kAXFocusedAttribute, kCFBooleanTrue) == .success ? dispatched : nil
         case .dismissPopup:
-            return false
+            return nil
         }
     }
 

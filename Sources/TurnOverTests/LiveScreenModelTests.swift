@@ -54,6 +54,16 @@ func liveScreenModelTests() {
         check(LiveScreenWindow.receives(point, window: 2, in: [newer, window]), "the point belongs to the window in front")
     }
 
+    test("live screen: the Dock container does not hide the window while a real panel blocks it") {
+        let bounds = CGRect(x: 0, y: 0, width: 900, height: 600)
+        let dock = LiveScreenWindow(id: 2, pid: 70, bounds: bounds, layer: 20, isDockContainer: true)
+        let panel = LiveScreenWindow(id: 3, pid: 70, bounds: CGRect(x: 90, y: 90, width: 90, height: 90), layer: 20)
+        let target = LiveScreenWindow(id: 1, pid: 80, bounds: bounds, layer: 0)
+        let point = CGPoint(x: 100, y: 100)
+        check(LiveScreenWindow.receives(point, window: 1, in: [dock, target]), "passive Dock container")
+        check(!LiveScreenWindow.receives(point, window: 1, in: [dock, panel, target]), "the Dock panel still gets the click")
+    }
+
     test("live screen: a slider moves from its observed thumb and stops at either end") {
         let start = CGPoint(x: 25, y: 10), end = CGPoint(x: 125, y: 10)
         let slider = LiveScreenSlider(start: start, end: end, thumb: CGPoint(x: 75, y: 10))
@@ -61,5 +71,44 @@ func liveScreenModelTests() {
         expect(slider.movement(increase: false)?.to, CGPoint(x: 70, y: 10))
         let atEnd = LiveScreenSlider(start: start, end: end, thumb: end)
         check(atEnd.movement(increase: true) == nil, "no drag past the endpoint")
+    }
+
+    test("live screen: losing the evidence of a switch or slider value cannot confirm a change") {
+        let bounds = CGRect(x: 20, y: 20, width: 50, height: 20)
+        func node(_ role: Role, value: LiveScreenValue? = nil, checked: Bool? = nil) -> LiveScreenNode {
+            var next: UInt64 = 0
+            let observation = LiveScreenObservation(role: role, label: "Volume", bounds: bounds,
+                                                    state: .init(isChecked: checked), value: value)
+            return LiveScreenTree.update([], with: [.init(observation: observation, surface: 1)], nextID: &next)[0]
+        }
+        let checked = node(.checkBox, checked: true)
+        check(!LiveScreenActionConfirmation.observed(.activate, from: checked, to: node(.checkBox)), "unknown does not mean unchecked")
+        check(LiveScreenActionConfirmation.observed(.activate, from: checked, to: node(.checkBox, checked: false)), "a visible clear mark confirms the change")
+        let slider = node(.slider, value: .approximatePosition(0.40))
+        check(!LiveScreenActionConfirmation.observed(.adjust(increase: true), from: slider, to: node(.slider)), "missing slider value")
+        check(!LiveScreenActionConfirmation.observed(.adjust(increase: true), from: slider, to: node(.slider, value: .approximatePosition(0.406))), "sub-step recognition noise")
+        check(!LiveScreenActionConfirmation.observed(.adjust(increase: true), from: slider, to: node(.slider, value: .approximatePosition(0.35))), "moved in the other direction")
+        check(LiveScreenActionConfirmation.observed(.adjust(increase: true), from: slider, to: node(.slider, value: .approximatePosition(0.45))), "observed movement")
+    }
+
+    test("live screen: a bounded list can try an extension with one selected row") {
+        let frame = CGRect(x: 40, y: 30, width: 180, height: 240)
+        let row = LiveScreenObservation(role: .listItem, label: "Desktop", bounds: frame.insetBy(dx: 4, dy: 10),
+                                        hitRect: frame.insetBy(dx: 4, dy: 10), parentKey: "items")
+        func support(_ multiSelect: Bool?, learned: Bool = false) -> LiveScreenSelectionSupport {
+            let list = LiveScreenObservation(role: .list, label: "", bounds: frame, key: "items", multiSelect: multiSelect)
+            var next: UInt64 = 0
+            let nodes = LiveScreenTree.update([], with: [
+                .init(observation: list, surface: 1), .init(observation: row, surface: 1)
+            ], nextID: &next)
+            return LiveScreenSelectionSupport.forItem(nodes[1], in: nodes) { learned && $0 == nodes[0].id }
+        }
+        expect(support(nil), .possible)
+        expect(support(nil, learned: true), .known)
+        expect(support(false, learned: true), .unavailable)
+        expect(support(true), .known)
+        check(LiveScreenActionConfirmation.extensionObserved(before: .init(), after: .init(isSelected: true)), "observed addition")
+        check(!LiveScreenActionConfirmation.extensionObserved(before: .init(isSelected: true), after: .init()), "lost selection evidence is not an observed removal")
+        check(LiveScreenActionConfirmation.extensionObserved(before: .init(isSelected: true), after: .init(isSelected: false)), "observed removal")
     }
 }

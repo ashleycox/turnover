@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import AppKit
+import ApplicationServices
+import TurnOverCore
+import TurnOverSpeech
+
+/// Drives the production session against the public fixture. It owns neither a keyboard tap nor a reader handover.
+@MainActor
+final class LiveScreenTrial {
+    private static let bundle = "org.turnover.screen-fixture"
+
+    private struct Ledger: Decodable {
+        struct Window: Decodable {
+            struct State: Decodable {
+                let preview: Bool
+                let format: String
+                let popupOpen: Bool
+                let selection: [String]
+                let preset: String
+                let volume: Int
+                let balance: Int
+                let name: String
+                let comment: String
+                let focus: String?
+                let nativePresses: Int
+            }
+
+            let windowID: CGWindowID
+            let state: State
+        }
+
+        struct Event: Decodable {
+            let sequence: Int
+            let uptimeNanoseconds: UInt64?
+            let window: String
+            let control: String
+            let kind: String
+            let value: String
+        }
+
+        let pid: pid_t
+        let mode: String
+        let front: String?
+        let windows: [String: Window]
+        let events: [Event]
+        let lastCommand: Int
+    }
+
+    private struct Command: Encodable {
+        let serial: Int
+        let operation: String
+        let window: String
+    }
+
+    private struct Failure: LocalizedError {
+        let errorDescription: String?
+        init(_ message: String) { errorDescription = message }
+    }
+
+    private let directory: URL
+    private let pid: pid_t
+    private let session: LiveScreenSession
+    private var serial: Int
+    private var spoken: [(text: String, time: UInt64)] = []
+
+    private var navigation: LiveScreenNavigation { session.navigation }
+    private static func ledger(in directory: URL) throws -> Ledger {
+        try JSONDecoder().decode(Ledger.self, from: Data(contentsOf: directory.appendingPathComponent("ledger.json")))
+    }
+
+    private func ledger() throws -> Ledger {
+        let current = try Self.ledger(in: directory)
+        guard current.pid == pid else { throw Failure("The fixture process changed.") }
+        return current
+    }
+
+    init(directory: URL) throws {
+        guard CGPreflightScreenCaptureAccess(), CGPreflightPostEventAccess(), AXIsProcessTrusted() else {
+            throw Failure("The probe needs Screen Recording, Accessibility and event posting permissions.")
+        }
+        let fixture = try Self.ledger(in: directory)
+        let pid = fixture.pid
+        let appURL = directory.appendingPathComponent("TurnOver Screen Fixture.app").resolvingSymlinksInPath()
+        func fixtureOwnsReader(_ app: NSRunningApplication) -> Bool {
+            app.processIdentifier == pid && app.bundleIdentifier == Self.bundle &&
+                app.bundleURL?.resolvingSymlinksInPath() == appURL
+        }
+        guard let front = NSWorkspace.shared.frontmostApplication, fixtureOwnsReader(front) else {
+            throw Failure("The fixture in the requested directory must be the foreground application.")
+        }
+        self.directory = directory
+        self.pid = pid
+        serial = fixture.lastCommand
+        session = LiveScreenSession(readerOwns: fixtureOwnsReader) { print("REFUSED \($0)") }
+    }
+
+    func run(check selected: String?) async throws {
+        guard try ledger().front == "primary" else { throw Failure("Start with the primary fixture window in front.") }
+        let oldSink = Speech.sink
+        let oldMode = Speech.mode
+        let oldMute = AudioOutput.muted
+        Speech.mode = .off
+        AudioOutput.muted = true
+        Speech.sink = { [weak self] text in self?.spoken.append((text, DispatchTime.now().uptimeNanoseconds)) }
+        session.readerActivated()
+        defer {
+            session.readerDeactivated()
+            Speech.sink = oldSink
+            Speech.mode = oldMode
+            AudioOutput.muted = oldMute
+        }
+
+        let mode = try ledger().mode
+        let checks = ["checkbox"] + (mode == "canvas" ? [] : ["native"]) +
+            (mode == "native" ? [] : ["popup", "list", "radio", "volume", "balance", "editing"]) + ["window"]
+        if let selected, !checks.contains(selected) {
+            throw Failure("Available checks in \(mode): \(checks.joined(separator: ", ")).")
+        }
+        let started = ContinuousClock.now
+        session.toggle()
+        try await until("Initial recognition") { self.navigation.isReading }
+        timing("Initial live tree available", since: started)
+        for check in checks where selected == nil || check == selected {
+            switch check {
+            case "checkbox": try await checkCheckbox()
+            case "native": try await checkNativeButton()
+            case "popup": try await checkPopup()
+            case "list": try await checkList()
+            case "radio": try await checkRadio()
+            case "volume": try await checkSlider("Volume", value: "42%")
+            case "balance": try await checkSlider("Balance", value: nil)
+            case "editing": try await checkEditing()
+            case "window": try await checkWindowSwitch()
+            default: break
+            }
+        }
+        print("Live screen fixture passed (\(mode), \(selected ?? "all checks")).")
+    }
+
+    private func node(_ label: String, _ role: Role) -> LiveScreenNode? {
+        session.nodes.first { $0.label == label && $0.role == role }
+    }
+
+    private func focus(_ label: String, _ role: Role) throws -> LiveScreenNode {
+        guard navigation.isReading, let wanted = node(label, role) else {
+            throw Failure("Could not find \(label) as \(role.rawValue). Tree: \(summary()).")
+        }
+        if navigation.currentID == wanted.id { return wanted }
+        _ = navigation.edge(last: false, wholeWindow: true)
+        for _ in 0..<session.nodes.count {
+            if navigation.currentID == wanted.id { return wanted }
+            _ = navigation.step(forward: true)
+        }
+        throw Failure("Could not navigate to \(label). Tree: \(summary()).")
+    }
+
+    private func checkCheckbox() async throws {
+        let node = try focus("Preview", .checkBox)
+        let before = try ledger().events.last?.sequence ?? 0
+        let started = DispatchTime.now().uptimeNanoseconds
+        _ = navigation.activate()
+        try await until("Checkbox event") {
+            try self.ledger().events.contains { $0.sequence > before && $0.window == "primary" &&
+                $0.control == "preview" && $0.value == "true" }
+        }
+        let actions = try ledger().events.filter { $0.sequence > before && $0.control == "preview" }
+        func checkedSpeech() -> UInt64? {
+            spoken.first {
+                $0.time >= started && $0.text.localizedCaseInsensitiveContains("checked") &&
+                    !$0.text.localizedCaseInsensitiveContains("not checked")
+            }?.time
+        }
+        try await until("Recognised checked state") {
+            self.node("Preview", .checkBox)?.state.isChecked == true && checkedSpeech() != nil
+        }
+        guard navigation.currentID == node.id else { throw Failure("The checkbox lost its reading position.") }
+        let count = try ledger().events.filter { $0.sequence > before && $0.control == "preview" }.count
+        guard count == 1 else { throw Failure("Expected one checkbox action, saw \(count).") }
+        if let spoken = checkedSpeech() {
+            print("PASS Checkbox command to speech: \((spoken - started) / 1_000_000) ms")
+            if let changed = actions.first?.uptimeNanoseconds, spoken >= changed {
+                print("PASS Checkbox state change to speech: \((spoken - changed) / 1_000_000) ms")
+            }
+        }
+    }
+
+    private func checkNativeButton() async throws {
+        _ = try focus("Native status", .button)
+        let before = try ledger().windows["primary"]?.state.nativePresses
+        _ = navigation.activate()
+        try await until("Native button action") { try self.ledger().windows["primary"]?.state.nativePresses == (before ?? 0) + 1 }
+        print("PASS native action reached its control.")
+    }
+
+    private func checkPopup() async throws {
+        let opener = try focus("Format", .popUpButton)
+        _ = navigation.activate()
+        try await until("Popup open with its genuine choices") {
+            try self.ledger().windows["primary"]?.state.popupOpen == true && self.node("Large", .menuItem) != nil
+        }
+        let large = try focus("Large", .menuItem)
+        try await command("updatePopup", window: "primary")
+        try await until("Inserted choice became navigable") { self.node("Medium", .menuItem) != nil }
+        guard navigation.currentID == large.id else { throw Failure("Popup insertion moved the reading cursor.") }
+        _ = navigation.activate()
+        try await until("Original choice selected after insertion") {
+            try self.ledger().windows["primary"]?.state.format == "Large" && self.session.popupOpenerID == nil &&
+                self.node("Format", .popUpButton)?.value == .text("Large")
+        }
+        guard navigation.currentID == opener.id else { throw Failure("The reading cursor did not return to Format.") }
+        print("PASS dynamic popup preserved the choice and returned to its opener.")
+    }
+
+    private func checkList() async throws {
+        guard try ledger().windows["primary"]?.state.selection == ["Local"] else {
+            throw Failure("The fixture list must start with a single selection.")
+        }
+        _ = try focus("Remote", .listItem)
+        guard navigation.select(extend: true) else { throw Failure("The recognised list offered no extended selection.") }
+        try await until("Both rows selected and observed") {
+            try self.ledger().windows["primary"]?.state.selection == ["Local", "Remote"] &&
+                self.node("Local", .listItem)?.state.isSelected == true &&
+                self.node("Remote", .listItem)?.state.isSelected == true
+        }
+        print("PASS a modifier click extended an initially single selection.")
+        try await command("clearSelection", window: "primary")
+        try await until("The empty list kept its rows") {
+            try self.primaryState().selection.isEmpty && self.node("Archive", .listItem) != nil &&
+                self.node("Local", .listItem)?.state.isSelected != true &&
+                self.node("Remote", .listItem)?.state.isSelected != true
+        }
+        _ = try focus("Archive", .listItem)
+        guard navigation.select(extend: true) else { throw Failure("The empty list offered no extended selection.") }
+        try await until("A row was selected from the empty list") {
+            try self.primaryState().selection == ["Archive"] && self.node("Archive", .listItem)?.state.isSelected == true
+        }
+        print("PASS the list accepted a first selection from zero selected rows.")
+    }
+
+    private func checkRadio() async throws {
+        guard node("Studio", .radioButton)?.state.isChecked == true else {
+            throw Failure("The initially selected radio button was not observed.")
+        }
+        _ = try focus("Field", .radioButton)
+        _ = navigation.activate()
+        try await until("Radio group switched its selection") {
+            try self.primaryState().preset == "Field" && self.node("Field", .radioButton)?.state.isChecked == true &&
+                self.node("Studio", .radioButton)?.state.isChecked == false
+        }
+        print("PASS choosing a radio button changed the group’s selected value.")
+    }
+
+    private func checkSlider(_ label: String, value: String?) async throws {
+        let node = try focus(label, .slider)
+        if let value {
+            guard node.value == .text(value) else { throw Failure("Expected displayed \(label) value \(value).") }
+        } else {
+            guard case .approximatePosition(let position) = node.value, abs(position - 0.63) < 0.05 else {
+                throw Failure("Expected an estimated Balance position near 63 percent.")
+            }
+        }
+        let before = try primaryState()
+        _ = navigation.interact()
+        let started = ContinuousClock.now
+        _ = navigation.quickArrow("rightArrow")
+        try await until("\(label) increased and reported a new value") {
+            let state = try self.ledger().windows["primary"]?.state
+            let increased = value != nil ? (state?.volume ?? 0) > before.volume : (state?.balance ?? 0) > before.balance
+            return increased && self.node(label, .slider)?.value != nil && self.node(label, .slider)?.value != node.value
+        }
+        _ = navigation.stopInteracting()
+        timing("\(label) command to new published value", since: started)
+    }
+
+    private func checkEditing() async throws {
+        _ = try focus("Name", .editableText)
+        _ = navigation.activate()
+        try await until("Focus verified before typing") {
+            try self.ledger().windows["primary"]?.state.focus == "name" && self.navigation.isEditing
+        }
+        let before = try primaryState()
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, session.isCurrentWindow,
+              navigation.isEditing, try ledger().front == "primary", try primaryState().focus == "name" else {
+            throw Failure("The fixture lost focus before typing.")
+        }
+        // Deliver one character directly to the fixture PID. This probe does not install a keyboard tap.
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { continue }
+            event.flags = []
+            var text: [UniChar] = [33]
+            event.keyboardSetUnicodeString(stringLength: text.count, unicodeString: &text)
+            event.postToPid(pid)
+        }
+        try await until("Only the focused field received typing") {
+            let state = try self.ledger().windows["primary"]?.state
+            return state?.name == before.name + "!" && state?.comment == before.comment
+        }
+        try await command("focusOther", window: "primary")
+        try await until("Reader left editing when focus moved") { !self.navigation.isEditing }
+        print("PASS focus was verified and retired, typing reached only its field.")
+    }
+
+    private func checkWindowSwitch() async throws {
+        let old = try focus("Preview", .checkBox)
+        let before = try ledger().events.filter { $0.control == "preview" }.count
+        try await command("cover", window: "primary")
+        session.perform(.activate, on: old.id)
+        try await Task.sleep(for: .milliseconds(350))
+        guard try ledger().events.filter({ $0.control == "preview" }).count == before else {
+            throw Failure("A click reached the covered checkbox.")
+        }
+        try await command("uncover", window: "primary")
+        print("PASS the covered target received no click.")
+        try await command("front", window: "secondary")
+        guard try ledger().front == "secondary" else { throw Failure("Second window never became frontmost.") }
+        session.perform(.activate, on: old.id)
+        try await Task.sleep(for: .milliseconds(450))
+        let after = try ledger().events.filter { $0.control == "preview" }.count
+        guard after == before else { throw Failure("A stale action reached a control after the window switch.") }
+        print("PASS no stale click reached the same-process replacement window.")
+    }
+
+    private func command(_ operation: String, window: String) async throws {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+            throw Failure("Stopped because the fixture left the foreground.")
+        }
+        serial += 1
+        let command = Command(serial: serial, operation: operation, window: window)
+        try JSONEncoder().encode(command).write(to: directory.appendingPathComponent("control.json"), options: .atomic)
+        try await until("Fixture acknowledged \(operation)") { try self.ledger().lastCommand == command.serial }
+    }
+
+    private func until(_ description: String, condition: () throws -> Bool) async throws {
+        let end = ContinuousClock.now + .seconds(8)
+        while .now < end {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+                throw Failure("Stopped because the fixture left the foreground.")
+            }
+            if try condition() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let tail = spoken.suffix(4).map(\.text).joined(separator: " / ")
+        throw Failure("\(description) timed out. Recent speech: \(tail). Tree: \(summary()).")
+    }
+
+    private func primaryState() throws -> Ledger.Window.State {
+        guard let state = try ledger().windows["primary"]?.state else { throw Failure("Primary fixture window disappeared.") }
+        return state
+    }
+
+    private func summary() -> String {
+        session.nodes.prefix(24).map { "\($0.label) (\($0.role.rawValue))" }.joined(separator: ", ")
+    }
+
+    private func timing(_ description: String, since start: ContinuousClock.Instant) {
+        let duration = start.duration(to: .now).components
+        let milliseconds = Int(duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000)
+        print("PASS \(description): \(milliseconds) ms")
+    }
+}
