@@ -76,7 +76,7 @@ final class LiveScreenTrial {
         return current
     }
 
-    init(directory: URL) throws {
+    init(directory: URL, detector: LiveScreenControlDetector?) throws {
         guard CGPreflightScreenCaptureAccess(), CGPreflightPostEventAccess(), AXIsProcessTrusted() else {
             throw Failure("The probe needs Screen Recording, Accessibility and event posting permissions.")
         }
@@ -93,7 +93,7 @@ final class LiveScreenTrial {
         self.directory = directory
         self.pid = pid
         serial = fixture.lastCommand
-        session = LiveScreenSession(readerOwns: fixtureOwnsReader) { print("REFUSED \($0)") }
+        session = LiveScreenSession(readerOwns: fixtureOwnsReader, controlDetector: detector) { print("REFUSED \($0)") }
     }
 
     func run(check selected: String?) async throws {

@@ -24,27 +24,35 @@ nonisolated package enum LiveScreenDetection {
     }
 
     @concurrent package static func detect(_ image: CGImage, frame: CGRect, popupAnchor: CGRect? = nil,
-                                          includeDetail: Bool = false, accurateDetail: Bool = false) async -> [LiveScreenObservation] {
-        let result = scan(image, frame: frame, popupAnchor: popupAnchor, findDetail: includeDetail)
-        guard !result.detailAreas.isEmpty, let transform = LiveScreenPixelTransform(
+                                          includeDetail: Bool = false, accurateDetail: Bool = false,
+                                          detector: LiveScreenControlDetector? = nil) async -> [LiveScreenObservation] {
+        let result = scan(image, frame: frame, popupAnchor: popupAnchor, findDetail: includeDetail || detector != nil)
+        guard let transform = LiveScreenPixelTransform(
             pixels: CGRect(x: 0, y: 0, width: image.width, height: image.height), points: frame
         ) else { return result.observations }
         var observations = result.observations
-        for area in result.detailAreas {
-            guard !Task.isCancelled else { return [] }
-            guard let rect = transform.pixelCrop(forScreenRect: area), let crop = image.cropping(to: rect) else { continue }
-            let bounds = transform.screenRect(forPixels: rect)
-            for accurate in accurateDetail ? [false, true] : [false] {
-                let detail = LiveScreenDetail.recover(crop, frame: bounds, accurateText: accurate, previousToggles: [])
-                observations = LiveScreenDetail.merge(observations, adding: detail)
+        if includeDetail {
+            for area in result.detailAreas {
+                guard !Task.isCancelled else { return [] }
+                guard let rect = transform.pixelCrop(forScreenRect: area), let crop = image.cropping(to: rect) else { continue }
+                let bounds = transform.screenRect(forPixels: rect)
+                for accurate in accurateDetail ? [false, true] : [false] {
+                    let detail = LiveScreenDetail.recover(crop, frame: bounds, accurateText: accurate, previousToggles: [])
+                    observations = LiveScreenDetail.merge(observations, adding: detail)
+                }
             }
+        }
+        if let detector, popupAnchor == nil {
+            let guided = await LiveScreenControlFusion.reread(using: detector, image: image, frame: frame,
+                                                              areas: result.detailAreas, existing: observations, previousToggles: [])
+            observations = LiveScreenDetail.merge(observations, adding: guided)
         }
         return observations
     }
 
     static func scan(_ image: CGImage, frame: CGRect, popupAnchor: CGRect? = nil,
                      previousToggles: [ToggleReference] = [], findDetail: Bool = false,
-                     accurateText: Bool = false) -> Scan {
+                     accurateText: Bool = false, proposals: [LiveScreenControlDetector.Proposal] = []) -> Scan {
         guard frame.width > 0, frame.height > 0, !Task.isCancelled else { return Scan() }
         let handler = VNImageRequestHandler(cgImage: image)
         let recognize = VNRecognizeTextRequest()
@@ -76,19 +84,19 @@ nonisolated package enum LiveScreenDetection {
         }
         guard !Task.isCancelled else { return Scan() }
         let observations = classify(lines: lines, contours: contours, pixels: image, frame: frame,
-                                    popupAnchor: popupAnchor, previousToggles: previousToggles, originalText: originalText)
+                                    popupAnchor: popupAnchor, previousToggles: previousToggles, originalText: originalText, proposals: proposals)
         let areas = findDetail && popupAnchor == nil
             ? LiveScreenDetail.areas(frame: frame, image: image, contours: contours, observations: observations)
             : []
         return Scan(observations: observations, detailAreas: areas)
     }
 
-    private static func screenRect(_ box: CGRect, _ frame: CGRect) -> CGRect {
+    static func screenRect(_ box: CGRect, _ frame: CGRect) -> CGRect {
         CGRect(x: frame.minX + box.minX * frame.width, y: frame.minY + (1 - box.maxY) * frame.height,
                width: box.width * frame.width, height: box.height * frame.height)
     }
 
-    private static func textLines(_ candidate: VNRecognizedText, bounds: CGRect, frame: CGRect) -> [TextLine] {
+    static func textLines(_ candidate: VNRecognizedText, bounds: CGRect, frame: CGRect) -> [TextLine] {
         let source = candidate.string
         let words = source.split(whereSeparator: \.isWhitespace).compactMap { word -> (Substring, CGRect)? in
             guard let box = try? candidate.boundingBox(for: word.startIndex..<word.endIndex) else { return nil }
@@ -117,7 +125,7 @@ nonisolated package enum LiveScreenDetection {
         return lines
     }
 
-    private static func readable(_ text: String) -> String {
+    static func readable(_ text: String) -> String {
         String(text.unicodeScalars.filter { ![0xFFFC, 0xFFFD, 0xFFFF].contains($0.value) })
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -179,7 +187,8 @@ nonisolated package enum LiveScreenDetection {
 
     package static func classify(lines: [TextLine], contours: [Contour], pixels image: CGImage?, frame: CGRect,
                                  popupAnchor: CGRect? = nil, previousToggles: [ToggleReference] = [],
-                                 originalText: [TextLine] = []) -> [LiveScreenObservation] {
+                                 originalText: [TextLine] = [],
+                                 proposals: [LiveScreenControlDetector.Proposal] = []) -> [LiveScreenObservation] {
         var text = Array(lines.prefix(600))
         text.removeAll { line in
             "oO○◯●0".contains(line.text) && line.text.count == 1 && contours.contains {
@@ -204,7 +213,9 @@ nonisolated package enum LiveScreenDetection {
 
         if popupAnchor == nil, let pixels, let image {
             var occupied: [CGRect] = []
-            if let choices = LiveScreenTextChoices.recognize(lines: text, pixels: pixels, frame: frame, labels: originalText) {
+            let choices = LiveScreenTextChoices.recognize(lines: text, pixels: pixels, frame: frame, labels: originalText)
+                ?? LiveScreenTextChoices.recover(lines: text, labels: originalText, image: image, pixels: pixels, frame: frame)
+            if let choices {
                 result += choices.observations
                 usedText.formUnion(choices.usedText)
                 occupied.append(choices.bounds)
@@ -223,8 +234,19 @@ nonisolated package enum LiveScreenDetection {
                     occupied.append(match.observation.bounds)
                 }
             }
+            // A published radio hit can guide another read while confirming the press. Re-read
+            // the outline and its state immediately, without waiting for a second model pass.
+            let radioLocations = previousToggles.filter { $0.role == .radioButton }.prefix(8).map {
+                LiveScreenControlDetector.Proposal(role: $0.role, bounds: $0.hitRect, confidence: 1)
+            }
+            if let rings = LiveScreenRadioRings.recover(proposals: radioLocations + proposals, lines: text, pixels: pixels,
+                                                       image: image, frame: frame) {
+                result += rings.observations
+                usedText.formUnion(rings.usedText)
+                occupied += rings.observations.compactMap(\.hitRect)
+            }
             for (index, choice) in classicChoices(in: pixels, image: originalText.isEmpty ? nil : image, frame: frame,
-                                                   text: text, used: usedText, previous: previousToggles) {
+                                                   text: text, used: usedText, previous: previousToggles, proposals: proposals) {
                 guard let hit = choice.hitRect, !occupied.contains(where: { $0.intersects(hit) }) else { continue }
                 result.append(choice)
                 usedText.insert(index)
@@ -239,6 +261,7 @@ nonisolated package enum LiveScreenDetection {
         func appendSlider(_ slider: LiveScreenSlider, bounds: CGRect, labelNear rect: CGRect) {
             let label = labelBefore(rect, text: text, except: usedText)
             let visibleValue = valueAfter(bounds, text: text, except: usedText)
+                ?? LiveScreenLinearControls.valueAboveThumb(of: slider, lines: text, excluding: usedText)
             let offset = slider.start.y == slider.end.y
                 ? (slider.thumb.x - slider.start.x) / (slider.end.x - slider.start.x)
                 : (slider.thumb.y - slider.start.y) / (slider.end.y - slider.start.y)
@@ -306,7 +329,8 @@ nonisolated package enum LiveScreenDetection {
         }
 
         if let pixels {
-            recoverToggles(in: pixels, text: text, previous: previousToggles, usedText: &usedText, observations: &result)
+            recoverToggles(in: pixels, text: text, previous: previousToggles, proposals: proposals,
+                           usedText: &usedText, observations: &result)
         }
 
         if popupAnchor == nil, let pixels {
@@ -343,32 +367,45 @@ nonisolated package enum LiveScreenDetection {
     }
 
     private static func classicChoices(in pixels: LiveScreenPixels, image: CGImage?, frame: CGRect, text: [TextLine], used: Set<Int>,
-                                       previous: [ToggleReference]) -> [(Int, LiveScreenObservation)] {
+                                       previous: [ToggleReference],
+                                       proposals: [LiveScreenControlDetector.Proposal]) -> [(Int, LiveScreenObservation)] {
         func observation(for glyph: LiveScreenChoiceGlyphs.Glyph, label: String, rect: CGRect) -> LiveScreenObservation {
             let bounds = glyph.rect.union(rect)
             return LiveScreenObservation(role: glyph.round ? .radioButton : .checkBox, label: label, bounds: bounds,
                                          hitRect: glyph.rect, state: .init(isChecked: glyph.isChecked), evidenceRect: bounds)
         }
-        var rereads = 0
-        let choices = text.indices.flatMap { index -> [(Int, LiveScreenObservation)] in
+        let candidates = text.indices.compactMap { index -> (index: Int, glyph: LiveScreenChoiceGlyphs.Glyph,
+                                                              item: LiveScreenObservation, merged: Bool)? in
             let line = text[index]
-            guard !Task.isCancelled, !used.contains(index) else { return [] }
+            guard !Task.isCancelled, !used.contains(index) else { return nil }
             let merged = LiveScreenChoiceGlyphs.atLeadingToken(of: line.text, rect: line.rect, in: pixels)
             guard let glyph = merged?.glyph ?? LiveScreenChoiceGlyphs.beside(line.rect, in: pixels),
-                  !text.indices.contains(where: { $0 != index && text[$0].rect.intersects(glyph.rect) }) else { return [] }
-            var observed = [(index, observation(for: glyph, label: merged?.label ?? line.text, rect: merged?.rect ?? line.rect))]
-            if let image, merged != nil, rereads < 2 {
-                rereads += 1
-                if let sibling = LiveScreenChoiceGlyphs.rereadSibling(of: glyph, in: pixels, image: image, frame: frame),
-                   !text.indices.contains(where: { $0 != index && text[$0].rect.intersects(sibling.rect) }) {
-                    observed.append((index, observation(for: sibling.glyph, label: sibling.label, rect: sibling.rect)))
-                }
+                  !text.indices.contains(where: { $0 != index && text[$0].rect.intersects(glyph.rect) }) else { return nil }
+            let item = observation(for: glyph, label: merged?.label ?? line.text, rect: merged?.rect ?? line.rect)
+            return (index, glyph, item, merged != nil)
+        }
+        var choices = candidates.map { ($0.index, $0.item) }
+        if let image {
+            var known = candidates.map { $0.glyph.rect }
+            var rereads = 0
+            let adjacent = candidates.lazy.filter { $0.glyph.round && ($0.merged || $0.glyph.isChecked == false) }
+            for candidate in adjacent.prefix(8) {
+                // At reduced capture density, OCR can omit the selected option even though both
+                // marks remain visible. Use the known empty ring to locate the missing selected one.
+                guard !Task.isCancelled, rereads < 2 else { break }
+                guard let sibling = LiveScreenChoiceGlyphs.rereadSibling(of: candidate.glyph, in: pixels, image: image,
+                                                                          frame: frame, excluding: known, attempts: &rereads),
+                      !text.indices.contains(where: {
+                          $0 != candidate.index && text[$0].rect.intersects(sibling.rect)
+                      }) else { continue }
+                known.append(sibling.glyph.rect)
+                choices.append((candidate.index, observation(for: sibling.glyph, label: sibling.label, rect: sibling.rect)))
             }
-            return observed
         }
         let readingOrder = choices.sorted { $0.1.bounds.midY < $1.1.bounds.midY }
         var supported = Set(choices.compactMap { index, choice in
-            choice.state.isChecked == true || previous.contains(where: { $0.matches(choice) }) ? index : nil
+            choice.state.isChecked == true || previous.contains(where: { $0.matches(choice) })
+                || corroboratedToggle(choice, proposals: proposals) ? index : nil
         })
         // An empty frame can be a badge. Follow only contiguous marks of the same kind from a known control.
         for columnOrder in [readingOrder, Array(readingOrder.reversed())] {
@@ -384,7 +421,7 @@ nonisolated package enum LiveScreenDetection {
     }
 
     private static func recoverToggles(in pixels: LiveScreenPixels, text: [TextLine], previous: [ToggleReference],
-                                       usedText: inout Set<Int>, observations: inout [LiveScreenObservation]) {
+                                       proposals: [LiveScreenControlDetector.Proposal], usedText: inout Set<Int>, observations: inout [LiveScreenObservation]) {
         let recovered = text.indices.compactMap { index -> (Int, LiveScreenObservation)? in
             guard !Task.isCancelled, !usedText.contains(index) else { return nil }
             let label = text[index]
@@ -405,9 +442,20 @@ nonisolated package enum LiveScreenDetection {
             // Empty silhouettes can be status badges. Require a marked sibling or a match to earlier
             // evidence from this window. The latest pixels always determine the state and hit region.
             guard node.state.isChecked == true || previous.contains(where: { $0.matches(node) })
+                || corroboratedToggle(node, proposals: proposals)
                 || markedToggles.contains(where: { alignedToggle($0, with: rect) }) else { continue }
             observations.append(node)
             usedText.insert(index)
+        }
+    }
+
+    private static func corroboratedToggle(_ observed: LiveScreenObservation,
+                                            proposals: [LiveScreenControlDetector.Proposal]) -> Bool {
+        guard observed.state.isChecked != nil, let chrome = observed.hitRect else { return false }
+        // The model may confirm the role of a label and a quiet closed outline. Read both the
+        // actual hit region and the mark from the pixels even when the model supplies a box.
+        return proposals.contains {
+            $0.confidence >= 0.30 && $0.role == observed.role && LiveScreenControlFusion.overlaps($0.bounds, chrome)
         }
     }
 
@@ -550,6 +598,7 @@ nonisolated package enum LiveScreenDetection {
             for index in group { result[index].parentKey = key }
             result.append(LiveScreenObservation(role: .groupBox, label: "", bounds: bounds, key: key))
         }
+        LiveScreenRadioRings.groupHorizontal(in: &result)
     }
 
     private static func enclosedControl(_ rect: CGRect, contents: [Int], contours: [Contour], text: [TextLine], pixels: LiveScreenPixels?,

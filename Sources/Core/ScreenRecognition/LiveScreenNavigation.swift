@@ -20,11 +20,25 @@ package final class LiveScreenNavigation {
     package var isReading: Bool { !nodes.isEmpty && editingID == nil && session.isCurrentWindow }
     package var isEditing: Bool { editingID != nil && session.isCurrentWindow }
 
-    package func didPublish(previous: [LiveScreenNode]) {
+    package struct KeyboardChoiceAnchor: Sendable {
+        let origin: LiveScreenNode
+        let group: LiveScreenNode
+        let isActivation: Bool
+
+        package init(origin: LiveScreenNode, group: LiveScreenNode, isActivation: Bool = false) {
+            self.origin = origin
+            self.group = group
+            self.isActivation = isActivation
+        }
+    }
+
+    package func didPublish(previous: [LiveScreenNode], keeping choice: KeyboardChoiceAnchor? = nil,
+                            followKeyboardHighlight: Bool = true) {
         let former = previous.first { $0.id == currentID }
         let oldPopup = popupID
         popupID = session.popupOpenerID
-        currentID = Self.cursorAfterPublish(currentID, oldPopup: oldPopup, popup: popupID, previous: previous, nodes: nodes)
+        currentID = Self.cursorAfterPublish(currentID, oldPopup: oldPopup, popup: popupID, previous: previous,
+                                            nodes: nodes, keeping: choice, followKeyboardHighlight: followKeyboardHighlight)
         if let adjustingID, currentID != adjustingID { self.adjustingID = nil }
         guard editingID == nil, session.isCurrentWindow else { return }
         if let item = current, former.map({ Self.words(for: $0) }) != Self.words(for: item) || former?.id != item.id {
@@ -61,7 +75,9 @@ package final class LiveScreenNavigation {
     }
 
     package static func cursorAfterPublish(_ id: UInt64?, oldPopup: UInt64?, popup: UInt64?,
-                                           previous: [LiveScreenNode], nodes: [LiveScreenNode]) -> UInt64? {
+                                           previous: [LiveScreenNode], nodes: [LiveScreenNode],
+                                           keeping choice: KeyboardChoiceAnchor? = nil,
+                                           followKeyboardHighlight: Bool = true) -> UInt64? {
         if let popup {
             let options = descendants(in: nodes, of: popup).filter(isPopupItem)
             let initial = options.first { $0.state.isSelected == true } ?? options.first
@@ -69,6 +85,12 @@ package final class LiveScreenNavigation {
         }
         if let oldPopup, nodes.contains(where: { $0.id == oldPopup }),
            descendants(in: previous, of: oldPopup).contains(where: { $0.id == id }) { return oldPopup }
+        if let choice, id == choice.origin.id {
+            // An incomplete or pre-input frame can have no live choice yet.
+            // Keep only the reading anchor until a new highlight is observed or the action expires.
+            if followKeyboardHighlight, let focused = focusedChoice(in: nodes, following: choice) { return focused.id }
+            return id
+        }
         if let former = previous.first(where: { $0.id == id }), former.isKeyboardChoice, former.state.isFocused == true,
            let group = former.parentID {
             if let focused = focusedChoice(in: nodes, group: group) { return focused.id }
@@ -84,6 +106,29 @@ package final class LiveScreenNavigation {
             (group == nil || $0.parentID == group) && $0.isKeyboardChoice && $0.state.isFocused == true && $0.state.isEnabled != false
         }
         return matches.count == 1 ? matches.first : nil
+    }
+
+    package static func focusedChoice(in nodes: [LiveScreenNode], following anchor: KeyboardChoiceAnchor) -> LiveScreenNode? {
+        let original = anchor.group
+        if anchor.isActivation {
+            let surface = nodes.filter { $0.surface == original.surface }
+            guard let focused = focusedChoice(in: surface), focused.id != anchor.origin.id,
+                  let group = surface.first(where: { $0.id == focused.parentID }) else { return nil }
+            if sameChoiceGroup(group, as: original),
+               focused.observation.keyboardChoiceIndex == anchor.origin.observation.keyboardChoiceIndex { return nil }
+            return focused
+        }
+        let groups = nodes.filter { sameChoiceGroup($0, as: original) }
+        guard groups.count == 1, let group = groups.first else { return nil }
+        return focusedChoice(in: nodes, group: group.id)
+    }
+
+    private static func sameChoiceGroup(_ node: LiveScreenNode, as original: LiveScreenNode) -> Bool {
+        guard node.role == original.role, node.surface == original.surface else { return false }
+        if node.id == original.id { return true }
+        let overlap = node.bounds.intersection(original.bounds)
+        let area = max(node.bounds.width * node.bounds.height, original.bounds.width * original.bounds.height)
+        return !overlap.isNull && area > 0 && overlap.width * overlap.height >= area * 0.70
     }
 
     /// Preserve the anchor even when its name, position in the reading order, or value changes.
@@ -151,8 +196,11 @@ package final class LiveScreenNavigation {
     }
 
     package func quickArrow(_ key: String) -> Bool {
-        if key == "upArrow" || key == "downArrow", let current, current.isKeyboardChoice, isReading {
-            return stepChoice(forward: key == "downArrow", from: current.id)
+        if key == "upArrow" || key == "downArrow" {
+            if session.isCurrentWindow, session.isWaitingForKeyboardChoice { return true }
+            if let current, current.isKeyboardChoice, isReading {
+                return stepChoice(forward: key == "downArrow", from: current.id)
+            }
         }
         switch key {
         case "leftArrow": return adjust(increase: false) || step(forward: false)
@@ -258,6 +306,7 @@ package final class LiveScreenNavigation {
     }
 
     package func activate(expectedID: UInt64? = nil) -> Bool {
+        if session.isCurrentWindow, session.isWaitingForKeyboardChoice { return true }
         guard isReading, let current else { return false }
         if let expectedID, expectedID != current.id { return true }   // the braille line is still showing the previous item
         guard Self.isTabStop(current) else { Tones.edge(); return true }
@@ -402,6 +451,8 @@ package final class LiveScreenNavigation {
             if session.isWaitingForEditing, gesture.isTypingKeyForCaretFocus || key == "enter" || key == "numpadEnter" { return .held }
             return nil
         }
+        if session.isCurrentWindow, session.isWaitingForKeyboardChoice, gesture.modifiers.isEmpty,
+           ["upArrow", "downArrow", "space", "enter", "numpadEnter"].contains(key) { return .held }
         guard ["tab", "space", "enter", "numpadEnter", "leftArrow", "downArrow", "rightArrow", "upArrow", "home", "end", "escape"].contains(key),
               isReading else { return nil }
         if key == "tab" { return tabStops.isEmpty ? nil : .nextTabStop(gesture.modifiers.isEmpty) }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CoreGraphics
+import CoreText
 import TurnOverCore
 
 func liveScreenChoiceGlyphTests() {
@@ -93,4 +94,65 @@ func liveScreenChoiceGlyphTests() {
             previous = radio.flatMap(LiveScreenDetection.ToggleReference.init).map { [$0] } ?? []
         }
     }
+
+    test("live screen choice glyphs: a radio group observes colored dots in light and dark windows") {
+        let studio = CGRect(x: 44, y: 36, width: 18, height: 18)
+        let field = studio.offsetBy(dx: 0, dy: 33)
+        let labels: [LiveScreenDetection.TextLine] = [
+            .init("Studio", CGRect(x: 80, y: 39, width: 43, height: 12)),
+            .init("Field", CGRect(x: 80, y: 72, width: 37, height: 12))
+        ]
+        for dark in [false, true] {
+            for selected in [studio, field] {
+                let pixels = image(backing: 2) { canvas in
+                    let paper: CGFloat = dark ? 0.15 : 0.97
+                    canvas.setFillColor(gray: paper, alpha: 1)
+                    canvas.fill(frame)
+                    canvas.setStrokeColor(gray: dark ? 0.74 : 0.21, alpha: 1)
+                    canvas.setLineWidth(1.5)
+                    canvas.strokeEllipse(in: studio)
+                    canvas.strokeEllipse(in: field)
+                    canvas.setFillColor(red: 0.08, green: 0.37, blue: 0.87, alpha: 1)
+                    canvas.fillEllipse(in: selected.insetBy(dx: 5, dy: 5))
+                }
+                let result = LiveScreenDetection.classify(lines: labels, contours: [], pixels: pixels, frame: frame)
+                let first = result.first { $0.label == "Studio" }
+                let second = result.first { $0.label == "Field" }
+                expect(first?.role, .radioButton)
+                expect(second?.role, .radioButton)
+                expect(first?.state.isChecked, selected == studio)
+                expect(second?.state.isChecked, selected == field)
+                check(first?.parentKey != nil && first?.parentKey == second?.parentKey, "the controls share their radio group")
+            }
+        }
+    }
+
+
+    test("live screen choice glyphs: a list bullet or a different column cannot supply a missing radio caption") {
+        let studio = CGRect(x: 44, y: 36, width: 18, height: 18)
+        let field = studio.offsetBy(dx: 0, dy: 33)
+        let caption = LiveScreenDetection.TextLine("Field", CGRect(x: 80, y: 72, width: 37, height: 12))
+        let font = CTFontCreateWithName("Helvetica" as CFString, 15, nil)
+        let label = CFAttributedStringCreate(nil, "Studio" as CFString, [kCTFontAttributeName: font] as CFDictionary)!
+        for (hasRim, offset) in [(false, 0.0), (true, -14.0)] {
+            let pixels = image(backing: 1) { canvas in
+                canvas.setFillColor(gray: 0.97, alpha: 1)
+                canvas.fill(frame)
+                canvas.setStrokeColor(gray: 0.21, alpha: 1)
+                canvas.setLineWidth(1.5)
+                canvas.strokeEllipse(in: field)
+                let candidate = studio.offsetBy(dx: offset, dy: 0)
+                if hasRim { canvas.strokeEllipse(in: candidate) }
+                canvas.setFillColor(red: 0.08, green: 0.37, blue: 0.87, alpha: 1)
+                canvas.fillEllipse(in: candidate.insetBy(dx: 5, dy: 5))
+                canvas.translateBy(x: 0, y: frame.height)
+                canvas.scaleBy(x: 1, y: -1)
+                canvas.textPosition = CGPoint(x: 80, y: frame.height - 50)
+                CTLineDraw(CTLineCreateWithAttributedString(label), canvas)
+            }
+            let result = LiveScreenDetection.classify(lines: [caption], contours: [], pixels: pixels, frame: frame)
+            check(!result.contains { $0.role == .radioButton }, "unrelated text and marks do not establish a radio group")
+        }
+    }
+
 }

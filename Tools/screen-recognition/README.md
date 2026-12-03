@@ -1,8 +1,8 @@
 # Profiling visual control recognition
 
-These offline tools compare TurnOver's visual recognition with a typed detector. The app keeps its Vision and Accessibility paths. The reference detector is a research checkpoint that missed all text fields in the controlled samples and offered a radio button where a checkbox was drawn. Its weights, compiled model, and Python tooling are outside the shipped bundle.
+Live recognition combines a bundled visual control detector with Vision, Accessibility and the current frame. [Custom detector training and verification](VISUAL-CONTROLS.md). The experiments below compare an earlier recognition build against a research detector. The reference detector is a research checkpoint that missed all text fields in the controlled samples and offered a radio button where a checkbox was drawn. Its weights, compiled model, and Python tooling are outside the shipped bundle.
 
-## Reproduce
+## Profile the research checkpoint
 
 Use a Mac with Xcode 27.2. The reference checkpoint is IBM Research and ETH Zurich's ScreenParser, with Apache 2.0 declared on its model card. The Ultralytics implementation is a separate dependency for local conversion. The optional desktop data comes from UI-Vision. The app and the Swift profiler require neither Python nor a network connection. [ScreenParser model card](https://huggingface.co/docling-project/ScreenParser) · [UI-Vision dataset](https://huggingface.co/datasets/ServiceNow/ui-vision)
 

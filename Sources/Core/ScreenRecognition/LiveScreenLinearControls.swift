@@ -51,6 +51,24 @@ nonisolated enum LiveScreenLinearControls {
         return matches
     }
 
+    /// Some sliders show the value directly over their moving thumb instead of beside the rail.
+    static func valueAboveThumb(of slider: LiveScreenSlider, lines: [LiveScreenDetection.TextLine],
+                                excluding used: Set<Int>) -> Int? {
+        guard abs(slider.end.y - slider.start.y) < 2 else { return nil }
+        let values = lines.indices.filter { index in
+            let line = lines[index]
+            let h = line.rect.height
+            let gap = slider.thumb.y - line.rect.maxY
+            let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !used.contains(index) && h >= 5 && line.rect.width <= h * 5
+                && (h * 0.5...h * 2.3).contains(gap)
+                && abs(line.rect.midX - slider.thumb.x) <= max(3, h * 0.48)
+                && text.contains(where: \.isNumber)
+                && text.allSatisfy { $0.isNumber || "+−-.,%٪٫".contains($0) }
+        }
+        return values.count == 1 ? values.first : nil
+    }
+
     private static func enclosedTrack(_ bounds: CGRect, pixels: LiveScreenPixels) -> Track? {
         guard bounds.width >= max(78, bounds.height * 7), bounds.height >= 7 else { return nil }
         // A thin, dark uniform frame around a solid fill distinguishes the installer bars from boxes

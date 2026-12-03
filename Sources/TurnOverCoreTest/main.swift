@@ -7,6 +7,7 @@
 import Foundation
 import AppKit
 import ApplicationServices
+import CoreML
 import ImageIO
 import TurnOverCore
 import TurnOverAX
@@ -22,7 +23,9 @@ let allowMoves = args.contains("--move")
 if let path = opt("--exercise-live-screen") {
     Task { @MainActor in
         do {
-            try await LiveScreenTrial(directory: URL(fileURLWithPath: path, isDirectory: true)).run(check: opt("--live-screen-check"))
+            let detector = opt("--control-model").map { LiveScreenControlDetector(modelURL: URL(fileURLWithPath: $0)) }
+            try await LiveScreenTrial(directory: URL(fileURLWithPath: path, isDirectory: true), detector: detector)
+                .run(check: opt("--live-screen-check"))
             exit(0)
         } catch {
             print("Live screen trial failed: \(error.localizedDescription)")
@@ -44,22 +47,45 @@ if let folder = opt("--live-screen-fixtures") {
         do {
             let directory = URL(fileURLWithPath: folder, isDirectory: true)
             let fixtures = try JSONDecoder().decode([Fixture].self, from: Data(contentsOf: directory.appendingPathComponent("fixtures.json")))
+            let units: MLComputeUnits = args.contains("--control-model-cpu") ? .cpuOnly : .cpuAndNeuralEngine
+            let detector = opt("--control-model").map {
+                LiveScreenControlDetector(modelURL: URL(fileURLWithPath: $0), computeUnits: units)
+            }
+            let proposalsOnly = args.contains("--control-model-only")
+            if proposalsOnly, detector == nil { print("--control-model-only needs --control-model"); exit(2) }
             for fixture in fixtures {
                 let url = directory.appendingPathComponent(fixture.name + ".png")
                 guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                       let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { print("could not read \(fixture.name)"); exit(1) }
                 let frame = CGRect(x: 0, y: 0, width: fixture.width, height: fixture.height)
                 let started = ContinuousClock.now
+                if proposalsOnly, let detector {
+                    let tiles = opt("--control-model-tiles").flatMap(Int.init) ?? 4
+                    let confidence = opt("--control-model-confidence").flatMap(Float.init) ?? 0.35
+                    let proposals = await detector.proposals(in: image, frame: frame, tileLimit: tiles, minimumConfidence: confidence)
+                    let elapsed = started.duration(to: .now).components
+                    let detected: [[String: Any]] = proposals.map {
+                        ["role": $0.role.rawValue, "x": $0.bounds.minX, "y": $0.bounds.minY,
+                         "width": $0.bounds.width, "height": $0.bounds.height, "confidence": $0.confidence]
+                    }
+                    let result: [String: Any] = ["fixture": fixture.name, "observations": detected,
+                                                 "milliseconds": Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15]
+                    print(String(decoding: try JSONSerialization.data(withJSONObject: result, options: .sortedKeys), as: UTF8.self))
+                    continue
+                }
                 let accurate = args.contains("--with-accurate-detail")
                 let observations = await LiveScreenDetection.detect(image, frame: frame,
                                                                     includeDetail: accurate || args.contains("--with-detail"),
-                                                                    accurateDetail: accurate)
+                                                                    accurateDetail: accurate, detector: detector)
                 let elapsed = started.duration(to: .now).components
                 let detected: [[String: Any]] = observations.map { item in
                     var report: [String: Any] = [
                         "role": item.role.rawValue, "label": item.label, "x": item.bounds.minX, "y": item.bounds.minY,
                         "width": item.bounds.width, "height": item.bounds.height, "hasHitRect": item.hitRect != nil
                     ]
+                    if let hit = item.hitRect {
+                        report["hitRect"] = ["x": hit.minX, "y": hit.minY, "width": hit.width, "height": hit.height]
+                    }
                     if let checked = item.state.isChecked { report["checked"] = checked }
                     if let selected = item.state.isSelected { report["selected"] = selected }
                     if let focused = item.state.isFocused { report["focused"] = focused }

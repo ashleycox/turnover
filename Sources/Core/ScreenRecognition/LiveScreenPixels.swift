@@ -253,7 +253,8 @@ nonisolated struct LiveScreenPixels {
         return LiveScreenSlider(start: rail.start, end: rail.end, thumb: CGPoint(x: rect.midX, y: rect.midY))
     }
 
-    func track(from start: CGFloat, to end: CGFloat, y: CGFloat, background: Colour) -> (start: CGPoint, end: CGPoint)? {
+    func track(from start: CGFloat, to end: CGFloat, y: CGFloat, background: Colour,
+               maximumWidth: CGFloat = 420) -> (start: CGPoint, end: CGPoint)? {
         func marked(_ x: CGFloat) -> Bool {
             colour(at: CGPoint(x: x, y: y)).map { $0.distance(to: background) >= 0.055 } == true
         }
@@ -267,7 +268,7 @@ nonisolated struct LiveScreenPixels {
             return last
         }
         let left = edge(from: start, direction: -1), right = edge(from: end, direction: 1)
-        guard (42...420).contains(right - left) else { return nil }
+        guard right - left >= 42, right - left <= maximumWidth else { return nil }
         let rail = Array(stride(from: left + 2, through: right - 2, by: 4))
         guard rail.filter(marked).count >= rail.count * 4 / 5 else { return nil }
         return (CGPoint(x: left, y: y), CGPoint(x: right, y: y))

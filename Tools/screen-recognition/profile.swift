@@ -355,6 +355,12 @@ private struct Profile {
             side = pixels
             args.removeSubrange(option...option + 1)
         }
+        if args.count == 3, args[1] == "--control-plan", #available(macOS 14.4, *) {
+            let configuration = MLModelConfiguration()
+            configuration.computeUnits = .cpuAndNeuralEngine
+            print(try await placement(URL(fileURLWithPath: args[2]), configuration))
+            return
+        }
         if args.count == 4, args[1] == "--compare-live" {
             let folder = URL(fileURLWithPath: args[2], isDirectory: true)
             let fixtures = try loadFixtures(folder)
@@ -381,6 +387,7 @@ private struct Profile {
         }
         guard !showDetails, args.count == 4 || args.count == 5, let repeats = Int(args[3]), repeats > 0 else {
             print("usage: profile ScreenParser.mlmodelc fixture-directory iterations [all|cpu|cpu+ane|cpu+gpu|vision] [--tile pixels]")
+            print("       profile --control-plan VisualControls.mlmodelc")
             print("       profile --compare-live fixture-directory live-results.jsonl [--details]")
             print("       profile --evaluate-fusion ScreenParser.mlmodelc fixture-directory live-results.jsonl [--details]")
             throw ProfileError.usage

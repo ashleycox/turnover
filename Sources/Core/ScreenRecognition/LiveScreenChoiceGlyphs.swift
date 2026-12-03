@@ -27,7 +27,8 @@ nonisolated enum LiveScreenChoiceGlyphs {
 
     /// Recover one adjacent label only when its pixels show the complementary radio state.
     static func rereadSibling(of glyph: Glyph, in pixels: LiveScreenPixels, image: CGImage,
-                              frame: CGRect) -> (glyph: Glyph, label: String, rect: CGRect)? {
+                              frame: CGRect, excluding known: [CGRect],
+                              attempts: inout Int) -> (glyph: Glyph, label: String, rect: CGRect)? {
         guard let selected = glyph.isChecked, glyph.round,
               let transform = LiveScreenPixelTransform(pixels: CGRect(x: 0, y: 0, width: image.width, height: image.height),
                                                        points: frame) else { return nil }
@@ -41,7 +42,7 @@ nonisolated enum LiveScreenChoiceGlyphs {
                       abs(other.rect.height - h) <= h * 0.20 else { return nil }
                 return other
             }.first
-        }).first else { return nil }
+        }).first, !known.contains(where: { $0.intersects(neighbour.rect) }) else { return nil }
         let left = neighbour.rect.maxX + h * 0.15
         let rect = CGRect(x: left, y: neighbour.rect.midY - h * 0.70,
                           width: min(h * 11, frame.maxX - left), height: h * 1.40)
@@ -54,6 +55,7 @@ nonisolated enum LiveScreenChoiceGlyphs {
         canvas.interpolationQuality = .none
         canvas.draw(crop, in: CGRect(x: 0, y: 0, width: w, height: height))
         guard let magnified = canvas.makeImage() else { return nil }
+        attempts += 1
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .fast
         request.automaticallyDetectsLanguage = true
@@ -86,10 +88,11 @@ nonisolated enum LiveScreenChoiceGlyphs {
         var visited = [Bool](repeating: false, count: colours.count)
         var choices: [Glyph] = []
         for index in colours.indices where !visited[index] {
-            guard let colour = colours[index], colour.chroma < 0.10,
-                  colour.r >= 0.69, colour.g >= 0.69, colour.b >= 0.69 else { continue }
+            guard let colour = colours[index], colour.chroma < 0.10 else { continue }
+            let dark = max(colour.r, colour.g, colour.b) <= 0.35
+            guard dark || min(colour.r, colour.g, colour.b) >= 0.69 else { continue }
             let area = grid.component(at: index, colour: colour, visited: &visited)
-            guard let shape = grid.shape(of: area, fill: colour) else { continue }
+            guard let shape = grid.shape(of: area, fill: colour), !dark || shape.round else { continue }
             let rect = CGRect(x: origin.x + (CGFloat(shape.left) - 1.5) * step,
                               y: origin.y + (CGFloat(shape.top) - 1.5) * step,
                               width: CGFloat(shape.width + 2) * step,
@@ -178,15 +181,15 @@ nonisolated enum LiveScreenChoiceGlyphs {
         private func closedBorder(xs: [Int], ys: [Int], fill: LiveScreenPixels.Colour,
                                   low: Int, high: Int, horizontal: Bool) -> Bool {
             func stroke(at x: Int, on y: Int, outward: Int) -> Bool {
-                func darkness(at x: Int) -> Double? {
+                func contrast(at x: Int) -> Double? {
                     let index = horizontal ? y * columns + x : x * columns + y
                     guard let colour = colours[index], colour.chroma < 0.17 else { return nil }
-                    return fill.g - colour.g
+                    return fill.g <= 0.35 ? colour.g - fill.g : fill.g - colour.g
                 }
-                guard let first = darkness(at: x) else { return false }
+                guard let first = contrast(at: x) else { return false }
                 if first >= 0.16 { return true }
                 // The adjacent sample can land on a partially covered pixel along a rounded edge.
-                return first >= 0.05 && darkness(at: x + outward).map { $0 >= 0.16 } == true
+                return first >= 0.05 && contrast(at: x + outward).map { $0 >= 0.16 } == true
             }
             var startCount = 0, endCount = 0
             let offsets = [1, 2, 3].map { low + (high - low) * $0 / 4 }
@@ -206,9 +209,11 @@ nonisolated enum LiveScreenChoiceGlyphs {
             }
             guard sample.count == 9 else { return nil }
             if sample.allSatisfy({ $0.distance(to: fill) <= 0.10 }) {
-                return fill.r > 0.91 ? false : nil
+                return fill.r > 0.91 || fill.r <= 0.35 ? false : nil
             }
-            return sample.allSatisfy { fill.g - $0.g >= 0.40 && $0.chroma <= 0.15 } ? true : nil
+            // A centered mark can use the system accent. Require coherent color against the
+            // enclosed surface instead of assuming a black dot.
+            return sample.allSatisfy { $0.distance(to: fill) >= 0.40 && $0.distance(to: sample[4]) <= 0.15 } ? true : nil
         }
     }
 }

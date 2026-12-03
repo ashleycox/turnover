@@ -43,12 +43,13 @@ nonisolated enum LiveScreenDetail {
     }
 
     static func recover(_ image: CGImage, frame: CGRect, accurateText: Bool,
-                        previousToggles: [LiveScreenDetection.ToggleReference]) -> [LiveScreenObservation] {
+                        previousToggles: [LiveScreenDetection.ToggleReference],
+                        proposals: [LiveScreenControlDetector.Proposal] = []) -> [LiveScreenObservation] {
         let native = LiveScreenDetection.scan(image, frame: frame, previousToggles: previousToggles,
-                                              accurateText: accurateText).observations
+                                              accurateText: accurateText, proposals: proposals).observations
         let complete = native.filter { completeControl($0, in: frame) }
         guard !Task.isCancelled, !accurateText, let enlarged = magnify(image, in: frame) else { return complete }
-        let larger = LiveScreenDetection.scan(enlarged, frame: frame, previousToggles: previousToggles).observations
+        let larger = LiveScreenDetection.scan(enlarged, frame: frame, previousToggles: previousToggles, proposals: proposals).observations
         return merge(complete, adding: larger.filter { completeControl($0, in: frame) })
     }
 

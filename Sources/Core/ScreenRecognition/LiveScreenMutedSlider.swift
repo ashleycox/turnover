@@ -25,10 +25,10 @@ extension LiveScreenPixels {
                 start = nil
                 let end = x - step
                 guard end - first >= 27 else { continue }
-                if let previous, (9...30).contains(first - previous.end), (60...420).contains(end - previous.start) {
+                if let previous, (9...30).contains(first - previous.end), end - previous.start >= 60 {
                     let footprint = CGRect(x: previous.start, y: y - 10, width: end - previous.start, height: 20)
                     let known = existing.contains { $0.intersects(footprint) } || result.contains { $0.1.intersects(footprint) }
-                    if !known, let slider = mutedSlider(left: previous, right: (first, end), y: y) {
+                    if !known, let slider = mutedSlider(left: previous, right: (first, end), y: y, maximumWidth: frame.width) {
                         result.append((slider, footprint))
                     }
                 }
@@ -46,7 +46,7 @@ extension LiveScreenPixels {
     }
 
     nonisolated private func mutedSlider(left: (start: CGFloat, end: CGFloat), right: (start: CGFloat, end: CGFloat),
-                                         y: CGFloat) -> LiveScreenSlider? {
+                                         y: CGFloat, maximumWidth: CGFloat) -> LiveScreenSlider? {
         let sampleX = [(left.start + left.end) / 2, (right.start + right.end) / 2]
         let edges = sampleX.compactMap { x -> (top: CGFloat, bottom: CGFloat)? in
             guard let background = colour(at: CGPoint(x: x, y: y + 9)) else { return nil }
@@ -61,17 +61,37 @@ extension LiveScreenPixels {
               abs(edges[0].bottom - edges[1].bottom) <= 2 else { return nil }
         let centerY = ((edges[0].top + edges[1].top + edges[0].bottom + edges[1].bottom) / 4).rounded()
         let centerX = (left.end + right.start) / 2
-        guard let background = colour(at: CGPoint(x: centerX, y: centerY - 10)),
-              let below = colour(at: CGPoint(x: centerX, y: centerY + 10)),
+        let halfGap = (right.start - left.end) / 2
+        let outside = max(12, halfGap + 4)
+        guard let background = colour(at: CGPoint(x: centerX, y: centerY - outside)),
+              let below = colour(at: CGPoint(x: centerX, y: centerY + outside)),
               let thumb = colour(at: CGPoint(x: centerX, y: centerY)), background.distance(to: below) <= 0.032
         else { return nil }
         let rails = sampleX.compactMap { colour(at: CGPoint(x: $0, y: centerY)) }
         guard rails.count == 2, rails.allSatisfy({ $0.distance(to: thumb) >= 0.055 }) else { return nil }
-        // The thumb must continue above and below the rails, with the same fill as its centre.
-        guard [-5.0, 5.0].allSatisfy({ dy in
+        let filledThumb = [-5.0, 5.0].allSatisfy { dy in
             let samples = (-2...2).compactMap { dx in colour(at: CGPoint(x: centerX + CGFloat(dx), y: centerY + dy)) }
             return samples.filter { $0.distance(to: background) >= 0.03 && $0.distance(to: thumb) <= 0.055 }.count >= 4
-        }), let extent = track(from: left.start, to: right.end, y: centerY, background: background) else { return nil }
+        }
+        // A GTK thumb can fade into its panel on one half. Its outline crosses the gap above and
+        // below the rails, with the panel still visible outside either side (Debian Xfce, Dec 2026).
+        func outlinedThumb() -> Bool {
+            [-1.0, 1.0].allSatisfy { direction in
+                stride(from: max(4, halfGap * 0.53), through: min(outside - 1, halfGap * 1.16), by: 1).contains { offset in
+                    let y = centerY + direction * offset
+                    let outsideThumb = [-1.0, 1.0].allSatisfy { side in
+                        colour(at: CGPoint(x: centerX + side * outside, y: y)).map { $0.distance(to: background) < 0.04 } == true
+                    }
+                    guard outsideThumb else { return false }
+                    return (-2...2).filter { dx in
+                        colour(at: CGPoint(x: centerX + CGFloat(dx), y: y)).map { $0.distance(to: background) >= 0.08 } == true
+                    }.count >= 4
+                }
+            }
+        }
+        guard filledThumb || outlinedThumb(),
+              let extent = track(from: left.start, to: right.end, y: centerY, background: background, maximumWidth: maximumWidth)
+        else { return nil }
         return LiveScreenSlider(start: extent.start, end: extent.end, thumb: CGPoint(x: centerX, y: centerY))
     }
 }

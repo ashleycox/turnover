@@ -8,12 +8,15 @@ import ScreenCaptureKit
 package final class LiveScreenSession {
     package static let shared = LiveScreenSession(readerOwns: { _ in Core.active })
     private let readerOwns: (NSRunningApplication) -> Bool
+    private let controlDetector: LiveScreenControlDetector
     private let reportRefusal: (String) -> Void
     package private(set) lazy var navigation = LiveScreenNavigation(session: self)
 
     package init(readerOwns: @escaping (NSRunningApplication) -> Bool,
+                 controlDetector: LiveScreenControlDetector? = nil,
                  reportRefusal: @escaping (String) -> Void = { Log.io("live screen action: \($0)") }) {
         self.readerOwns = readerOwns
+        self.controlDetector = controlDetector ?? .bundled
         self.reportRefusal = reportRefusal
     }
     private let active = Locked(false)
@@ -21,6 +24,12 @@ package final class LiveScreenSession {
     package private(set) var nodes: [LiveScreenNode] = []
     package private(set) var popupOpenerID: UInt64?
     package var isWaitingForEditing: Bool { actionIntent?.kind == .edit }
+    var isWaitingForKeyboardChoice: Bool {
+        guard let anchor = actionIntent?.keyboardAnchor, navigation.currentID == anchor.origin.id else { return false }
+        return anchor.isActivation || !nodes.contains {
+            $0.id == anchor.origin.id && $0.isKeyboardChoice && $0.state.isFocused == true
+        }
+    }
     var hasPendingHandBack: Bool { isActive && onEnd != nil }
     package var isCurrentWindow: Bool {
         guard let primary, isActive, !privateScreen, let app = NSWorkspace.shared.frontmostApplication,
@@ -66,6 +75,7 @@ package final class LiveScreenSession {
         let kind: LiveScreenAction
         let node: LiveScreenNode
         let selectionBefore: Set<UInt64>
+        let keyboardAnchor: LiveScreenNavigation.KeyboardChoiceAnchor?
         var sentAt: ContinuousClock.Instant?
     }
 
@@ -359,8 +369,9 @@ package final class LiveScreenSession {
                     self.finishEditing()
                 }
                 self.confirm(from: frame)
-                if self.detailTask == nil, !result.detailAreas.isEmpty {
-                    self.startDetail(of: frame, areas: result.detailAreas, previousToggles: previousToggles)
+                if findDetail, self.detailTask == nil {
+                    self.startDetail(of: frame, areas: result.detailAreas, existing: result.visual,
+                                     previousToggles: previousToggles)
                 }
             }
             self.analyseNext()
@@ -386,7 +397,7 @@ package final class LiveScreenSession {
         }
     }
 
-    private func startDetail(of frame: LiveScreenFrame, areas: [CGRect],
+    private func startDetail(of frame: LiveScreenFrame, areas: [CGRect], existing: [LiveScreenObservation],
                              previousToggles: [LiveScreenDetection.ToggleReference]) {
         let cycle = generation
         detailStartedAt = .now
@@ -398,8 +409,18 @@ package final class LiveScreenSession {
             }
             guard self.isCurrentWindow, self.primary == frame.window, self.popupOpenerID == nil else { return }
             let found = await Self.recoverDetail(of: source, areas: areas, previousToggles: previousToggles)
-            guard !Task.isCancelled, cycle == self.generation, self.primary == frame.window, !found.isEmpty else { return }
-            self.pendingDetail = Detail(frame: source, observations: found)
+            guard !Task.isCancelled, cycle == self.generation, self.primary == frame.window else { return }
+            if !found.isEmpty {
+                self.pendingDetail = Detail(frame: source, observations: found)
+                self.analyseNext()
+            }
+            let visual = LiveScreenDetail.merge(existing, adding: found)
+            let guided = await LiveScreenControlFusion.reread(using: self.controlDetector, image: source.image,
+                                                               frame: source.imageBounds, areas: areas, existing: visual,
+                                                               previousToggles: previousToggles)
+            guard !Task.isCancelled, cycle == self.generation, self.primary == frame.window,
+                  self.isCurrentWindow, !guided.isEmpty else { return }
+            self.pendingDetail = Detail(frame: source, observations: LiveScreenDetail.merge(found, adding: guided))
             self.analyseNext()
         }
     }
@@ -538,7 +559,16 @@ package final class LiveScreenSession {
         if old.isEmpty, !nodes.isEmpty {
             Speech.speakMessage(String(localized: "Live screen recognition on", comment: "Spoken message"))
         }
-        navigation.didPublish(previous: old)
+        let intent = actionIntent
+        let followKeyboardHighlight: Bool
+        if let surface = intent?.keyboardAnchor?.origin.surface, let sentAt = intent?.sentAt,
+           let frame = publishedFrames[surface] {
+            followKeyboardHighlight = frame.receivedAt >= sentAt
+        } else {
+            followKeyboardHighlight = false
+        }
+        navigation.didPublish(previous: old, keeping: intent?.keyboardAnchor,
+                              followKeyboardHighlight: followKeyboardHighlight)
         if let current = navigation.currentID { refineIcon(id: current) }
     }
 
@@ -642,7 +672,15 @@ package final class LiveScreenSession {
         }
         let cycle = generation
         let selection = action == .select(extend: true) ? selectedSiblings(of: node) : []
-        actionIntent = Intent(kind: action, node: node, selectionBefore: selection)
+        let keyboardAnchor: LiveScreenNavigation.KeyboardChoiceAnchor?
+        switch action {
+        case .moveChoice where node.isKeyboardChoice, .activate where node.isKeyboardChoice:
+            keyboardAnchor = nodes.first(where: { $0.id == node.parentID })
+                .map { .init(origin: node, group: $0, isActivation: action == .activate) }
+        default:
+            keyboardAnchor = nil
+        }
+        actionIntent = Intent(kind: action, node: node, selectionBefore: selection, keyboardAnchor: keyboardAnchor)
         let oldFrame = publishedFrames[node.surface]
         actionTask = Task { [weak self] in
             guard let self else { return }
@@ -660,6 +698,7 @@ package final class LiveScreenSession {
             self.actionTask = nil
             guard let sentAt else {
                 self.actionIntent = nil
+                self.releaseKeyboardAnchor(keyboardAnchor)
                 if self.popupOpenerID == id && !self.popupShown { self.clearPopup(); self.publish() }
                 self.actionUnavailable()
                 self.completeAction()
@@ -828,13 +867,14 @@ package final class LiveScreenSession {
         }
         let shared = frame.imageBounds.intersection(fresh.imageBounds)
         let region = (node.observation.evidenceRect ?? node.bounds).union(hit).insetBy(dx: -2, dy: -2).intersection(shared)
-        guard shared.contains(hit), await Self.sameRegion(frame, fresh, region: region) else {
-            reportRefusal("the target pixels changed before input")
+        guard shared.contains(hit), await Self.recheckPointedTarget(node.observation, in: frame, against: fresh, region: region) else {
+            reportRefusal("the target changed before input")
             return nil
         }
         let now = LiveScreenWindow.onScreen()
         guard !Task.isCancelled, generation == cycle,
-              frame.receivedAt == previous.receivedAt || navigation.currentID == cursor,
+              navigation.currentID == cursor,
+              let pointer = CGEvent(source: nil)?.location, hypot(pointer.x - from.x, pointer.y - from.y) <= 3,
               now.contains(where: { $0 == window }), ready(window: main, target: node.surface, windows: now),
               LiveScreenWindow.receives(from, window: node.surface, in: now),
               LiveScreenWindow.receives(to, window: node.surface, in: now),
@@ -861,6 +901,18 @@ package final class LiveScreenSession {
             try? await Task.sleep(for: .milliseconds(30))
         }
         return !Task.isCancelled && generation == cycle ? dispatched : nil
+    }
+
+    @concurrent nonisolated private static func recheckPointedTarget(_ target: LiveScreenObservation,
+                                                                     in old: LiveScreenFrame, against fresh: LiveScreenFrame,
+                                                                     region: CGRect) async -> Bool {
+        guard !Task.isCancelled, old.window == fresh.window else { return false }
+        if old.matches(fresh, in: region) { return true }
+        // Hover can recolor a real control. Verify the named target in place before sending the press.
+        let bounds = region.insetBy(dx: -30, dy: -22).intersection(fresh.imageBounds)
+        guard !target.label.isEmpty, let crop = fresh.cropWithBounds(bounds) else { return false }
+        let local = LiveScreenDetection.scan(crop.image, frame: crop.bounds).observations
+        return !Task.isCancelled && LiveScreenActionConfirmation.sameNamedTarget(target, in: local)
     }
 
     @concurrent nonisolated private static func sameRegion(_ old: LiveScreenFrame, _ fresh: LiveScreenFrame, region: CGRect) async -> Bool {
@@ -938,12 +990,20 @@ package final class LiveScreenSession {
             guard popupOpenerID == nil || !popupShown else { expireIntent(); return }
             completeAction()
         case .moveChoice:
-            guard let group = intent.node.parentID, let focused = LiveScreenNavigation.focusedChoice(in: nodes, group: group),
+            guard frame.window.id == intent.node.surface, let anchor = intent.keyboardAnchor,
+                  let focused = LiveScreenNavigation.focusedChoice(in: nodes, following: anchor),
                   focused.observation.keyboardChoiceIndex != intent.node.observation.keyboardChoiceIndex else {
                 expireIntent()
                 return
             }
-            completeAction()
+            completeKeyboardAction(anchor)
+        case .activate where intent.keyboardAnchor != nil:
+            guard frame.window.id == intent.node.surface, let anchor = intent.keyboardAnchor,
+                  LiveScreenNavigation.focusedChoice(in: nodes, following: anchor) != nil else {
+                expireIntent()
+                return
+            }
+            completeKeyboardAction(anchor)
         case .select(extend: true):
             let remaining = intent.selectionBefore.subtracting([intent.node.id])
             let selected = current.map { selectedSiblings(of: $0) } ?? []
@@ -960,7 +1020,6 @@ package final class LiveScreenSession {
             let before = intent.node
             if popupOpenerID == before.id && popupShown ||
                 (before.role == .menuItem && !popupShown && current == nil) ||
-                (intent.kind == .activate && before.isKeyboardChoice && current == nil) ||
                 LiveScreenActionConfirmation.observed(intent.kind, from: before, to: current) {
                 completeAction()
             } else { expireIntent() }
@@ -974,13 +1033,30 @@ package final class LiveScreenSession {
         return Set(nodes.filter { $0.parentID == group && $0.state.isSelected == true }.map(\.id))
     }
 
+    private func completeKeyboardAction(_ anchor: LiveScreenNavigation.KeyboardChoiceAnchor) {
+        // A frame can publish before the key dispatch returns and records its timestamp.
+        if navigation.currentID == anchor.origin.id {
+            navigation.didPublish(previous: [anchor.group, anchor.origin], keeping: anchor)
+        }
+        completeAction()
+    }
+
+    private func releaseKeyboardAnchor(_ anchor: LiveScreenNavigation.KeyboardChoiceAnchor?) {
+        guard let anchor, navigation.currentID == anchor.origin.id else { return }
+        navigation.didPublish(previous: [anchor.group, anchor.origin])
+    }
+
     private func expireIntent() {
         guard let intent = actionIntent, let sentAt = intent.sentAt, sentAt.duration(to: .now) >= .seconds(2) else { return }
         actionIntent = nil
+        releaseKeyboardAnchor(intent.keyboardAnchor)
         if popupOpenerID == intent.node.id && !popupShown { clearPopup(); publish() }
+        let leftChoices = intent.keyboardAnchor?.isActivation == true
+            && publishedFrames[intent.node.surface].map { $0.receivedAt >= sentAt } == true
+            && !nodes.contains { $0.surface == intent.node.surface && $0.isKeyboardChoice }
         if intent.kind == .edit {
             Speech.speakMessage(String(localized: "Could not verify focus in this text field.", comment: "Spoken message"))
-        } else {
+        } else if !leftChoices {
             Speech.speakMessage(String(localized: "Could not confirm a change to this control.", comment: "Spoken message"))
         }
         completeAction()

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CoreGraphics
 import Foundation
+import Vision
 
 /// Recognises keyboard choices drawn as text. A visible highlight is evidence of the active row,
 /// but it does not establish that any of the rows accept a pointer click.
@@ -63,6 +64,84 @@ nonisolated enum LiveScreenTextChoices {
         }
         return Match(observations: [LiveScreenObservation(role: group, label: "", bounds: bounds, key: key)] + observations,
                      usedText: Set(complete.flatMap(\.indices)), bounds: bounds)
+    }
+
+    /// A small, low-density capture can make Vision skip otherwise legible bitmap rows.
+    /// Reread only when the first pass found part of a plausible highlighted layout.
+    static func recover(lines: [LiveScreenDetection.TextLine], labels: [LiveScreenDetection.TextLine],
+                        image: CGImage, pixels: LiveScreenPixels, frame: CGRect) -> Match? {
+        guard !Task.isCancelled, frame.width > 0, frame.height > 0, labels.count >= 2,
+              image.width <= 1_100, image.height <= 1_100, image.width * image.height <= 720_000,
+              CGFloat(image.width) <= frame.width * 1.25, CGFloat(image.height) <= frame.height * 1.25,
+              missingRows(near: joinedRows(labels), in: frame, pixels: pixels),
+              let enlarged = enlargedBitmap(image),
+              let enlargedPixels = LiveScreenPixels(image: enlarged, frame: frame) else { return nil }
+
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .fast
+        request.automaticallyDetectsLanguage = true
+        try? VNImageRequestHandler(cgImage: enlarged).perform([request])
+        guard !Task.isCancelled else { return nil }
+
+        var original: [LiveScreenDetection.TextLine] = []
+        let refined = (request.results ?? []).flatMap { result -> [LiveScreenDetection.TextLine] in
+            guard let candidate = result.topCandidates(1).first, candidate.confidence >= 0.35 else { return [] }
+            let bounds = LiveScreenDetection.screenRect(result.boundingBox, frame)
+            original.append(.init(LiveScreenDetection.readable(candidate.string), bounds))
+            return LiveScreenDetection.textLines(candidate, bounds: bounds, frame: frame)
+        }
+        guard let match = recognize(lines: refined, pixels: enlargedPixels, frame: frame, labels: original) else { return nil }
+        let rows = match.observations.filter { $0.keyboardChoiceIndex != nil }
+        let used = lines.indices.filter { index in
+            let rect = lines[index].rect
+            return rows.contains { row in
+                let overlap = row.bounds.intersection(rect)
+                return !overlap.isNull && overlap.width * overlap.height >= rect.width * rect.height * 0.55
+            }
+        }
+        return Match(observations: match.observations, usedText: Set(used), bounds: match.bounds)
+    }
+
+    private static func enlargedBitmap(_ source: CGImage) -> CGImage? {
+        let width = source.width * 2, height = source.height * 2
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: source.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.interpolationQuality = .none
+        context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
+    }
+
+    private static func missingRows(near rows: [Row], in frame: CGRect, pixels: LiveScreenPixels) -> Bool {
+        rows.contains { active in
+            let height = active.rect.height
+            guard (6...25).contains(height), active.rect.width >= height else { return false }
+            // At 1× Vision can recognise the marker as a hash attached to a word.
+            // Treat it only as a hint to reread. Selection still needs normal glyph and ink evidence.
+            let markerHint = active.startsWithMarker || (active.text.first == "#" && active.text.dropFirst().first?.isLetter == true)
+            let column = active.rect.minX + (markerHint ? active.cell : 0)
+            let near = rows.filter {
+                $0.indices != active.indices && abs($0.textStart - column) <= height * 0.60
+                    && (height * 0.80...height * 6.0).contains(abs($0.rect.midY - active.rect.midY))
+                    && (height * 0.60...height * 1.55).contains($0.rect.height)
+            }
+            guard !near.isEmpty else { return false }
+            if markerHint,
+               let background = colour(active.rect.maxX + height * 0.32, active.rect.midY, pixels),
+               background.r + background.g + background.b < 1.45 {
+                return near.contains { row in
+                    colour(row.rect.maxX + height * 0.32, row.rect.midY, pixels)
+                        .map { $0.distance(to: background) <= 0.10 } == true
+                }
+            }
+            guard let band = selectionBand(around: active, in: frame, pixels: pixels),
+                  band.outside.r + band.outside.g + band.outside.b < 1.45 else { return false }
+            return near.contains { row in
+                row.rect.midX >= band.bounds.minX && row.rect.midX <= band.bounds.maxX
+                    && colour(row.rect.maxX + height * 0.32, row.rect.midY, pixels)
+                        .map { $0.distance(to: band.outside) <= 0.10 } == true
+            }
+        }
     }
 
     private static func choiceLabel(_ text: String) -> String {
@@ -133,12 +212,7 @@ nonisolated enum LiveScreenTextChoices {
     private static func filledSelection(_ active: Row, among rows: [Row], in frame: CGRect,
                                         pixels: LiveScreenPixels) -> Selection? {
         let height = active.rect.height
-        // The previous row can be longer than the highlighted row. Probe a few places to
-        // its right so an earlier line's lettering cannot hide the change in background.
-        let band = [0.24, 0.8, 1.5, 2.7, 4.4].lazy.compactMap { units in
-            paintedBand(x: active.rect.maxX + max(2, height * units), row: active, frame: frame, pixels: pixels)
-        }.first
-        guard let band else { return nil }
+        guard let band = selectionBand(around: active, in: frame, pixels: pixels) else { return nil }
         let extent = band.bounds
         let selection = band.inside
         let above = band.outside
@@ -165,6 +239,14 @@ nonisolated enum LiveScreenTextChoices {
         guard group.count >= 3 || (terminalPanel && prefix && extent.width >= active.rect.width * 1.50) else { return nil }
         guard compatibleGlyphWidths(group) else { return nil }
         return Selection(rows: group, highlighted: selected, menu: terminalPanel, extent: extent)
+    }
+
+    private static func selectionBand(around row: Row, in frame: CGRect, pixels: LiveScreenPixels) -> Band? {
+        // The previous row can be longer than the highlighted row. Probe a few places to
+        // its right so an earlier line's lettering cannot hide the change in background.
+        [0.24, 0.8, 1.5, 2.7, 4.4].lazy.compactMap { units in
+            paintedBand(x: row.rect.maxX + max(2, row.rect.height * units), row: row, frame: frame, pixels: pixels)
+        }.first
     }
 
     private static func paintedBand(x: CGFloat, row: Row, frame: CGRect, pixels: LiveScreenPixels) -> Band? {

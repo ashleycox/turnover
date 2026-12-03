@@ -6,10 +6,11 @@ func liveScreenNavigationTests() {
     typealias Candidate = LiveScreenTree.Candidate
 
     func candidate(_ label: String, role: Role = .button, x: Int = 10, y: Int, key: String? = nil,
-                   parent: String? = nil, state: LiveScreenState = .init(), value: LiveScreenValue? = nil) -> Candidate {
+                   parent: String? = nil, state: LiveScreenState = .init(), value: LiveScreenValue? = nil,
+                   surface: CGWindowID = 1) -> Candidate {
         let bounds = CGRect(x: x, y: y, width: 75, height: 15)
         return Candidate(observation: LiveScreenObservation(role: role, label: label, bounds: bounds, hitRect: bounds,
-                                                           state: state, value: value, key: key, parentKey: parent), surface: 1)
+                                                           state: state, value: value, key: key, parentKey: parent), surface: surface)
     }
 
     test("live screen navigation: renamed controls keep the cursor; a removed control yields to its next sibling") {
@@ -77,6 +78,75 @@ func liveScreenNavigationTests() {
         check(LiveScreenActionConfirmation.sameHighlightedChoice(highlighted, [resampled]), "OCR whitespace does not change the choice")
         check(!LiveScreenActionConfirmation.sameHighlightedChoice(highlighted, [after[2].observation]),
               "a move to a different highlight cannot authorise Return on the old item")
+    }
+
+    test("live screen navigation: an arrow waits through missing frames for the same keyboard group") {
+        let group = candidate("", role: .menu, y: 10, key: "choices")
+        let toolbar = candidate("Toolbar", role: .toolBar, y: 1)
+        func choice(_ title: String, y: Int, index: Int, surface: CGWindowID = 1) -> Candidate {
+            Candidate(observation: .init(role: .menuItem, label: title, bounds: CGRect(x: 10, y: y, width: 130, height: 15),
+                                         state: .init(isSelected: true, isFocused: true), parentKey: "choices",
+                                         keyboardChoiceIndex: index), surface: surface)
+        }
+        var nextID: UInt64 = 0
+        let initial = LiveScreenTree.update([], with: [toolbar, group, choice("Install", y: 30, index: 0)], nextID: &nextID)
+        let anchor = LiveScreenNavigation.KeyboardChoiceAnchor(origin: initial[2], group: initial[1])
+        let missing = LiveScreenTree.update(initial, with: [toolbar], nextID: &nextID)
+        let held = LiveScreenNavigation.cursorAfterPublish(initial[2].id, oldPopup: nil, popup: nil, previous: initial,
+                                                         nodes: missing, keeping: anchor)
+        expect(held, initial[2].id)
+        check(!missing.contains { $0.id == held }, "holding a cursor never creates a stale input target")
+        let different = candidate("", role: .menu, y: 10, key: "choices", surface: 2)
+        let foreign = LiveScreenTree.update(missing, with: [toolbar, different, choice("Other", y: 30, index: 1, surface: 2)],
+                                            nextID: &nextID)
+        expect(LiveScreenNavigation.focusedChoice(in: foreign, following: anchor)?.id, nil)
+        let restored = LiveScreenTree.update(missing, with: [toolbar, group, choice("Advanced", y: 50, index: 1)], nextID: &nextID)
+        check(restored[1].id != initial[1].id, "the group was recreated after a missed frame")
+        expect(LiveScreenNavigation.cursorAfterPublish(held, oldPopup: nil, popup: nil, previous: missing,
+                                                       nodes: restored, keeping: anchor), restored[2].id)
+        expect(LiveScreenNavigation.cursorAfterPublish(held, oldPopup: nil, popup: nil, previous: initial, nodes: missing),
+               missing[0].id, "normal navigation resumes when the pending arrow expires")
+    }
+
+    test("live screen navigation: Return follows a fresh submenu through untyped frames") {
+        let group = candidate("", role: .menu, y: 10, key: "choices")
+        let submenu = candidate("", role: .menu, x: 220, y: 100, key: "advanced")
+        let toolbar = candidate("Toolbar", role: .toolBar, y: 1)
+        func choice(_ title: String, x: Int, y: Int, parent: String, index: Int, surface: CGWindowID = 1) -> Candidate {
+            Candidate(observation: .init(role: .menuItem, label: title, bounds: CGRect(x: x, y: y, width: 130, height: 15),
+                                         state: .init(isSelected: true, isFocused: true), parentKey: parent,
+                                         keyboardChoiceIndex: index), surface: surface)
+        }
+        var nextID: UInt64 = 0
+        let initial = LiveScreenTree.update([], with: [toolbar, group, choice("Advanced", x: 10, y: 30, parent: "choices", index: 0)],
+                                            nextID: &nextID)
+        let origin = initial[2].id
+        let anchor = LiveScreenNavigation.KeyboardChoiceAnchor(origin: initial[2], group: initial[1], isActivation: true)
+        let missing = LiveScreenTree.update(initial, with: [toolbar], nextID: &nextID)
+        expect(LiveScreenNavigation.cursorAfterPublish(origin, oldPopup: nil, popup: nil, previous: initial,
+                                                       nodes: missing, keeping: anchor), origin)
+        check(!missing.contains { $0.id == origin }, "waiting for a submenu does not keep an input target alive")
+        expect(LiveScreenNavigation.focusedChoice(in: initial, following: anchor)?.id, nil)
+        let reread = LiveScreenTree.update(missing, with: [toolbar, group, choice("Advanccd", x: 10, y: 30, parent: "choices", index: 0)],
+                                           nextID: &nextID)
+        expect(LiveScreenNavigation.focusedChoice(in: reread, following: anchor)?.id, nil,
+               "recreating the old group and OCR row does not confirm Return")
+
+        let expert = choice("Expert install", x: 220, y: 120, parent: "advanced", index: 0)
+        let open = LiveScreenTree.update(missing, with: [toolbar, submenu, expert], nextID: &nextID)
+        expect(LiveScreenNavigation.cursorAfterPublish(origin, oldPopup: nil, popup: nil, previous: missing, nodes: open,
+                                                       keeping: anchor, followKeyboardHighlight: false), origin)
+        expect(LiveScreenNavigation.cursorAfterPublish(origin, oldPopup: nil, popup: nil, previous: missing,
+                                                       nodes: open, keeping: anchor), open[2].id)
+        let ambiguous = LiveScreenTree.update(open, with: [toolbar, submenu, expert,
+            choice("Graphical expert install", x: 220, y: 140, parent: "advanced", index: 1)], nextID: &nextID)
+        expect(LiveScreenNavigation.focusedChoice(in: ambiguous, following: anchor)?.id, nil)
+
+        let foreign = LiveScreenTree.update(missing, with: [toolbar, candidate("", role: .menu, x: 220, y: 100, key: "advanced", surface: 2),
+            choice("Expert install", x: 220, y: 120, parent: "advanced", index: 0, surface: 2)], nextID: &nextID)
+        expect(LiveScreenNavigation.focusedChoice(in: foreign, following: anchor)?.id, nil)
+        expect(LiveScreenNavigation.cursorAfterPublish(origin, oldPopup: nil, popup: nil, previous: initial,
+                                                       nodes: missing), missing[0].id)
     }
 
     test("live screen navigation: vertical commands stay in the current group and prefer the nearer column") {

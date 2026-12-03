@@ -113,7 +113,9 @@ nonisolated enum LiveScreenClassicFields {
             } else {
                 caret = last.x - first.x <= h * 0.10 && stroke.x - rect.minX <= h * 0.16
             }
-            if caret { end = stroke.x - step / 2 }
+            // The crop rounds outward to captured pixels. End at the preceding sample so it
+            // cannot put the caret's first column back beside the last character.
+            if caret { end = stroke.x - step }
         }
         let width = end - rect.minX
         guard width >= h * 0.23 else { return (nil, caret) }

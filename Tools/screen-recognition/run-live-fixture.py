@@ -33,6 +33,7 @@ def main():
     parser.add_argument("coretest", type=Path, help="The branch's turnover-coretest executable")
     parser.add_argument("--mode", choices=("canvas", "native", "hybrid"), default="canvas")
     parser.add_argument("--dark", action="store_true")
+    parser.add_argument("--control-model", type=Path, help="Use this compiled model during the trial")
     parser.add_argument("--check", help="Run one probe check, such as popup or volume")
     options = parser.parse_args()
     coretest = options.coretest.resolve()
@@ -70,6 +71,8 @@ def main():
 
         log = directory / "probe.txt"
         command = [coretest, "--exercise-live-screen", directory]
+        if options.control_model:
+            command += ["--control-model", options.control_model.resolve()]
         if options.check:
             command += ["--live-screen-check", options.check]
         with log.open("w") as output:

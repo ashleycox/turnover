@@ -189,6 +189,9 @@ KEEPERXPC="$APP/Contents/XPCServices/TurnOverTrustKeeper.xpc"
 mkdir -p "$KEEPERXPC/Contents/MacOS"
 cp "$BIN/turnover-trust-keeper" "$KEEPERXPC/Contents/MacOS/turnover-trust-keeper"
 cp NOTICE.md "$APP/Contents/Resources/NOTICE.md"
+# The local control detector is compiled with the same deployment target as the app.
+xcrun coremlcompiler compile Resources/ScreenRecognition/VisualControls.mlpackage "$APP/Contents/Resources" \
+  --platform macOS --deployment-target 14.0
 # The built-in app recipes (docs/APP-RECIPES-PLAN.md): one JSON file per app.
 # Built into the program now (make-embedded.py, run before the build): no readable folder in the app (18 Oct 2026).
 rm -rf "$APP/Contents/Resources/recipes"
