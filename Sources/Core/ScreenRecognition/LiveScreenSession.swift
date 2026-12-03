@@ -41,6 +41,8 @@ package final class LiveScreenSession {
     private var recognized: [CGWindowID: [LiveScreenTree.Candidate]] = [:]
     private var previousVisual: [CGWindowID: [LiveScreenObservation]] = [:]
     private var analysis: Task<Void, Never>?
+    private var geometryRefresh: Task<Void, Never>?
+    private var geometryChecked: LiveScreenWindow?
     private var detailTask: Task<Void, Never>?
     private var pendingDetail: Detail?
     private var detailed: Detail?
@@ -148,6 +150,9 @@ package final class LiveScreenSession {
         previousVisual.removeAll()
         analysis?.cancel()
         analysis = nil
+        geometryRefresh?.cancel()
+        geometryRefresh = nil
+        geometryChecked = nil
         detailTask?.cancel()
         detailTask = nil
         pendingDetail = nil
@@ -181,6 +186,7 @@ package final class LiveScreenSession {
         self.automatic = automatic
         onEnd = callback
         primary = window
+        geometryChecked = window
         active.value = true
         startStream(for: window)
     }
@@ -222,6 +228,9 @@ package final class LiveScreenSession {
             end(announce: false, suppressAutomatic: false)
             if resume { begin(current, automatic: false, onEnd: nil); return }
         }
+        if primary?.id == current.id, geometryChecked?.bounds != current.bounds {
+            refreshGeometry(of: current)
+        }
         guard primary == nil, optedIn, suppressed != current.id, !ScreenRecognition.shared.isOpen,
               CGPreflightScreenCaptureAccess() else { return }
         begin(current, automatic: true, onEnd: nil)
@@ -254,9 +263,28 @@ package final class LiveScreenSession {
         }
     }
 
+    private func refreshGeometry(of window: LiveScreenWindow) {
+        // On macOS 27.2.1 a pure move does not always produce another complete stream frame.
+        // A resize can also change the reported bounds before the app has drawn its new layout.
+        // Check against the window server and request an independent frame after the transition.
+        guard geometryRefresh == nil else { return }
+        let cycle = generation
+        geometryRefresh = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled else { return }
+            let fresh = try? await LiveScreenCapture.snapshot(of: window)
+            guard let self, !Task.isCancelled, cycle == self.generation else { return }
+            self.geometryRefresh = nil
+            guard let fresh, self.primary?.id == window.id else { return }
+            self.geometryChecked = window
+            self.receive(fresh)
+        }
+    }
+
     private func receive(_ frame: LiveScreenFrame) {
         guard !privateScreen, NSWorkspace.shared.frontmostApplication?.processIdentifier == frame.window.pid,
-              frame.window.id == primary?.id || frame.window.id == overlay?.id else { return }
+              frame.window.id == primary?.id || frame.window.id == overlay?.id,
+              pendingFrames[frame.window.id].map({ $0.receivedAt < frame.receivedAt }) != false else { return }
         pendingFrames[frame.window.id] = frame
         analyseNext()
     }
@@ -368,18 +396,11 @@ package final class LiveScreenSession {
             defer {
                 if cycle == self.generation { self.detailTask = nil }
             }
-            for accurate in [false, true] {
-                guard self.isCurrentWindow, self.primary == frame.window, self.popupOpenerID == nil else { return }
-                let found = await Self.recoverDetail(of: source, areas: areas, accurateText: accurate,
-                                                     previousToggles: previousToggles)
-                guard !Task.isCancelled, cycle == self.generation, self.primary == frame.window else { return }
-                if !found.isEmpty {
-                    let prior = self.pendingDetail?.frame.receivedAt == source.receivedAt
-                        ? self.pendingDetail?.observations ?? [] : []
-                    self.pendingDetail = Detail(frame: source, observations: LiveScreenDetail.merge(prior, adding: found))
-                    self.analyseNext()
-                }
-            }
+            guard self.isCurrentWindow, self.primary == frame.window, self.popupOpenerID == nil else { return }
+            let found = await Self.recoverDetail(of: source, areas: areas, previousToggles: previousToggles)
+            guard !Task.isCancelled, cycle == self.generation, self.primary == frame.window, !found.isEmpty else { return }
+            self.pendingDetail = Detail(frame: source, observations: found)
+            self.analyseNext()
         }
     }
 
@@ -420,13 +441,14 @@ package final class LiveScreenSession {
     }
 
     @concurrent nonisolated private static func recoverDetail(of source: LiveScreenFrame, areas: [CGRect],
-                                                               accurateText: Bool,
                                                                previousToggles: [LiveScreenDetection.ToggleReference]) async -> [LiveScreenObservation] {
         var observations: [LiveScreenObservation] = []
         for area in areas {
             guard !Task.isCancelled else { return [] }
             guard let crop = source.cropWithBounds(area) else { continue }
-            let local = LiveScreenDetail.recover(crop.image, frame: crop.bounds, accurateText: accurateText,
+            // On 3 Dec 2026, macOS 27.2.1 serialized accurate OCR's cold model loading with fast
+            // requests in the same process. Keep the live reread on fast OCR at another image scale.
+            let local = LiveScreenDetail.recover(crop.image, frame: crop.bounds, accurateText: false,
                                                  previousToggles: previousToggles)
             observations = LiveScreenDetail.merge(observations, adding: local)
         }
@@ -662,8 +684,53 @@ package final class LiveScreenSession {
             windows.contains { $0.pid == main.pid && $0.id == target }
     }
 
-    private func sendVisual(_ kind: LiveScreenAction, node: LiveScreenNode, frame: LiveScreenFrame,
+    private func settledVisualTarget(_ node: LiveScreenNode, frame: LiveScreenFrame, primary main: LiveScreenWindow,
+                                     cycle: Int) async -> (LiveScreenNode, LiveScreenFrame)? {
+        guard let sizing = frame.streamSize, sizing.preferred.differsMeaningfully(from: sizing.current) else {
+            return (node, frame)
+        }
+        let start = ContinuousClock.now
+        let cursor = navigation.currentID
+        var requestedSnapshot = false
+        while start.duration(to: .now) < .milliseconds(1_400) {
+            guard !Task.isCancelled, generation == cycle, isCurrentWindow, primary?.id == main.id,
+                  navigation.currentID == cursor,
+                  let current = nodes.first(where: { $0.id == node.id && $0.surface == node.surface }),
+                  current.role == node.role, current.label == node.label, current.state == node.state,
+                  let oldHit = node.observation.hitRect, let newHit = current.observation.hitRect,
+                  LiveScreenGeometry.near(oldHit, newHit, within: 4) else { return nil }
+            if let latest = publishedFrames[node.surface], latest.window == frame.window, latest.receivedAt > frame.receivedAt,
+               latest.streamSize.map({ !$0.preferred.differsMeaningfully(from: $0.current) }) != false {
+                guard sameVisualValue(node.value, current.value) else { return nil }
+                return (current, latest)
+            }
+            if !requestedSnapshot, start.duration(to: .now) >= .milliseconds(500) {
+                // A view can hold still after resizing. Give the normal analysis another frame even if the stream goes idle.
+                requestedSnapshot = true
+                if let fresh = try? await LiveScreenCapture.snapshot(of: frame.window),
+                   !Task.isCancelled, generation == cycle, start.duration(to: .now) < .milliseconds(1_400) {
+                    receive(fresh)
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        return nil
+    }
+
+    private func sameVisualValue(_ old: LiveScreenValue?, _ new: LiveScreenValue?) -> Bool {
+        if case .approximatePosition(let a) = old, case .approximatePosition(let b) = new {
+            return abs(a - b) <= 0.025
+        }
+        return old == new
+    }
+
+    private func sendVisual(_ kind: LiveScreenAction, node requested: LiveScreenNode, frame previous: LiveScreenFrame,
                             primary main: LiveScreenWindow, cycle: Int) async -> ContinuousClock.Instant? {
+        let cursor = navigation.currentID
+        guard let (node, frame) = await settledVisualTarget(requested, frame: previous, primary: main, cycle: cycle) else {
+            reportRefusal("the target did not settle at the resized window's capture resolution")
+            return nil
+        }
         guard let hit = node.observation.hitRect else {
             reportRefusal("no verified hit region")
             return nil
@@ -713,6 +780,7 @@ package final class LiveScreenSession {
         }
         let now = LiveScreenWindow.onScreen()
         guard !Task.isCancelled, generation == cycle,
+              frame.receivedAt == previous.receivedAt || navigation.currentID == cursor,
               now.contains(where: { $0 == window }), ready(window: main, target: node.surface, windows: now),
               LiveScreenWindow.receives(from, window: node.surface, in: now),
               LiveScreenWindow.receives(to, window: node.surface, in: now),

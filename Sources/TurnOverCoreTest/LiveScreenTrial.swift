@@ -352,9 +352,21 @@ final class LiveScreenTrial {
     }
 
     private func verifyPreview(_ id: UInt64, in window: Ledger.Window, after transition: String) async throws {
-        try await until("Preview geometry updated after \(transition)") {
-            guard let hit = self.node("Preview", .checkBox)?.observation.hitRect else { return false }
-            return window.screenPreview.insetBy(dx: -2, dy: -2).contains(CGPoint(x: hit.midX, y: hit.midY))
+        do {
+            try await until("Preview geometry updated after \(transition)") {
+                guard let hit = self.node("Preview", .checkBox)?.observation.hitRect else { return false }
+                return window.screenPreview.insetBy(dx: -2, dy: -2).contains(CGPoint(x: hit.midX, y: hit.midY))
+            }
+        } catch {
+            let latest = try? primaryWindow()
+            let preview = node("Preview", .checkBox)
+            print("Expected fixture window \(window.windowID) at \(window.bounds), Preview at \(window.screenPreview), checked \(window.state.preview).")
+            print("Latest fixture window \(String(describing: latest?.windowID)) at \(String(describing: latest?.bounds)), " +
+                  "Preview at \(String(describing: latest?.screenPreview)), checked \(String(describing: latest?.state.preview)).")
+            print("TurnOver hit \(String(describing: preview?.observation.hitRect)), bounds \(String(describing: preview?.bounds)), " +
+                  "checked \(String(describing: preview?.state.isChecked)), item \(String(describing: preview?.id)), " +
+                  "cursor \(String(describing: navigation.currentID)).")
+            throw error
         }
         guard node("Preview", .checkBox)?.id == id, navigation.currentID == id else {
             throw Failure("The reading cursor left Preview after \(transition). Tree: \(summary()).")

@@ -50,7 +50,10 @@ if let folder = opt("--live-screen-fixtures") {
                       let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { print("could not read \(fixture.name)"); exit(1) }
                 let frame = CGRect(x: 0, y: 0, width: fixture.width, height: fixture.height)
                 let started = ContinuousClock.now
-                let observations = await LiveScreenDetection.detect(image, frame: frame, includeDetail: args.contains("--with-detail"))
+                let accurate = args.contains("--with-accurate-detail")
+                let observations = await LiveScreenDetection.detect(image, frame: frame,
+                                                                    includeDetail: accurate || args.contains("--with-detail"),
+                                                                    accurateDetail: accurate)
                 let elapsed = started.duration(to: .now).components
                 let detected: [[String: Any]] = observations.map {
                     ["role": $0.role.rawValue, "x": $0.bounds.minX, "y": $0.bounds.minY,

@@ -24,7 +24,7 @@ nonisolated package enum LiveScreenDetection {
     }
 
     @concurrent package static func detect(_ image: CGImage, frame: CGRect, popupAnchor: CGRect? = nil,
-                                          includeDetail: Bool = false) async -> [LiveScreenObservation] {
+                                          includeDetail: Bool = false, accurateDetail: Bool = false) async -> [LiveScreenObservation] {
         let result = scan(image, frame: frame, popupAnchor: popupAnchor, findDetail: includeDetail)
         guard !result.detailAreas.isEmpty, let transform = LiveScreenPixelTransform(
             pixels: CGRect(x: 0, y: 0, width: image.width, height: image.height), points: frame
@@ -34,7 +34,7 @@ nonisolated package enum LiveScreenDetection {
             guard !Task.isCancelled else { return [] }
             guard let rect = transform.pixelCrop(forScreenRect: area), let crop = image.cropping(to: rect) else { continue }
             let bounds = transform.screenRect(forPixels: rect)
-            for accurate in [false, true] {
+            for accurate in accurateDetail ? [false, true] : [false] {
                 let detail = LiveScreenDetail.recover(crop, frame: bounds, accurateText: accurate, previousToggles: [])
                 observations = LiveScreenDetail.merge(observations, adding: detail)
             }

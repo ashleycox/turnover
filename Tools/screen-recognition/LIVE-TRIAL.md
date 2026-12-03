@@ -27,8 +27,9 @@ app=$(Tools/screen-recognition/build-live-fixture.sh "$scratch")
 "$app/Contents/MacOS/TurnOverScreenFixture" --render "$scratch/frames"
 "$build/release/turnover-coretest" --live-screen-fixtures "$scratch/frames"
 "$build/release/turnover-coretest" --live-screen-fixtures "$scratch/frames" --with-detail
+"$build/release/turnover-coretest" --live-screen-fixtures "$scratch/frames" --with-accurate-detail
 ```
 
-The second command also runs the bounded detail pass and reports its combined time with the initial scan. In the live session the first tree is available while that pass runs in the background.
+The second command runs the bounded live detail pass and reports its combined time with the initial scan. The last command adds the accurate OCR experiment used for offline comparison. In the live session the first tree is available while fast OCR rereads selected regions in the background.
 
 The offscreen frames include a letterboxed guest surface in each appearance. The offline command has no popup context, so the open-menu frames show what ordinary detection can find before the live session supplies the opener. The live trial checks capture, navigation and control actions. The hardware keyboard tap, braille display and VoiceOver handover still need an installed-app trial.
