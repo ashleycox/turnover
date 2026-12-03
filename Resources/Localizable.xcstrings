@@ -1601,7 +1601,7 @@
       }
     },
     "%@ of %@" : {
-      "comment" : "An item's position among the others: 3 of 9",
+      "comment" : "An item's position among the others: 3 of 9\nElapsed playback time and total duration",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -9781,6 +9781,9 @@
         }
       }
     },
+    "Formatting" : {
+      "comment" : "Progress of formatting a disk"
+    },
     "Formatting; reports the formatting at the caret, or of the selection's first character; pressed twice, the detail: colour, background, alignment (on VO-T, in VoiceOverKeys)" : {
       "comment" : "A command, as the key list and keyboard help say it",
       "localizations" : {
@@ -17437,6 +17440,9 @@
           }
         }
       }
+    },
+    "Playback position" : {
+      "comment" : "Label for a visually recognised media seek slider"
     },
     "Plays the item when it can be played, otherwise opens it; in the sidebar, goes to that section" : {
       "comment" : "A command, as the key list and keyboard help say it",
@@ -28699,6 +28705,9 @@
           }
         }
       }
+    },
+    "Use Up or Down to highlight the choice before activating it." : {
+      "comment" : "The recognised menu item can only activate when the application highlights it"
     },
     "Use in %@" : {
 

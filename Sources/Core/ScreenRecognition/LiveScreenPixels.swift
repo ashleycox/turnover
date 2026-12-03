@@ -19,6 +19,10 @@ nonisolated struct LiveScreenPixels {
     private let height: Int
     private let frame: CGRect
 
+    var sampleSpacing: CGFloat {
+        max(frame.width / CGFloat(width), frame.height / CGFloat(height))
+    }
+
     init?(image: CGImage, frame: CGRect) {
         guard frame.width > 0, frame.height > 0, image.width > 0, image.height > 0 else { return nil }
         let scale = min(1, 1800 / CGFloat(max(image.width, image.height)))
@@ -68,7 +72,7 @@ nonisolated struct LiveScreenPixels {
     func toggleBeside(_ text: CGRect) -> (rect: CGRect, round: Bool, isChecked: Bool)? {
         guard (5...28).contains(text.height), text.width >= text.height else { return nil }
         let unit = text.height / 11
-        let pixel = max(frame.width / CGFloat(width), frame.height / CGFloat(height))
+        let pixel = sampleSpacing
         let step = max(unit, pixel)
         guard var shape = toggleSilhouette(near: text, unit: unit, step: step) else { return nil }
         let finer = max(unit * 0.65, pixel)

@@ -62,11 +62,13 @@ nonisolated package struct LiveScreenObservation: Sendable, Equatable {
     package var slider: LiveScreenSlider? = nil
     package var multiSelect: Bool? = nil
     package var evidenceRect: CGRect? = nil
+    /// Position in a visibly highlighted keyboard-operated choice list. This is not a mouse target.
+    package var keyboardChoiceIndex: Int? = nil
 
     package init(role: Role, label: String, bounds: CGRect, hitRect: CGRect? = nil,
                  state: LiveScreenState = .init(), value: LiveScreenValue? = nil, key: String? = nil,
                  parentKey: String? = nil, slider: LiveScreenSlider? = nil, multiSelect: Bool? = nil,
-                 evidenceRect: CGRect? = nil) {
+                 evidenceRect: CGRect? = nil, keyboardChoiceIndex: Int? = nil) {
         self.role = role
         self.label = label
         self.bounds = bounds
@@ -78,11 +80,12 @@ nonisolated package struct LiveScreenObservation: Sendable, Equatable {
         self.slider = slider
         self.multiSelect = multiSelect
         self.evidenceRect = evidenceRect
+        self.keyboardChoiceIndex = keyboardChoiceIndex
     }
 }
 
 nonisolated package enum LiveScreenAction: Sendable, Equatable {
-    case activate, adjust(increase: Bool), select(extend: Bool), edit, dismissPopup
+    case activate, adjust(increase: Bool), select(extend: Bool), edit, dismissPopup, moveChoice(forward: Bool)
 }
 
 nonisolated package struct LiveScreenNode: Sendable {
@@ -98,8 +101,9 @@ nonisolated package struct LiveScreenNode: Sendable {
     package var value: LiveScreenValue? { observation.value }
     package var bounds: CGRect { observation.bounds }
     package var multiSelect: Bool? { observation.multiSelect }
+    var isKeyboardChoice: Bool { observation.keyboardChoiceIndex != nil && parentID != nil }
     package var canActivate: Bool {
-        state.isEnabled != false && (native?.actionable == true || observation.hitRect != nil)
+        state.isEnabled != false && (native?.actionable == true || observation.hitRect != nil || isKeyboardChoice)
     }
 }
 
@@ -205,12 +209,25 @@ nonisolated package enum LiveScreenTree {
                                    (b.midY - projected.y) / resize.to.height) <= 0.22
         }
         guard overlap >= 0.55 || distance <= range || coherentResize else { return nil }
-        let labelMatches = sameName(old.observation, observation)
         let grouped = old.observation.parentKey != nil && old.observation.parentKey == observation.parentKey
+        let keyboardNameMatches = grouped && distance <= 5 && old.observation.keyboardChoiceIndex != nil &&
+            old.observation.keyboardChoiceIndex == observation.keyboardChoiceIndex &&
+            sameKeyboardName(old.label, observation.label)
+        let labelMatches = sameName(old.observation, observation) || keyboardNameMatches
         // Replacing a row in the same slot must not transfer the removed choice's identity to the new one.
         if choice, !old.label.isEmpty, !observation.label.isEmpty, !labelMatches { return nil }
         guard overlap >= 0.55 || (labelMatches && (distance <= range || coherentResize)) else { return nil }
         return (old.id, overlap + (labelMatches ? 1.3 : 0) + (grouped ? 0.25 : 0) - min(0.35, distance / 240))
+    }
+
+    private static func sameKeyboardName(_ first: String, _ second: String) -> Bool {
+        func glyphs(_ text: String) -> [Character] {
+            text.lowercased().filter { !$0.isWhitespace }.map { $0 == "i" ? "l" : $0 }
+        }
+        // A highlight can change Vision's reading of the same monospaced glyph. This is only
+        // evidence for identity in the same keyboard row, never for checking a new action target.
+        let key = glyphs(first)
+        return !key.isEmpty && key == glyphs(second)
     }
 
     private static func sameName(_ first: LiveScreenObservation, _ second: LiveScreenObservation) -> Bool {

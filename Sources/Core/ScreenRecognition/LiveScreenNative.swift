@@ -28,7 +28,7 @@ nonisolated enum LiveScreenNative {
                 return [.radioButton, .listItem, .tableRow, .tableCell].contains(observation.role)
             case .edit:
                 return [.editableText, .searchField, .comboBox].contains(observation.role)
-            case .dismissPopup:
+            case .dismissPopup, .moveChoice:
                 return false
             }
         }
@@ -138,7 +138,7 @@ nonisolated enum LiveScreenNative {
         case .edit:
             guard element.observation.role != .passwordEdit else { return nil }
             return target.set(kAXFocusedAttribute, kCFBooleanTrue) == .success ? dispatched : nil
-        case .dismissPopup:
+        case .dismissPopup, .moveChoice:
             return nil
         }
     }

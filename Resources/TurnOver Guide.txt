@@ -62,6 +62,8 @@ When something isn't read well
   then E for live controls. With VoiceOver keys, press VO-Shift-Y twice for live controls. With NVDA or JAWS keys,
   press TurnOver-R twice. Use your usual navigation and activation keys in the result. Use the same recognition
   key once to leave, or set it to start automatically in the TurnOver menu, This app.
+  When TurnOver recognises a keyboard-only menu, Up and Down move the application's highlight. Press Return
+  on the highlighted choice to activate it.
 - Plugins teach TurnOver an app: its names for things, its keys, what to read. Anyone can write one, as data, no
   programming needed, and share it. See Plugins.
 - Give the app to VoiceOver with Command Control Shift T.

@@ -51,9 +51,12 @@ nonisolated package enum LiveScreenDetection {
         recognize.recognitionLevel = accurateText ? .accurate : .fast
         recognize.automaticallyDetectsLanguage = true
         _ = try? handler.perform([recognize])
+        var originalText: [TextLine] = []
         let lines = (recognize.results ?? []).flatMap { result -> [TextLine] in
             guard let candidate = result.topCandidates(1).first, candidate.confidence >= 0.35 else { return [] }
-            return textLines(candidate, bounds: screenRect(result.boundingBox, frame), frame: frame)
+            let bounds = screenRect(result.boundingBox, frame)
+            originalText.append(TextLine(readable(candidate.string), bounds))
+            return textLines(candidate, bounds: bounds, frame: frame)
         }
         guard !Task.isCancelled else { return Scan() }
         var contours: [Contour] = []
@@ -73,7 +76,7 @@ nonisolated package enum LiveScreenDetection {
         }
         guard !Task.isCancelled else { return Scan() }
         let observations = classify(lines: lines, contours: contours, pixels: image, frame: frame,
-                                    popupAnchor: popupAnchor, previousToggles: previousToggles)
+                                    popupAnchor: popupAnchor, previousToggles: previousToggles, originalText: originalText)
         let areas = findDetail && popupAnchor == nil
             ? LiveScreenDetail.areas(frame: frame, image: image, contours: contours, observations: observations)
             : []
@@ -174,15 +177,16 @@ nonisolated package enum LiveScreenDetection {
         }
     }
 
-    package static func classify(lines: [TextLine], contours: [Contour], pixels: CGImage?, frame: CGRect,
-                                 popupAnchor: CGRect? = nil, previousToggles: [ToggleReference] = []) -> [LiveScreenObservation] {
+    package static func classify(lines: [TextLine], contours: [Contour], pixels image: CGImage?, frame: CGRect,
+                                 popupAnchor: CGRect? = nil, previousToggles: [ToggleReference] = [],
+                                 originalText: [TextLine] = []) -> [LiveScreenObservation] {
         var text = Array(lines.prefix(600))
         text.removeAll { line in
             "oO○◯●0".contains(line.text) && line.text.count == 1 && contours.contains {
                 $0.shape == .oval && (9...26).contains($0.rect.width) && $0.rect.insetBy(dx: -2, dy: -2).contains(center(line.rect))
             } && lines.contains { abs($0.rect.midY - line.rect.midY) <= 6 && (2...23).contains($0.rect.minX - line.rect.maxX) }
         }
-        let pixels = pixels.flatMap { LiveScreenPixels(image: $0, frame: frame) }
+        let pixels = image.flatMap { LiveScreenPixels(image: $0, frame: frame) }
         let enclosures = pixels.map { pixels in
             text.compactMap { line -> Contour? in
                 if let box = pixels.enclosure(around: line.rect) { return Contour(box, .rectangle) }
@@ -197,6 +201,40 @@ nonisolated package enum LiveScreenDetection {
         var usedText: Set<Int> = []
         var usedShapes: Set<Int> = []
         var result: [LiveScreenObservation] = []
+
+        if popupAnchor == nil, let pixels, let image {
+            var occupied: [CGRect] = []
+            if let choices = LiveScreenTextChoices.recognize(lines: text, pixels: pixels, frame: frame, labels: originalText) {
+                result += choices.observations
+                usedText.formUnion(choices.usedText)
+                occupied.append(choices.bounds)
+            }
+            for match in LiveScreenLinearControls.detect(lines: text, contours: contours, pixels: pixels, frame: frame, image: image)
+                where usedText.isDisjoint(with: match.consumedText) && !occupied.contains(where: { $0.intersects(match.observation.bounds) }) {
+                result.append(match.observation)
+                usedText.formUnion(match.consumedText)
+                occupied.append(match.observation.bounds)
+            }
+            if !originalText.isEmpty {
+                for match in LiveScreenClassicFields.detect(lines: text, contours: contours, pixels: pixels, frame: frame, image: image)
+                    where usedText.isDisjoint(with: match.consumedText) && !occupied.contains(where: { $0.intersects(match.observation.bounds) }) {
+                    result.append(match.observation)
+                    usedText.formUnion(match.consumedText)
+                    occupied.append(match.observation.bounds)
+                }
+            }
+            for (index, choice) in classicChoices(in: pixels, image: originalText.isEmpty ? nil : image, frame: frame,
+                                                   text: text, used: usedText, previous: previousToggles) {
+                guard let hit = choice.hitRect, !occupied.contains(where: { $0.intersects(hit) }) else { continue }
+                result.append(choice)
+                usedText.insert(index)
+                occupied.append(hit)
+            }
+            for index in contours.indices {
+                let rect = contours[index].rect
+                if occupied.contains(where: { $0.insetBy(dx: -3, dy: -3).contains(rect) }) { usedShapes.insert(index) }
+            }
+        }
 
         func appendSlider(_ slider: LiveScreenSlider, bounds: CGRect, labelNear rect: CGRect) {
             let label = labelBefore(rect, text: text, except: usedText)
@@ -272,7 +310,12 @@ nonisolated package enum LiveScreenDetection {
         }
 
         if popupAnchor == nil, let pixels {
-            for (slider, bounds) in pixels.mutedSliders(in: frame, excluding: result.compactMap(\.hitRect)) {
+            let reserved = result.compactMap { observation in
+                // A read-only track and a keyboard row cannot be upgraded to drag targets by another detector.
+                observation.role == .progressBar || observation.role == .slider || observation.keyboardChoiceIndex != nil
+                    ? observation.bounds : observation.hitRect
+            }
+            for (slider, bounds) in pixels.mutedSliders(in: frame, excluding: reserved) {
                 appendSlider(slider, bounds: bounds, labelNear: bounds)
             }
         }
@@ -297,6 +340,47 @@ nonisolated package enum LiveScreenDetection {
             if $0.bounds.minX != $1.bounds.minX { return $0.bounds.minX < $1.bounds.minX }
             return $0.key != nil && $1.key == nil
         }
+    }
+
+    private static func classicChoices(in pixels: LiveScreenPixels, image: CGImage?, frame: CGRect, text: [TextLine], used: Set<Int>,
+                                       previous: [ToggleReference]) -> [(Int, LiveScreenObservation)] {
+        func observation(for glyph: LiveScreenChoiceGlyphs.Glyph, label: String, rect: CGRect) -> LiveScreenObservation {
+            let bounds = glyph.rect.union(rect)
+            return LiveScreenObservation(role: glyph.round ? .radioButton : .checkBox, label: label, bounds: bounds,
+                                         hitRect: glyph.rect, state: .init(isChecked: glyph.isChecked), evidenceRect: bounds)
+        }
+        var rereads = 0
+        let choices = text.indices.flatMap { index -> [(Int, LiveScreenObservation)] in
+            let line = text[index]
+            guard !Task.isCancelled, !used.contains(index) else { return [] }
+            let merged = LiveScreenChoiceGlyphs.atLeadingToken(of: line.text, rect: line.rect, in: pixels)
+            guard let glyph = merged?.glyph ?? LiveScreenChoiceGlyphs.beside(line.rect, in: pixels),
+                  !text.indices.contains(where: { $0 != index && text[$0].rect.intersects(glyph.rect) }) else { return [] }
+            var observed = [(index, observation(for: glyph, label: merged?.label ?? line.text, rect: merged?.rect ?? line.rect))]
+            if let image, merged != nil, rereads < 2 {
+                rereads += 1
+                if let sibling = LiveScreenChoiceGlyphs.rereadSibling(of: glyph, in: pixels, image: image, frame: frame),
+                   !text.indices.contains(where: { $0 != index && text[$0].rect.intersects(sibling.rect) }) {
+                    observed.append((index, observation(for: sibling.glyph, label: sibling.label, rect: sibling.rect)))
+                }
+            }
+            return observed
+        }
+        let readingOrder = choices.sorted { $0.1.bounds.midY < $1.1.bounds.midY }
+        var supported = Set(choices.compactMap { index, choice in
+            choice.state.isChecked == true || previous.contains(where: { $0.matches(choice) }) ? index : nil
+        })
+        // An empty frame can be a badge. Follow only contiguous marks of the same kind from a known control.
+        for columnOrder in [readingOrder, Array(readingOrder.reversed())] {
+            for (index, choice) in columnOrder where !supported.contains(index) {
+                guard let hit = choice.hitRect, choices.contains(where: { otherIndex, other in
+                    guard supported.contains(otherIndex), other.role == choice.role, let rect = other.hitRect else { return false }
+                    return alignedToggle(rect, with: hit)
+                }) else { continue }
+                supported.insert(index)
+            }
+        }
+        return choices.filter { supported.contains($0.0) }
     }
 
     private static func recoverToggles(in pixels: LiveScreenPixels, text: [TextLine], previous: [ToggleReference],
@@ -449,8 +533,9 @@ nonisolated package enum LiveScreenDetection {
                 guard let last = members.last else { return false }
                 let previous = result[last].hitRect ?? result[last].bounds
                 let diameter = min(rect.width, previous.width)
+                let classic = result[index].evidenceRect != nil && result[last].evidenceRect != nil && diameter <= 16
                 return abs(rect.minX - previous.minX) <= diameter * 0.25
-                    && (diameter * 0.1...diameter * 1.3).contains(rect.minY - previous.maxY)
+                    && (diameter * 0.1...diameter * (classic ? 3.5 : 1.3)).contains(rect.minY - previous.maxY)
             }) {
                 groups[group].append(index)
             } else {
@@ -490,6 +575,7 @@ nonisolated package enum LiveScreenDetection {
         }
         if rect.width >= max(72, rect.height * 3), before != nil || inside != nil,
            (inside.map { $0.rect.minX - rect.minX <= 18 && $0.rect.maxX < rect.midX + 25 } ?? true) {
+            if let pixels, LiveScreenClassicFields.isCaptionBand(rect, contours: contours, pixels: pixels) { return nil }
             let masked = inside.map { !$0.text.isEmpty && $0.text.allSatisfy { "•●∙*".contains($0) } } == true
             let focused = !masked && pixels?.hasFieldFocusRing(in: rect) == true
             return (LiveScreenObservation(role: masked ? .passwordEdit : .editableText, label: label ?? "", bounds: rect,

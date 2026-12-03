@@ -80,7 +80,11 @@ nonisolated enum LiveScreenDetail {
         var addedRadio = false
         for var item in local {
             guard let hit = item.hitRect, !hit.isEmpty,
-                  [.checkBox, .radioButton, .slider, .button, .popUpButton, .editableText, .searchField].contains(item.role)
+                  [.checkBox, .radioButton, .slider, .button, .popUpButton, .editableText, .searchField].contains(item.role),
+                  !base.contains(where: { original in
+                      original.hitRect == nil && (original.role == .progressBar || original.role == .slider || original.keyboardChoiceIndex != nil)
+                          && original.bounds.contains(center(hit))
+                  })
             else { continue }
             if let index = result.firstIndex(where: { $0.hitRect.map { sameControl($0, hit) } == true }) {
                 guard result[index].role == item.role, namesMatch(result[index].label, item.label) else { continue }

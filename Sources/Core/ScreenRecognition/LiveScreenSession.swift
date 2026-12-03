@@ -630,6 +630,11 @@ package final class LiveScreenSession {
         }
         let windows = LiveScreenWindow.onScreen()
         guard ready(window: main, target: node.surface, windows: windows) else { actionUnavailable(); return }
+        if node.isKeyboardChoice, node.state.isFocused != true {
+            Speech.speakMessage(String(localized: "Use Up or Down to highlight the choice before activating it.",
+                                       comment: "The recognised menu item can only activate when the application highlights it"))
+            return
+        }
         if action == .activate && [.popUpButton, .menuButton, .comboBox, .dropDownList].contains(node.role) {
             popupOpenerID = id
             popupShown = false
@@ -644,6 +649,8 @@ package final class LiveScreenSession {
             let sentAt: ContinuousClock.Instant?
             if let native = node.native, native.supports(action) {
                 sentAt = await Self.runNative(action, on: native)
+            } else if node.isKeyboardChoice, let oldFrame {
+                sentAt = await self.sendKeyboardChoice(action, node: node, frame: oldFrame, primary: main, cycle: cycle)
             } else if action == .dismissPopup, self.popupShown {
                 sentAt = self.postEscape()
             } else if let oldFrame {
@@ -724,6 +731,53 @@ package final class LiveScreenSession {
         return old == new
     }
 
+    private func sendKeyboardChoice(_ action: LiveScreenAction, node: LiveScreenNode, frame: LiveScreenFrame,
+                                    primary main: LiveScreenWindow, cycle: Int) async -> ContinuousClock.Instant? {
+        let name: String
+        switch action {
+        case .activate: name = "enter"
+        case .moveChoice(let forward): name = forward ? "downArrow" : "upArrow"
+        default: return nil
+        }
+        guard let group = node.parentID, node.surface == main.id, navigation.currentID == node.id,
+              LiveScreenNavigation.focusedChoice(in: nodes, group: group)?.id == node.id,
+              let gesture = KeyboardGesture(identifier: "kb:\(name)"), KeyboardGesture.poster != nil,
+              frame.window == main else { return nil }
+        let region = (node.observation.evidenceRect ?? node.bounds).intersection(frame.imageBounds)
+        guard !region.isEmpty else { return nil }
+        // Arrow movement passes through one of the user's own navigation keys. Confirming a choice can
+        // start an installer or change screens, so check its real highlight again immediately before Return.
+        if action == .activate {
+            guard let fresh = try? await LiveScreenCapture.snapshot(of: main, matchingSize: frame.pixelSize) else {
+                reportRefusal("the keyboard choice could not be captured again")
+                return nil
+            }
+            guard await Self.recheckKeyboardChoice(node.observation, in: frame, against: fresh, region: region) else {
+                reportRefusal("the keyboard highlight changed before input")
+                return nil
+            }
+        }
+        let windows = LiveScreenWindow.onScreen()
+        guard !Task.isCancelled, generation == cycle, navigation.currentID == node.id,
+              LiveScreenNavigation.focusedChoice(in: nodes, group: group)?.id == node.id,
+              ready(window: main, target: node.surface, windows: windows), windows.contains(main),
+              LiveScreenWindow.receives(CGPoint(x: region.midX, y: region.midY), window: main.id, in: windows),
+              !IsSecureEventInputEnabled() else { return nil }
+        let sentAt = ContinuousClock.now
+        gesture.send()
+        return sentAt
+    }
+
+    @concurrent nonisolated private static func recheckKeyboardChoice(_ choice: LiveScreenObservation, in old: LiveScreenFrame,
+                                                                      against fresh: LiveScreenFrame, region: CGRect) async -> Bool {
+        guard !Task.isCancelled, old.window == fresh.window else { return false }
+        if old.matches(fresh, in: region) { return true }
+        // ScreenCaptureKit's stream and screenshot can sample the same text differently. Accept a second
+        // recognition only when its unique highlight still names the same row at the same location.
+        let observations = LiveScreenDetection.scan(fresh.image, frame: fresh.imageBounds).observations
+        return LiveScreenActionConfirmation.sameHighlightedChoice(choice, observations)
+    }
+
     private func sendVisual(_ kind: LiveScreenAction, node requested: LiveScreenNode, frame previous: LiveScreenFrame,
                             primary main: LiveScreenWindow, cycle: Int) async -> ContinuousClock.Instant? {
         let cursor = navigation.currentID
@@ -752,7 +806,7 @@ package final class LiveScreenSession {
                 let guest = ["com.parallels.", "com.vmware.", "com.utmapp."].contains { bundle.hasPrefix($0) }
                 flags = guest ? .maskControl : .maskCommand
             }
-        case .dismissPopup: return nil
+        case .dismissPopup, .moveChoice: return nil
         }
         let first = LiveScreenWindow.onScreen()
         guard ready(window: main, target: node.surface, windows: first),
@@ -883,6 +937,13 @@ package final class LiveScreenSession {
         case .dismissPopup:
             guard popupOpenerID == nil || !popupShown else { expireIntent(); return }
             completeAction()
+        case .moveChoice:
+            guard let group = intent.node.parentID, let focused = LiveScreenNavigation.focusedChoice(in: nodes, group: group),
+                  focused.observation.keyboardChoiceIndex != intent.node.observation.keyboardChoiceIndex else {
+                expireIntent()
+                return
+            }
+            completeAction()
         case .select(extend: true):
             let remaining = intent.selectionBefore.subtracting([intent.node.id])
             let selected = current.map { selectedSiblings(of: $0) } ?? []
@@ -899,6 +960,7 @@ package final class LiveScreenSession {
             let before = intent.node
             if popupOpenerID == before.id && popupShown ||
                 (before.role == .menuItem && !popupShown && current == nil) ||
+                (intent.kind == .activate && before.isKeyboardChoice && current == nil) ||
                 LiveScreenActionConfirmation.observed(intent.kind, from: before, to: current) {
                 completeAction()
             } else { expireIntent() }

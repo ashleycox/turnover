@@ -48,6 +48,37 @@ func liveScreenNavigationTests() {
         expect(LiveScreenNavigation.cursorAfterPublish(changed[4].id, oldPopup: openerID, popup: openerID, previous: changed, nodes: replaced), replaced[3].id)
     }
 
+    test("live screen navigation: the cursor follows a unique keyboard highlight from its previous row") {
+        let group = candidate("", role: .menu, y: 10, key: "choices")
+        func option(_ label: String, index: Int, highlighted: Bool) -> Candidate {
+            let frame = CGRect(x: 10, y: 30 + index * 20, width: 130, height: 14)
+            return Candidate(observation: .init(role: .menuItem, label: label, bounds: frame,
+                                                state: .init(isSelected: highlighted, isFocused: highlighted),
+                                                parentKey: "choices", keyboardChoiceIndex: index), surface: 1)
+        }
+        let disk = "Install", media = "Graphical install"
+        let a = option(disk, index: 0, highlighted: true)
+        let b = option(media, index: 1, highlighted: false)
+        let c = option("More options", index: 2, highlighted: false)
+        var nextID: UInt64 = 0
+        let previous = LiveScreenTree.update([], with: [group, a, b, c], nextID: &nextID)
+        let after = LiveScreenTree.update(previous, with: [group, option("Insta I I", index: 0, highlighted: false),
+                                                         option(media, index: 1, highlighted: true), c], nextID: &nextID)
+        expect(after[1].id, previous[1].id, "a changed OCR spelling keeps its identity in the same keyboard row")
+        check(after[2].canActivate && after[2].observation.hitRect == nil, "a keyboard choice has no mouse region")
+        expect(LiveScreenNavigation.cursorAfterPublish(previous[1].id, oldPopup: nil, popup: nil, previous: previous, nodes: after), after[2].id)
+        expect(LiveScreenNavigation.cursorAfterPublish(previous[3].id, oldPopup: nil, popup: nil, previous: previous, nodes: after), after[3].id)
+        let uncertain = LiveScreenTree.update(previous, with: [group, a, option(media, index: 1, highlighted: true), c], nextID: &nextID)
+        check(LiveScreenNavigation.focusedChoice(in: uncertain, group: uncertain[0].id) == nil,
+              "two highlights do not establish a keyboard input target")
+        let highlighted = previous[1].observation
+        var resampled = highlighted
+        resampled.label = "Insta  ll"
+        check(LiveScreenActionConfirmation.sameHighlightedChoice(highlighted, [resampled]), "OCR whitespace does not change the choice")
+        check(!LiveScreenActionConfirmation.sameHighlightedChoice(highlighted, [after[2].observation]),
+              "a move to a different highlight cannot authorise Return on the old item")
+    }
+
     test("live screen navigation: vertical commands stay in the current group and prefer the nearer column") {
         let left = candidate("Top left", y: 10, parent: "grid")
         let right = candidate("Top right", x: 150, y: 10, parent: "grid")

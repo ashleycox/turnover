@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import CoreGraphics
+import Foundation
+
+/// Recognises keyboard choices drawn as text. A visible highlight is evidence of the active row,
+/// but it does not establish that any of the rows accept a pointer click.
+nonisolated enum LiveScreenTextChoices {
+    struct Match {
+        let observations: [LiveScreenObservation]
+        let usedText: Set<Int>
+        let bounds: CGRect
+    }
+
+    private struct Row {
+        var text: String
+        var rect: CGRect
+        var indices: Set<Int>
+
+        var cell: CGFloat {
+            rect.width / CGFloat(max(1, text.count))
+        }
+
+        var startsWithMarker: Bool { LiveScreenTextChoices.startsWithMarker(text) }
+        var textStart: CGFloat { rect.minX + (startsWithMarker ? cell : 0) }
+    }
+
+    private struct Selection {
+        let rows: [Row]
+        let highlighted: Int
+        let menu: Bool
+        let extent: CGRect
+    }
+
+    private struct Band {
+        let bounds: CGRect
+        let inside: LiveScreenPixels.Colour
+        let outside: LiveScreenPixels.Colour
+    }
+
+    static func recognize(lines: [LiveScreenDetection.TextLine], pixels: LiveScreenPixels, frame: CGRect,
+                          labels: [LiveScreenDetection.TextLine] = []) -> Match? {
+        let rows = joinedRows(lines)
+        var best: Selection?
+        for active in rows {
+            guard !Task.isCancelled else { return nil }
+            let selection = filledSelection(active, among: rows, in: frame, pixels: pixels)
+                ?? markedSelection(active, among: rows, pixels: pixels)
+            if let selection, selection.rows.count > (best?.rows.count ?? 0) {
+                best = selection
+            }
+        }
+        guard let best else { return nil }
+        let group: Role = best.menu ? .menu : .list
+        let item: Role = best.menu ? .menuItem : .listItem
+        let bounds = best.rows.reduce(best.extent) { $0.union($1.rect) }
+        let key = "text-choices-\(Int(bounds.minX / 8))-\(Int(bounds.minY / 8))"
+        let complete = best.rows.map { completeLabel(for: $0, labels: labels, segments: lines, in: bounds) }
+        let observations = complete.enumerated().map { index, row in
+            let selected = index == best.highlighted
+            return LiveScreenObservation(role: item, label: choiceLabel(row.text), bounds: row.rect,
+                                         state: .init(isSelected: selected, isFocused: selected),
+                                         parentKey: key, keyboardChoiceIndex: index)
+        }
+        return Match(observations: [LiveScreenObservation(role: group, label: "", bounds: bounds, key: key)] + observations,
+                     usedText: Set(complete.flatMap(\.indices)), bounds: bounds)
+    }
+
+    private static func choiceLabel(_ text: String) -> String {
+        startsWithMarker(text) ? String(text.dropFirst()).trimmingCharacters(in: .whitespaces) : text
+    }
+
+    private static func startsWithMarker(_ text: String) -> Bool {
+        // At small captures Vision can transcribe the same leading marker as a
+        // bullet or dot. The contrasting ink across the row must still agree.
+        text.first.map { "*•·●".contains($0) } == true
+    }
+
+    private static func completeLabel(for row: Row, labels: [LiveScreenDetection.TextLine],
+                                      segments: [LiveScreenDetection.TextLine], in bounds: CGRect) -> Row {
+        func letters(_ text: String) -> String {
+            choiceLabel(text).filter { !$0.isWhitespace }.lowercased()
+        }
+        let prefix = letters(row.text)
+        let height = row.rect.height
+        // Vision sometimes returns an entire terminal row with large spaces between words.
+        // The main scan splits on those gaps. Use the complete candidate only for a row
+        // already verified from pixels, with the same start, prefix and vertical position.
+        let choices = labels.filter {
+            $0.text.count <= 85 && abs($0.rect.midY - row.rect.midY) <= height * 0.45
+                && abs($0.rect.minX - row.rect.minX) <= height * 0.55
+                && $0.rect.maxX <= bounds.maxX + height && $0.rect.maxX >= row.rect.maxX
+                && letters($0.text).hasPrefix(prefix)
+        }
+        guard let label = choices.max(by: { $0.rect.maxX < $1.rect.maxX }),
+              letters(label.text).count > prefix.count else { return row }
+        let tail = segments.indices.filter {
+            let rect = segments[$0].rect
+            return rect.minX >= row.rect.minX - 1 && rect.maxX <= label.rect.maxX + 1
+                && abs(rect.midY - label.rect.midY) <= height * 0.45
+        }
+        return Row(text: label.text, rect: row.rect.union(label.rect), indices: row.indices.union(tail))
+    }
+
+    private static func joinedRows(_ lines: [LiveScreenDetection.TextLine]) -> [Row] {
+        let indices = lines.indices.sorted {
+            if lines[$0].rect.midY != lines[$1].rect.midY { return lines[$0].rect.midY < lines[$1].rect.midY }
+            return lines[$0].rect.minX < lines[$1].rect.minX
+        }
+        var rows: [Row] = []
+        for index in indices {
+            let line = lines[index]
+            guard !line.text.isEmpty, line.text.count <= 85, (4...65).contains(line.rect.height) else { continue }
+            if let candidate = rows.indices.last(where: { i in
+                let old = rows[i]
+                let gap = max(line.rect.minX - old.rect.maxX, old.rect.minX - line.rect.maxX)
+                let height = min(old.rect.height, line.rect.height)
+                return abs(old.rect.midY - line.rect.midY) <= height * 0.38 && gap >= -height * 0.24 && gap <= height * 1.65
+            }) {
+                if line.rect.minX < rows[candidate].rect.minX {
+                    rows[candidate].text = line.text + " " + rows[candidate].text
+                } else {
+                    rows[candidate].text += " " + line.text
+                }
+                rows[candidate].rect = rows[candidate].rect.union(line.rect)
+                rows[candidate].indices.insert(index)
+            } else {
+                rows.append(Row(text: line.text, rect: line.rect, indices: [index]))
+            }
+        }
+        return rows.filter { $0.text.count <= 85 }
+    }
+
+    private static func filledSelection(_ active: Row, among rows: [Row], in frame: CGRect,
+                                        pixels: LiveScreenPixels) -> Selection? {
+        let height = active.rect.height
+        // The previous row can be longer than the highlighted row. Probe a few places to
+        // its right so an earlier line's lettering cannot hide the change in background.
+        let band = [0.24, 0.8, 1.5, 2.7, 4.4].lazy.compactMap { units in
+            paintedBand(x: active.rect.maxX + max(2, height * units), row: active, frame: frame, pixels: pixels)
+        }.first
+        guard let band else { return nil }
+        let extent = band.bounds
+        let selection = band.inside
+        let above = band.outside
+        let terminalPanel = above.r + above.g + above.b <= 1.45
+        let chromaticHighlight = selection.chroma >= 0.50 && above.chroma <= 0.15
+            && max(above.r, above.g, above.b) <= 0.78
+        guard terminalPanel || chromaticHighlight else { return nil }
+        var group = alignedGroup(active, among: rows, maxGap: terminalPanel ? 5.25 : 2.40) { row in
+            guard row.rect.minX >= extent.minX - height * 0.45, row.rect.maxX <= extent.maxX + height,
+                  let background = colour(row.rect.maxX + height * 0.32, row.rect.midY, pixels) else { return false }
+            return background.distance(to: above) <= 0.10
+        }
+        if terminalPanel, group.count >= 5, let last = group.last, last.indices != active.indices {
+            let previous = group[group.count - 2]
+            let typicalHeight = group.map(\.rect.height).sorted()[group.count / 2]
+            // A lone line after a broad blank gap can be a footer, even when the terminal
+            // draws it at the same column and in the same palette as its choices.
+            if last.rect.midY - previous.rect.midY > typicalHeight * 3 {
+                group.removeLast()
+            }
+        }
+        guard let selected = group.firstIndex(where: { $0.indices == active.indices }) else { return nil }
+        let prefix = group.count == 2 && group.allSatisfy { hasPrefixInk($0, background: $0.indices == active.indices ? selection : above, pixels: pixels) }
+        guard group.count >= 3 || (terminalPanel && prefix && extent.width >= active.rect.width * 1.50) else { return nil }
+        guard compatibleGlyphWidths(group) else { return nil }
+        return Selection(rows: group, highlighted: selected, menu: terminalPanel, extent: extent)
+    }
+
+    private static func paintedBand(x: CGFloat, row: Row, frame: CGRect, pixels: LiveScreenPixels) -> Band? {
+        let height = row.rect.height
+        let y = row.rect.midY
+        guard let selection = colour(x, y, pixels),
+              let above = colour(x, y - height, pixels),
+              let below = colour(x, y + height, pixels),
+              above.distance(to: below) <= 0.10, selection.distance(to: above) >= 0.26,
+              let extent = filledBand(x: x, y: y, height: height, colour: selection, frame: frame, pixels: pixels),
+              extent.minX <= row.rect.minX + height * 0.38,
+              extent.width >= row.rect.width + height * 0.65 else { return nil }
+        return Band(bounds: extent, inside: selection, outside: above)
+    }
+
+    private static func filledBand(x: CGFloat, y: CGFloat, height: CGFloat, colour selected: LiveScreenPixels.Colour,
+                                   frame: CGRect, pixels: LiveScreenPixels) -> CGRect? {
+        func matches(_ x: CGFloat, _ y: CGFloat) -> Bool {
+            colour(x, y, pixels).map { $0.distance(to: selected) <= 0.10 } == true
+        }
+        let step = max(0.5, height / 40)
+        var top = y, bottom = y
+        while y - top < height && matches(x, top - step) { top -= step }
+        while bottom - y < height && matches(x, bottom + step) { bottom += step }
+        guard (height * 0.75...height * 1.90).contains(bottom - top) else { return nil }
+        // The top part of the band is commonly clear of ink. Taking the larger of both strips
+        // keeps a word stroke from looking like the end of the highlight.
+        let strips = [top + (bottom - top) * 0.13, bottom - (bottom - top) * 0.13]
+        let spacing = max(1, height * 0.17)
+        var left = x, right = x
+        for strip in strips where matches(x, strip) {
+            var lo = x, hi = x
+            while lo - spacing >= frame.minX && matches(lo - spacing, strip) { lo -= spacing }
+            while hi + spacing < frame.maxX && matches(hi + spacing, strip) { hi += spacing }
+            left = min(left, lo)
+            right = max(right, hi)
+        }
+        return CGRect(x: left, y: top, width: right - left, height: bottom - top)
+    }
+
+    private static func markedSelection(_ active: Row, among rows: [Row], pixels: LiveScreenPixels) -> Selection? {
+        let height = active.rect.height
+        let x = active.rect.maxX + max(2, height * 0.24)
+        guard let background = colour(x, active.rect.midY, pixels),
+              background.r + background.g + background.b < 1.45,
+              let ink = foreground(in: active.rect, contrasting: background, strongest: active.startsWithMarker,
+                                   pixels: pixels) else { return nil }
+        let group = alignedGroup(active, among: rows, maxGap: 2.1) { row in
+            colour(row.rect.maxX + height * 0.32, row.rect.midY, pixels)
+                .map { $0.distance(to: background) <= 0.10 } == true
+        }
+        guard group.count >= 4, compatibleGlyphWidths(group),
+              let selected = group.firstIndex(where: { $0.indices == active.indices }) else { return nil }
+        let inks = group.filter { $0.indices != active.indices }.compactMap {
+            foreground(in: $0.rect, contrasting: background, strongest: active.startsWithMarker, pixels: pixels)
+        }
+        guard let siblingInk = inks.first, inks.count == group.count - 1,
+              inks.allSatisfy({ $0.distance(to: siblingInk) <= 0.16 && ink.distance(to: $0) >= 0.24 }),
+              active.startsWithMarker || (ink.r + ink.g + ink.b >= siblingInk.r + siblingInk.g + siblingInk.b + 0.32
+                    && hasPrefixInk(active, background: background, matching: ink, pixels: pixels)) else { return nil }
+        return Selection(rows: group, highlighted: selected, menu: true, extent: active.rect)
+    }
+
+    private static func alignedGroup(_ active: Row, among rows: [Row], maxGap: CGFloat,
+                                     compatible: (Row) -> Bool) -> [Row] {
+        let height = active.rect.height
+        let others = rows.filter { row in
+            row.indices != active.indices
+                && abs(row.textStart - active.textStart) <= height * 0.48
+                && (height * 0.61...height * 1.52).contains(row.rect.height)
+                && compatible(row)
+        }
+        let step = height * 0.88
+        func section(_ candidates: [Row], direction: CGFloat) -> [Row] {
+            var y = active.rect.midY
+            var selected: [Row] = []
+            for row in candidates where (row.rect.midY - y) * direction >= step {
+                guard (row.rect.midY - y) * direction <= height * maxGap else { break }
+                selected.append(row)
+                y = row.rect.midY
+            }
+            return selected
+        }
+        let sorted = others.sorted { $0.rect.midY < $1.rect.midY }
+        return section(Array(sorted.reversed()), direction: -1).reversed() + [active] + section(sorted, direction: 1)
+    }
+
+    private static func compatibleGlyphWidths(_ rows: [Row]) -> Bool {
+        let widths = rows.map(\.cell).sorted()
+        guard let min = widths.first, let max = widths.last, min > 1 else { return false }
+        return max / min <= 1.48
+    }
+
+    private static func hasPrefixInk(_ row: Row, background: LiveScreenPixels.Colour,
+                                     matching ink: LiveScreenPixels.Colour? = nil, pixels: LiveScreenPixels) -> Bool {
+        let height = row.rect.height
+        let xs = stride(from: row.rect.minX - height * 3.8, to: row.rect.minX - height * 0.60, by: max(0.5, height / 14))
+        for x in xs {
+            for offset in [-0.25, 0, 0.25] {
+                if let sample = colour(x, row.rect.midY + height * offset, pixels), sample.distance(to: background) >= 0.28,
+                   ink.map({ sample.distance(to: $0) <= 0.16 }) != false { return true }
+            }
+        }
+        return false
+    }
+
+    private static func foreground(in rect: CGRect, contrasting background: LiveScreenPixels.Colour,
+                                   strongest: Bool, pixels: LiveScreenPixels) -> LiveScreenPixels.Colour? {
+        var samples: [Int: (colour: LiveScreenPixels.Colour, count: Int)] = [:]
+        let spacing = max(0.75, rect.height / 8)
+        for y in stride(from: rect.minY, to: rect.maxY, by: spacing) {
+            for x in stride(from: rect.minX, to: rect.maxX, by: spacing) {
+                guard let ink = colour(x, y, pixels), ink.distance(to: background) >= 0.25 else { continue }
+                let key = Int(ink.r * 7) * 64 + Int(ink.g * 7) * 8 + Int(ink.b * 7)
+                samples[key] = (ink, (samples[key]?.count ?? 0) + 1)
+            }
+        }
+        let total = samples.values.reduce(0, { $0 + $1.count })
+        var ink = Array(samples.values)
+        if strongest, total >= 18 {
+            // A capture can make the anti-aliased fringe more common than the actual
+            // ink. With a visible marker, compare the strongest third of each row.
+            let ranked = ink.sorted { $0.colour.distance(to: background) > $1.colour.distance(to: background) }
+            ink = []
+            var count = 0
+            for sample in ranked {
+                ink.append(sample)
+                count += sample.count
+                if count * 3 >= total { break }
+            }
+        }
+        guard let best = ink.max(by: { $0.count < $1.count }), best.count >= 4 else { return nil }
+        // Resampling text splits similar ink across nearby bins. Require a majority of
+        // contrasting samples to support the modal shade even when no single bin does.
+        let supported = ink.reduce(0) { count, sample in
+            count + (sample.colour.distance(to: best.colour) <= 0.20 ? sample.count : 0)
+        }
+        return supported * 2 >= ink.reduce(0, { $0 + $1.count }) ? best.colour : nil
+    }
+
+    private static func colour(_ x: CGFloat, _ y: CGFloat, _ pixels: LiveScreenPixels) -> LiveScreenPixels.Colour? {
+        pixels.colour(at: CGPoint(x: x, y: y))
+    }
+}

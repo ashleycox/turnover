@@ -69,7 +69,21 @@ package final class LiveScreenNavigation {
         }
         if let oldPopup, nodes.contains(where: { $0.id == oldPopup }),
            descendants(in: previous, of: oldPopup).contains(where: { $0.id == id }) { return oldPopup }
+        if let former = previous.first(where: { $0.id == id }), former.isKeyboardChoice, former.state.isFocused == true,
+           let group = former.parentID {
+            if let focused = focusedChoice(in: nodes, group: group) { return focused.id }
+            if !nodes.contains(where: { $0.id == group }),
+               let focused = focusedChoice(in: nodes.filter({ $0.surface == former.surface })) { return focused.id }
+        }
+        if id == nil, let focused = focusedChoice(in: nodes) { return focused.id }
         return anchor(id, from: previous, in: nodes)
+    }
+
+    package static func focusedChoice(in nodes: [LiveScreenNode], group: UInt64? = nil) -> LiveScreenNode? {
+        let matches = nodes.filter {
+            (group == nil || $0.parentID == group) && $0.isKeyboardChoice && $0.state.isFocused == true && $0.state.isEnabled != false
+        }
+        return matches.count == 1 ? matches.first : nil
     }
 
     /// Preserve the anchor even when its name, position in the reading order, or value changes.
@@ -137,6 +151,9 @@ package final class LiveScreenNavigation {
     }
 
     package func quickArrow(_ key: String) -> Bool {
+        if key == "upArrow" || key == "downArrow", let current, current.isKeyboardChoice, isReading {
+            return stepChoice(forward: key == "downArrow", from: current.id)
+        }
         switch key {
         case "leftArrow": return adjust(increase: false) || step(forward: false)
         case "rightArrow": return adjust(increase: true) || step(forward: true)
@@ -231,7 +248,11 @@ package final class LiveScreenNavigation {
 
     package func toFocus() -> Bool {
         guard isReading else { return false }
-        guard let focused = activeItems.first(where: { $0.state.isFocused == true }) else { currentID = nil; return false }
+        let items = activeItems
+        guard let focused = Self.focusedChoice(in: items) ?? items.first(where: { $0.state.isFocused == true }) else {
+            currentID = nil
+            return false
+        }
         focus(focused)
         return true
     }
@@ -241,6 +262,10 @@ package final class LiveScreenNavigation {
         if let expectedID, expectedID != current.id { return true }   // the braille line is still showing the previous item
         guard Self.isTabStop(current) else { Tones.edge(); return true }
         if popupID != nil, !Self.isPopupItem(current) { Tones.edge(); return true }
+        if current.isKeyboardChoice {
+            session.perform(.activate, on: current.id)
+            return true
+        }
         switch current.role {
         case .slider: return interact()
         case .editableText, .searchField: session.perform(.edit, on: current.id)
@@ -262,7 +287,8 @@ package final class LiveScreenNavigation {
         if extend {
             guard Self.isTabStop(current), extensionSupport(for: current) != .unavailable else { return false }
             session.perform(.select(extend: true), on: current.id)
-        } else if Self.isTabStop(current), [.listItem, .tableRow, .tableCell, .radioButton].contains(current.role) {
+        } else if Self.isTabStop(current), !current.isKeyboardChoice,
+                  [.listItem, .tableRow, .tableCell, .radioButton].contains(current.role) {
             session.perform(.select(extend: false), on: current.id)
         } else {
             return activate()
@@ -303,6 +329,8 @@ package final class LiveScreenNavigation {
                        (String(localized: "Decrease", comment: "Decreases a slider's value"), .adjust(increase: false))]
         case .editableText, .searchField:
             actions = [(String(localized: "Edit", comment: "Focuses a text field for editing"), .edit)]
+        case .listItem where current.isKeyboardChoice:
+            actions = [(String(localized: "Activate", comment: "Performs a control's usual action"), .activate)]
         case .radioButton, .listItem, .tableRow, .tableCell:
             var choices = [(String(localized: "Select", comment: "Selects an item"), LiveScreenAction.select(extend: false))]
             switch extensionSupport(for: current) {
@@ -336,9 +364,17 @@ package final class LiveScreenNavigation {
         return true
     }
 
+    private func stepChoice(forward: Bool, from id: UInt64) -> Bool {
+        guard isReading, currentID == id, let current, current.isKeyboardChoice, let group = current.parentID else { return false }
+        guard let focused = Self.focusedChoice(in: activeItems, group: group) else { Tones.edge(); return true }
+        currentID = focused.id
+        session.perform(.moveChoice(forward: forward), on: focused.id)
+        return true
+    }
+
     private enum PlainCommand {
         case activation(UInt64), extendSelection(UInt64), adjust(Bool, target: UInt64), radioStep(Bool, from: UInt64)
-        case nextTabStop(Bool), popupStep(Bool), popupEdge(Bool), leaveEditAndTab, stop, held
+        case choiceStep(Bool, from: UInt64), nextTabStop(Bool), popupStep(Bool), popupEdge(Bool), leaveEditAndTab, stop, held
     }
 
     /// Use the same queue as object commands. InputManager's queued speech cancellation runs before a
@@ -380,6 +416,9 @@ package final class LiveScreenNavigation {
         case "leftArrow", "downArrow", "rightArrow", "upArrow":
             if let adjustingID { return .adjust(key == "rightArrow" || key == "upArrow", target: adjustingID) }
             if popupID != nil && (key == "upArrow" || key == "downArrow") { return .popupStep(key == "downArrow") }
+            if let current, current.isKeyboardChoice, key == "upArrow" || key == "downArrow" {
+                return gesture.isRepeat ? .held : .choiceStep(key == "downArrow", from: current.id)
+            }
             if let currentID, radioGroup.count > 1 { return .radioStep(key == "rightArrow" || key == "downArrow", from: currentID) }
             return nil
         case "home", "end": return popupID != nil ? .popupEdge(key == "end") : nil
@@ -401,6 +440,8 @@ package final class LiveScreenNavigation {
             if popupID != nil { _ = step(forward: forward) }
         case .popupEdge(let last):
             if popupID != nil { _ = edge(last: last, wholeWindow: false) }
+        case .choiceStep(let forward, let origin):
+            _ = stepChoice(forward: forward, from: origin)
         case .radioStep(let forward, let origin):
             guard currentID == origin else { return }
             let group = radioGroup

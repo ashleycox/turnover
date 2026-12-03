@@ -55,9 +55,22 @@ if let folder = opt("--live-screen-fixtures") {
                                                                     includeDetail: accurate || args.contains("--with-detail"),
                                                                     accurateDetail: accurate)
                 let elapsed = started.duration(to: .now).components
-                let detected: [[String: Any]] = observations.map {
-                    ["role": $0.role.rawValue, "x": $0.bounds.minX, "y": $0.bounds.minY,
-                     "width": $0.bounds.width, "height": $0.bounds.height, "hasHitRect": $0.hitRect != nil]
+                let detected: [[String: Any]] = observations.map { item in
+                    var report: [String: Any] = [
+                        "role": item.role.rawValue, "label": item.label, "x": item.bounds.minX, "y": item.bounds.minY,
+                        "width": item.bounds.width, "height": item.bounds.height, "hasHitRect": item.hitRect != nil
+                    ]
+                    if let checked = item.state.isChecked { report["checked"] = checked }
+                    if let selected = item.state.isSelected { report["selected"] = selected }
+                    if let focused = item.state.isFocused { report["focused"] = focused }
+                    if let index = item.keyboardChoiceIndex { report["keyboardChoiceIndex"] = index }
+                    if let parent = item.parentKey { report["parentKey"] = parent }
+                    switch item.value {
+                    case .text(let value) where item.role != .passwordEdit: report["value"] = value
+                    case .approximatePosition(let position): report["position"] = position
+                    default: break
+                    }
+                    return report
                 }
                 let result: [String: Any] = ["fixture": fixture.name, "observations": detected,
                                              "milliseconds": Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15]

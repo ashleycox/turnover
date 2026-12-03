@@ -1,7 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
+import CoreGraphics
 
 nonisolated package enum LiveScreenActionConfirmation {
+    package static func sameHighlightedChoice(_ prior: LiveScreenObservation, _ fresh: [LiveScreenObservation]) -> Bool {
+        let active = fresh.filter { $0.keyboardChoiceIndex != nil && $0.state.isFocused == true }
+        guard active.count == 1, let current = active.first, let index = prior.keyboardChoiceIndex,
+              index == current.keyboardChoiceIndex, prior.role == current.role,
+              hypot(prior.bounds.midX - current.bounds.midX, prior.bounds.midY - current.bounds.midY) <= 5 else { return false }
+        let oldName = prior.label.lowercased().filter { $0.isLetter || $0.isNumber }
+        return !oldName.isEmpty && oldName == current.label.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
     /// A later frame can lose a label, value or mark when a control is redrawn. Only a state actually
     /// observed after input may confirm the action.
     package static func observed(_ action: LiveScreenAction, from before: LiveScreenNode, to after: LiveScreenNode?) -> Bool {
@@ -27,7 +37,7 @@ nonisolated package enum LiveScreenActionConfirmation {
             default:
                 return false
             }
-        case .select(extend: true), .edit, .dismissPopup:
+        case .select(extend: true), .edit, .dismissPopup, .moveChoice:
             return false   // the session also needs the selection group, keyboard focus or popup surface
         }
     }
@@ -43,7 +53,8 @@ nonisolated package enum LiveScreenSelectionSupport: Equatable {
 
     package static func forItem(_ item: LiveScreenNode, in nodes: [LiveScreenNode],
                                 previouslyExtended: (UInt64) -> Bool = { _ in false }) -> Self {
-        guard item.canActivate, [.listItem, .tableRow, .tableCell, .cell].contains(item.role) else { return .unavailable }
+        guard item.canActivate, !item.isKeyboardChoice,
+              [.listItem, .tableRow, .tableCell, .cell].contains(item.role) else { return .unavailable }
         if let multiSelect = item.multiSelect { return multiSelect ? .known : .unavailable }
         let byID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
         var parent = item.parentID

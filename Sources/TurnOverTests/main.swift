@@ -32,7 +32,10 @@ Speech.sink = { _ in }
 
 pureTests()
 liveScreenDetectionTests()
+liveScreenLinearControlTests()
+liveScreenTextChoiceTests()
 liveScreenToggleTests()
+liveScreenChoiceGlyphTests()
 liveScreenNavigationTests()
 liveScreenModelTests()
 finderQuickLookTests()
