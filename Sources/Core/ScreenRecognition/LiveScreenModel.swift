@@ -62,13 +62,17 @@ nonisolated package struct LiveScreenObservation: Sendable, Equatable {
     package var slider: LiveScreenSlider? = nil
     package var multiSelect: Bool? = nil
     package var evidenceRect: CGRect? = nil
+    /// The focused text-mode checkbox is operated with Space. Ordinary choices use Return.
+    package var keyboardChoiceUsesSpace: Bool = false
     /// Position in a visibly highlighted keyboard-operated choice list. This is not a mouse target.
     package var keyboardChoiceIndex: Int? = nil
+    /// A role proposed by the detector at a visually corroborated mark. Input needs its own evidence.
+    package var visualCandidateRole: Role? = nil
 
     package init(role: Role, label: String, bounds: CGRect, hitRect: CGRect? = nil,
                  state: LiveScreenState = .init(), value: LiveScreenValue? = nil, key: String? = nil,
                  parentKey: String? = nil, slider: LiveScreenSlider? = nil, multiSelect: Bool? = nil,
-                 evidenceRect: CGRect? = nil, keyboardChoiceIndex: Int? = nil) {
+                 evidenceRect: CGRect? = nil, keyboardChoiceUsesSpace: Bool = false, keyboardChoiceIndex: Int? = nil, visualCandidateRole: Role? = nil) {
         self.role = role
         self.label = label
         self.bounds = bounds
@@ -80,12 +84,16 @@ nonisolated package struct LiveScreenObservation: Sendable, Equatable {
         self.slider = slider
         self.multiSelect = multiSelect
         self.evidenceRect = evidenceRect
+        self.keyboardChoiceUsesSpace = keyboardChoiceUsesSpace
         self.keyboardChoiceIndex = keyboardChoiceIndex
+        self.visualCandidateRole = visualCandidateRole
     }
 }
 
 nonisolated package enum LiveScreenAction: Sendable, Equatable {
-    case activate, adjust(increase: Bool), select(extend: Bool), edit, dismissPopup, moveChoice(forward: Bool)
+    case activate, adjust(increase: Bool), select(extend: Bool), extendSelectionWithControl, edit, dismissPopup, moveChoice(forward: Bool)
+
+    var extendsSelection: Bool { self == .select(extend: true) || self == .extendSelectionWithControl }
 }
 
 nonisolated package struct LiveScreenNode: Sendable {
@@ -190,7 +198,8 @@ nonisolated package enum LiveScreenTree {
     private static func score(_ old: LiveScreenNode, _ new: Candidate,
                               displacement: CGPoint, resize: Resize?) -> (UInt64, CGFloat)? {
         let observation = new.observation
-        guard old.surface == new.surface, old.role == observation.role,
+        let resolvedCandidate = hint(old.observation, matches: observation) || hint(observation, matches: old.observation)
+        guard old.surface == new.surface, old.role == observation.role || resolvedCandidate,
               old.native == nil || new.native == nil else { return nil }
         let a = old.bounds.offsetBy(dx: displacement.x, dy: displacement.y)
         let b = observation.bounds
@@ -198,6 +207,12 @@ nonisolated package enum LiveScreenTree {
         let overlap = intersection.isNull ? 0 : intersection.width * intersection.height / max(a.width * a.height, b.width * b.height, 1)
         let choice = [.listItem, .menuItem, .checkMenuItem, .radioMenuItem, .radioButton].contains(old.role)
         let distance = hypot(a.midX - b.midX, a.midY - b.midY)
+        // Resolving a previously uncertain glyph can change its role. Carry its reading identity
+        // through that change only when it is still tightly confined to the same screen region.
+        if resolvedCandidate, old.role != observation.role {
+            return overlap >= 0.55 && distance <= min(a.width, a.height, b.width, b.height) * 0.40
+                ? (old.id, overlap + 0.55) : nil
+        }
         let range = choice ? max(110, a.height * 6) : max(48, a.height * 2.5)
         // Resize can move a uniquely named control farther than an ordinary one-frame motion. A projected
         // location helps with reflow and centered guest viewports. It never establishes an unnamed identity.
@@ -218,6 +233,11 @@ nonisolated package enum LiveScreenTree {
         if choice, !old.label.isEmpty, !observation.label.isEmpty, !labelMatches { return nil }
         guard overlap >= 0.55 || (labelMatches && (distance <= range || coherentResize)) else { return nil }
         return (old.id, overlap + (labelMatches ? 1.3 : 0) + (grouped ? 0.25 : 0) - min(0.35, distance / 240))
+    }
+
+    private static func hint(_ hint: LiveScreenObservation, matches observed: LiveScreenObservation) -> Bool {
+        guard hint.role == .image, let proposed = hint.visualCandidateRole else { return false }
+        return proposed == observed.role || (proposed == .button && [.menuButton, .popUpButton, .link, .tab].contains(observed.role))
     }
 
     private static func sameKeyboardName(_ first: String, _ second: String) -> Bool {

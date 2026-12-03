@@ -37,11 +37,12 @@ if let path = opt("--exercise-live-screen") {
 }
 
 if let folder = opt("--live-screen-fixtures") {
-    // The vision-only detector on recorded public controls. No live capture, Accessibility, or Core.start.
+    // Replay public control captures through Vision and optionally Core ML.
     struct Fixture: Decodable {
         let name: String
         let width: Double
         let height: Double
+        let frameSource: String?
     }
     Task { @MainActor in
         do {
@@ -57,7 +58,15 @@ if let folder = opt("--live-screen-fixtures") {
                 let url = directory.appendingPathComponent(fixture.name + ".png")
                 guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                       let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { print("could not read \(fixture.name)"); exit(1) }
+                guard fixture.width.isFinite, fixture.height.isFinite, fixture.width > 0, fixture.height > 0 else {
+                    print("invalid window dimensions for \(fixture.name)")
+                    exit(2)
+                }
                 let frame = CGRect(x: 0, y: 0, width: fixture.width, height: fixture.height)
+                let geometry: [String: Any] = [
+                    "pixelWidth": image.width, "pixelHeight": image.height,
+                    "pointWidth": fixture.width, "pointHeight": fixture.height, "frameSource": fixture.frameSource ?? "unspecified"
+                ]
                 let started = ContinuousClock.now
                 if proposalsOnly, let detector {
                     let tiles = opt("--control-model-tiles").flatMap(Int.init) ?? 4
@@ -68,17 +77,17 @@ if let folder = opt("--live-screen-fixtures") {
                         ["role": $0.role.rawValue, "x": $0.bounds.minX, "y": $0.bounds.minY,
                          "width": $0.bounds.width, "height": $0.bounds.height, "confidence": $0.confidence]
                     }
-                    let result: [String: Any] = ["fixture": fixture.name, "observations": detected,
+                    let result: [String: Any] = ["fixture": fixture.name, "geometry": geometry, "observations": detected,
                                                  "milliseconds": Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15]
                     print(String(decoding: try JSONSerialization.data(withJSONObject: result, options: .sortedKeys), as: UTF8.self))
                     continue
                 }
                 let accurate = args.contains("--with-accurate-detail")
-                let observations = await LiveScreenDetection.detect(image, frame: frame,
-                                                                    includeDetail: accurate || args.contains("--with-detail"),
-                                                                    accurateDetail: accurate, detector: detector)
+                let detection = await LiveScreenDetection.detectProfiled(image, frame: frame,
+                                                                          includeDetail: accurate || args.contains("--with-detail"),
+                                                                          accurateDetail: accurate, detector: detector)
                 let elapsed = started.duration(to: .now).components
-                let detected: [[String: Any]] = observations.map { item in
+                let detected: [[String: Any]] = detection.observations.map { item in
                     var report: [String: Any] = [
                         "role": item.role.rawValue, "label": item.label, "x": item.bounds.minX, "y": item.bounds.minY,
                         "width": item.bounds.width, "height": item.bounds.height, "hasHitRect": item.hitRect != nil
@@ -87,9 +96,14 @@ if let folder = opt("--live-screen-fixtures") {
                         report["hitRect"] = ["x": hit.minX, "y": hit.minY, "width": hit.width, "height": hit.height]
                     }
                     if let checked = item.state.isChecked { report["checked"] = checked }
+                    if let enabled = item.state.isEnabled { report["enabled"] = enabled }
                     if let selected = item.state.isSelected { report["selected"] = selected }
                     if let focused = item.state.isFocused { report["focused"] = focused }
-                    if let index = item.keyboardChoiceIndex { report["keyboardChoiceIndex"] = index }
+                    if let index = item.keyboardChoiceIndex {
+                        report["keyboardChoiceIndex"] = index
+                        report["keyboardActivation"] = item.keyboardChoiceUsesSpace ? "space" : "enter"
+                    }
+                    if let candidateRole = item.visualCandidateRole { report["visualCandidateRole"] = candidateRole.rawValue }
                     if let parent = item.parentKey { report["parentKey"] = parent }
                     switch item.value {
                     case .text(let value) where item.role != .passwordEdit: report["value"] = value
@@ -98,8 +112,14 @@ if let folder = opt("--live-screen-fixtures") {
                     }
                     return report
                 }
-                let result: [String: Any] = ["fixture": fixture.name, "observations": detected,
-                                             "milliseconds": Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15]
+                let scan = detection.fastScan
+                let result: [String: Any] = [
+                    "fixture": fixture.name, "geometry": geometry, "observations": detected,
+                    "milliseconds": Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15,
+                    "fastScan": ["ocrMilliseconds": scan.ocrMilliseconds, "textureMilliseconds": scan.textureMilliseconds,
+                                 "contourMilliseconds": scan.contourMilliseconds, "classificationMilliseconds": scan.classificationMilliseconds,
+                                 "contourMaximumDimension": scan.contourMaximumDimension]
+                ]
                 print(String(decoding: try JSONSerialization.data(withJSONObject: result, options: .sortedKeys), as: UTF8.self))
             }
         } catch { print("live screen fixture failed: \(error)"); exit(1) }

@@ -3,6 +3,7 @@ import AppKit
 import ApplicationServices
 import CoreImage
 import CoreMedia
+import Darwin
 import Foundation
 import os
 import ScreenCaptureKit
@@ -20,17 +21,21 @@ nonisolated package struct LiveScreenWindow: Equatable, Sendable {
     let bounds: CGRect
     let layer: Int
     let isDockContainer: Bool
+    let isCursorSurface: Bool
 
-    package init(id: CGWindowID, pid: pid_t, bounds: CGRect, layer: Int, isDockContainer: Bool = false) {
+    package init(id: CGWindowID, pid: pid_t, bounds: CGRect, layer: Int,
+                 isDockContainer: Bool = false, isCursorSurface: Bool = false) {
         self.id = id
         self.pid = pid
         self.bounds = bounds
         self.layer = layer
         self.isDockContainer = isDockContainer
+        self.isCursorSurface = isCursorSurface
     }
 
     static func onScreen() -> [Self] {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+        let pointer = CGEvent(source: nil)?.location
         return list.compactMap { entry in
             guard let id = (entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
                   let pid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
@@ -38,8 +43,9 @@ nonisolated package struct LiveScreenWindow: Equatable, Sendable {
                   let dictionary = entry[kCGWindowBounds as String] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: dictionary), !bounds.isEmpty,
                   ((entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0.05 else { return nil }
+            let name = entry[kCGWindowName as String] as? String
             let dockContainer: Bool
-            if layer == CGWindowLevelForKey(.dockWindow), entry[kCGWindowName as String] as? String == "Dock",
+            if layer == CGWindowLevelForKey(.dockWindow), name == "Dock",
                let bytes = (entry[kCGWindowMemoryUsage as String] as? NSNumber)?.intValue, bytes <= 16_384,
                isSystemDock(pid) {
                 var display = CGDirectDisplayID.zero
@@ -47,7 +53,10 @@ nonisolated package struct LiveScreenWindow: Equatable, Sendable {
                 dockContainer = CGGetDisplaysWithRect(bounds, 1, &display, &count) == .success &&
                     count == 1 && LiveScreenGeometry.near(bounds, CGDisplayBounds(display), within: 1)
             } else { dockContainer = false }
-            return Self(id: id, pid: pid, bounds: bounds, layer: layer, isDockContainer: dockContainer)
+            let cursorSurface = describesCursor(name: name, layer: layer, bounds: bounds, pointer: pointer)
+                && isWindowServer(pid)
+            return Self(id: id, pid: pid, bounds: bounds, layer: layer, isDockContainer: dockContainer,
+                        isCursorSurface: cursorSurface)
         }
     }
 
@@ -55,6 +64,23 @@ nonisolated package struct LiveScreenWindow: Equatable, Sendable {
         guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
         return app.bundleIdentifier == "com.apple.dock" && app.bundleURL?.path == "/System/Library/CoreServices/Dock.app"
     }
+
+    package static func describesCursor(name: String?, layer: Int, bounds: CGRect, pointer: CGPoint?) -> Bool {
+        guard name == "Cursor", layer == CGWindowLevelForKey(.cursorWindow), let pointer,
+              (1...256).contains(bounds.width), (1...256).contains(bounds.height) else { return false }
+        return bounds.contains(pointer)
+    }
+
+    private static func isWindowServer(_ pid: pid_t) -> Bool {
+        var bytes = [UInt8](repeating: 0, count: 4_096)
+        let length = proc_pidpath(pid, &bytes, UInt32(bytes.count))
+        guard length > 0 else { return false }
+        let path = String(decoding: bytes.prefix(Int(length)), as: UTF8.self)
+        return path == windowServerPath
+    }
+
+    private static let windowServerPath = URL(fileURLWithPath:
+        "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer").resolvingSymlinksInPath().path
 
     package static func primary(in windows: [Self], pid: pid_t, ignoring: CGWindowID? = nil) -> Self? {
         let own = windows.filter { $0.pid == pid && $0.id != ignoring }
@@ -65,8 +91,10 @@ nonisolated package struct LiveScreenWindow: Equatable, Sendable {
     /// A desktop-independent capture can see underneath other windows. Only send a point to its visible surface.
     /// On macOS 27.2.1 (3 Dec 2026) Dock reported a display-sized 2,432-byte container above the fixture, even
     /// though the point belonged to the fixture. The Dock's actual windows and panels still block their own points.
+    /// The same release listed WindowServer's pointer as a topmost Cursor surface. It moves with the pointer and
+    /// a stationary cursor must not prevent clicking an otherwise visible control beneath it.
     package static func receives(_ point: CGPoint, window id: CGWindowID, in windows: [Self]) -> Bool {
-        windows.first { !$0.isDockContainer && $0.bounds.contains(point) }?.id == id
+        windows.first { !$0.isDockContainer && !$0.isCursorSurface && $0.bounds.contains(point) }?.id == id
     }
 }
 

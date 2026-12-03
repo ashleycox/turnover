@@ -87,4 +87,31 @@ func liveScreenToggleTests() {
                                                    frame: frame, previousToggles: references)
         expect(removed.first?.hitRect, nil)
     }
+
+    test("live screen toggles: captioned status icons without a readable mark do not get a hit region") {
+        let badge = rect(45, 40, 18, 18), blank = rect(45, 75, 18, 18)
+        let badgeCaption = rect(72, 44, 57, 10), blankCaption = rect(72, 79, 65, 10)
+        for backing in [1.0, 2.0] {
+            let canvas = image(backing: backing) { context in
+                context.setFillColor(red: 0.1, green: 0.25, blue: 0.9, alpha: 1)
+                context.fill(rect(45, 40, 18, 9))
+                context.setFillColor(red: 0.9, green: 0.75, blue: 0.1, alpha: 1)
+                context.fill(rect(45, 49, 9, 9))
+                context.setFillColor(red: 0.9, green: 0.15, blue: 0.1, alpha: 1)
+                context.fill(rect(54, 49, 9, 9))
+                context.setFillColor(gray: 0.95, alpha: 1)
+                context.fill(blank)
+            }
+            let items = LiveScreenDetection.classify(lines: [.init("Copying files", badgeCaption), .init("Show details", blankCaption)],
+                                                      contours: [.init(badge, .rectangle), .init(blank, .rectangle)],
+                                                      pixels: canvas, frame: frame)
+            let status = items.first { $0.label == "Copying files" }
+            expect(status?.role, .staticText)
+            expect(status?.hitRect, nil)
+            let checkbox = items.first { $0.label == "Show details" }
+            expect(checkbox?.role, .checkBox)
+            expect(checkbox?.state.isChecked, false)
+            expect(checkbox?.hitRect, blank)
+        }
+    }
 }

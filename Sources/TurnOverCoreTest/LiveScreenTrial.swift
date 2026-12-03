@@ -28,6 +28,7 @@ final class LiveScreenTrial {
             let windowID: CGWindowID
             let bounds: CGRect
             let screenPreview: CGRect
+            let screenGlyphs: [String: CGRect]?
             let state: State
         }
 
@@ -113,7 +114,8 @@ final class LiveScreenTrial {
         }
 
         let mode = try ledger().mode
-        let checks = ["checkbox"] + (mode == "canvas" ? [] : ["native"]) +
+        let checks = mode == "glyphs" ? ["glyph-toolbar"] :
+            ["checkbox"] + (mode == "canvas" ? [] : ["native"]) +
             (mode == "native" ? [] : ["popup", "list", "radio", "volume", "balance", "editing", "resize"]) + ["window"]
         if let selected, !checks.contains(selected) {
             throw Failure("Available checks in \(mode): \(checks.joined(separator: ", ")).")
@@ -134,6 +136,7 @@ final class LiveScreenTrial {
             case "editing": try await checkEditing()
             case "resize": try await checkResize()
             case "window": try await checkWindowSwitch()
+            case "glyph-toolbar": try await checkGlyphToolbar()
             default: break
             }
         }
@@ -148,13 +151,77 @@ final class LiveScreenTrial {
         guard navigation.isReading, let wanted = node(label, role) else {
             throw Failure("Could not find \(label) as \(role.rawValue). Tree: \(summary()).")
         }
-        if navigation.currentID == wanted.id { return wanted }
+        try focus(wanted)
+        return wanted
+    }
+
+    private func focus(_ wanted: LiveScreenNode) throws {
+        if navigation.currentID == wanted.id { return }
         _ = navigation.edge(last: false, wholeWindow: true)
         for _ in 0..<session.nodes.count {
-            if navigation.currentID == wanted.id { return wanted }
+            if navigation.currentID == wanted.id { return }
             _ = navigation.step(forward: true)
         }
-        throw Failure("Could not navigate to \(label). Tree: \(summary()).")
+        throw Failure("Could not navigate to \(wanted.label). Tree: \(summary()).")
+    }
+
+    private func checkGlyphToolbar() async throws {
+        let window = try primaryWindow()
+        guard let boxes = window.screenGlyphs, boxes["Decoration"] != nil else {
+            throw Failure("The glyph fixture did not publish its reference bounds.")
+        }
+        func candidate(_ name: String) -> LiveScreenNode? {
+            guard let box = boxes[name] else { return nil }
+            return session.nodes.first { node in
+                guard node.role == .image, node.observation.visualCandidateRole == .button,
+                      node.observation.hitRect == nil, !node.canActivate else { return false }
+                let center = CGPoint(x: node.bounds.midX, y: node.bounds.midY)
+                return box.contains(center)
+            }
+        }
+        let actions = boxes.keys.filter { $0 != "Decoration" }.sorted()
+        func availableAction() -> (String, LiveScreenNode)? {
+            for name in actions {
+                if let node = candidate(name) { return (name, node) }
+            }
+            return nil
+        }
+        try await until("Read-only candidates for a toolbar control and matching decoration") {
+            availableAction() != nil && candidate("Decoration") != nil
+        }
+        guard let (name, control) = availableAction() else { throw Failure("The toolbar candidate disappeared.") }
+        try focus(control)
+        let beforeAction = try ledger().events.last?.sequence ?? 0
+        _ = navigation.activate()
+        try await until("The \(name) glyph received its click") {
+            try self.ledger().events.contains { $0.sequence > beforeAction && $0.window == "primary" &&
+                $0.control == "toolbar" && $0.kind == "activate" && $0.value == name }
+        }
+        let activity = try ledger().events.filter { $0.sequence > beforeAction && $0.window == "primary" }
+        guard let hover = activity.first(where: { $0.control == "toolbar" && $0.kind == "hover" && $0.value == name }),
+              let press = activity.first(where: { $0.kind == "pointerDown" }), hover.sequence < press.sequence,
+              activity.filter({ $0.kind == "pointerDown" }).count == 1,
+              activity.filter({ $0.kind == "pointerUp" }).count == 1,
+              activity.filter({ $0.kind == "activate" }).count == 1, navigation.currentID == control.id else {
+            throw Failure("A fresh hover response did not precede one click at the retained glyph.")
+        }
+        guard let decoration = candidate("Decoration") else { throw Failure("The decorative glyph disappeared.") }
+        try focus(decoration)
+        let beforeRefusal = try ledger().events.last?.sequence ?? 0
+        let requested = DispatchTime.now().uptimeNanoseconds
+        _ = navigation.activate()
+        try await until("The decoration was hovered and the action refused") {
+            let hovered = try self.ledger().events.contains { $0.sequence > beforeRefusal && $0.window == "primary" &&
+                $0.control == "toolbar" && $0.kind == "hover" && $0.value == "Decoration" }
+            return hovered && self.spoken.contains { $0.time >= requested &&
+                $0.text.localizedCaseInsensitiveContains("no longer available for this action") }
+        }
+        let refused = try ledger().events.filter { $0.sequence > beforeRefusal && $0.window == "primary" }
+        guard !refused.contains(where: { ["pointerDown", "pointerUp", "activate"].contains($0.kind) }),
+              navigation.currentID == decoration.id else {
+            throw Failure("TurnOver clicked the decoration or moved the reading cursor.")
+        }
+        print("PASS toolbar hover verified exactly one click and decoration stayed read-only.")
     }
 
     private func checkCheckbox() async throws {

@@ -3,6 +3,30 @@ import CoreGraphics
 import TurnOverCore
 
 func liveScreenDetectionTests() {
+    test("live screen detection: long repeating texture gets a bounded contour image") {
+        func raster(_ pattern: CGRect) -> CGImage? {
+            guard let context = CGContext(data: nil, width: 640, height: 640, bitsPerComponent: 8,
+                                          bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return nil }
+            context.setFillColor(gray: 0.84, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: context.width, height: context.height))
+            context.setFillColor(gray: 0.04, alpha: 1)
+            for y in stride(from: Int(pattern.minY), to: Int(pattern.maxY), by: 2) {
+                for x in stride(from: Int(pattern.minX), to: Int(pattern.maxX), by: 2) where ((x + y) / 2).isMultiple(of: 2) {
+                    context.fill(CGRect(x: x, y: y, width: 2, height: 2))
+                }
+            }
+            context.setStrokeColor(gray: 0.15, alpha: 1)
+            context.stroke(CGRect(x: 16, y: 24, width: 124, height: 23))
+            context.stroke(CGRect(x: 165, y: 24, width: 204, height: 23))
+            return context.makeImage()
+        }
+
+        for pattern in [CGRect(x: 64, y: 288, width: 512, height: 64), CGRect(x: 288, y: 64, width: 64, height: 512)] {
+            expect(raster(pattern).map(LiveScreenContourBudget.maximumDimension), 384)
+        }
+        expect(raster(CGRect(x: 288, y: 288, width: 64, height: 64)).map(LiveScreenContourBudget.maximumDimension), 1_024)
+    }
+
     let frame = CGRect(x: -100, y: 30, width: 480, height: 360)
     func rect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
         CGRect(x: frame.minX + x, y: frame.minY + y, width: width, height: height)

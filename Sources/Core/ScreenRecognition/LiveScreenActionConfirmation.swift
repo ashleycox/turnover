@@ -8,6 +8,11 @@ nonisolated package enum LiveScreenActionConfirmation {
         guard active.count == 1, let current = active.first, let index = prior.keyboardChoiceIndex,
               index == current.keyboardChoiceIndex, prior.role == current.role,
               hypot(prior.bounds.midX - current.bounds.midX, prior.bounds.midY - current.bounds.midY) <= 5 else { return false }
+        if prior.keyboardChoiceUsesSpace || current.keyboardChoiceUsesSpace {
+            guard prior.keyboardChoiceUsesSpace, current.keyboardChoiceUsesSpace, prior.role == .checkBox,
+                  prior.state.isFocused == true, current.state.isEnabled != false,
+                  let checked = prior.state.isChecked, current.state.isChecked == checked else { return false }
+        }
         let oldName = prior.label.lowercased().filter { $0.isLetter || $0.isNumber }
         return !oldName.isEmpty && oldName == current.label.lowercased().filter { $0.isLetter || $0.isNumber }
     }
@@ -54,7 +59,7 @@ nonisolated package enum LiveScreenActionConfirmation {
             default:
                 return false
             }
-        case .select(extend: true), .edit, .dismissPopup, .moveChoice:
+        case .select(extend: true), .extendSelectionWithControl, .edit, .dismissPopup, .moveChoice:
             return false   // the session also needs the selection group, keyboard focus or popup surface
         }
     }

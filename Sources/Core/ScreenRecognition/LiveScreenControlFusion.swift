@@ -49,7 +49,8 @@ nonisolated package enum LiveScreenControlFusion {
             let supported = corroborated(local, by: candidates)
             result = LiveScreenDetail.merge(result, adding: supported)
         }
-        return result
+        let glyphs = LiveScreenGlyphCandidates.read(proposals, image: image, frame: frame, existing: existing + result)
+        return LiveScreenDetail.merge(result, adding: glyphs)
     }
 
     package static func corroborated(_ observed: [LiveScreenObservation], by proposals: [Proposal]) -> [LiveScreenObservation] {

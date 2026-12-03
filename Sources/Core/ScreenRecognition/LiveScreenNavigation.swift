@@ -253,7 +253,9 @@ package final class LiveScreenNavigation {
         let available = activeItems
         let at = available.firstIndex { $0.id == currentID }
         let candidates = forward ? Array(available.dropFirst((at ?? -1) + 1)) : Array(available.prefix(at ?? available.count).reversed())
-        if let item = candidates.first(where: { wanted.contains($0.role) }) { focus(item) }
+        if let item = candidates.first(where: {
+            wanted.contains($0.role) || ($0.role == .image && $0.observation.visualCandidateRole.map(wanted.contains) == true)
+        }) { focus(item) }
         else { Speech.speakMessage(String(localized: "no more \(kind)", comment: "No more recognised items of this role in the window")) }
         return true
     }
@@ -389,6 +391,12 @@ package final class LiveScreenNavigation {
                 choices.append((String(localized: "Try changing selection", comment: "Tries a modifier click in a possibly multi-select list"), .select(extend: true)))
             case .unavailable: break
             }
+            if extensionSupport(for: current) != .unavailable, current.observation.hitRect != nil,
+               current.native?.supports(.select(extend: true)) != true {
+                choices.append((String(localized: "Change selection using Control",
+                                       comment: "Toggles an item with Control in a list that expects that modifier"),
+                                .extendSelectionWithControl))
+            }
             actions = choices
         default:
             actions = [(String(localized: "Activate", comment: "Performs a control's usual action"), .activate)]
@@ -455,6 +463,9 @@ package final class LiveScreenNavigation {
            ["upArrow", "downArrow", "space", "enter", "numpadEnter"].contains(key) { return .held }
         guard ["tab", "space", "enter", "numpadEnter", "leftArrow", "downArrow", "rightArrow", "upArrow", "home", "end", "escape"].contains(key),
               isReading else { return nil }
+        // Text-mode checklists can use Tab to leave the list and Enter to submit the form.
+        if current?.observation.keyboardChoiceUsesSpace == true,
+           key == "tab" || key == "enter" || key == "numpadEnter" { return nil }
         if key == "tab" { return tabStops.isEmpty ? nil : .nextTabStop(gesture.modifiers.isEmpty) }
         if key == "space", gesture.modifiers == .shift, let current, Self.isTabStop(current), extensionSupport(for: current) != .unavailable {
             return gesture.isRepeat ? .held : .extendSelection(current.id)
@@ -519,7 +530,8 @@ package final class LiveScreenNavigation {
     }
 
     private static func isTabStop(_ item: LiveScreenNode) -> Bool {
-        item.canActivate && item.state.isEnabled != false && item.role != .passwordEdit
+        (item.canActivate || (item.role == .image && item.observation.visualCandidateRole == .button)) &&
+            item.state.isEnabled != false && item.role != .passwordEdit
     }
 
     private static func isPopupItem(_ item: LiveScreenNode) -> Bool {
@@ -542,7 +554,11 @@ package final class LiveScreenNavigation {
         let label = Speech.withoutIconGlyphs(node.label)
         var pieces: [(String, [String])] = []
         if !label.isEmpty { pieces.append(("name", [label])) }
-        if node.role != .staticText, node.role != .unknown { pieces.append(("role", [node.role.displayString])) }
+        if node.role == .image, node.observation.visualCandidateRole == .button {
+            pieces.append(("role", [String(localized: "possible button", comment: "A visual icon that may respond to activation")]))
+        } else if node.role != .staticText, node.role != .unknown {
+            pieces.append(("role", [node.role.displayString]))
+        }
         let details = details(of: node)
         if let value = details.value { pieces.append(("value", [value])) }
         pieces.append(("state", details.states))

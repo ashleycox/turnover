@@ -4,6 +4,7 @@
 
 import argparse
 import json
+import math
 import random
 import shutil
 from pathlib import Path
@@ -50,13 +51,33 @@ def mixed_training(source_dirs, output, copies):
     (output / "annotations.json").write_text(json.dumps(rows) + "\n")
 
 
-def for_replay(source, output):
+def positive_finite(value):
+    if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value) or value <= 0:
+        raise ValueError("expected a positive finite number")
+    return value
+
+
+def for_replay(source, output, frame_sizes=None, simulated_scale=None):
     output.mkdir(parents=True, exist_ok=True)
+    point_sizes = json.loads(frame_sizes.read_text()) if frame_sizes is not None else None
+    if frame_sizes is not None and not isinstance(point_sizes, dict):
+        raise ValueError("frame sizes must be a JSON object keyed by image file name")
+    scale = positive_finite(simulated_scale) if simulated_scale is not None else 1
     fixtures = []
     for row in annotations(source):
         path = source / row["imagefilename"]
         with Image.open(path) as image:
-            fixtures.append({"name": path.stem, "width": image.width, "height": image.height})
+            if point_sizes is None:
+                width, height = image.width / scale, image.height / scale
+                frame_source = "assumed-1x" if simulated_scale is None else "simulated"
+            else:
+                try:
+                    points = point_sizes[row["imagefilename"]]
+                    width, height = positive_finite(points["pointWidth"]), positive_finite(points["pointHeight"])
+                except (KeyError, TypeError, ValueError) as error:
+                    raise ValueError(f"{path.name}: expected measured pointWidth and pointHeight") from error
+                frame_source = "capture"
+            fixtures.append({"name": path.stem, "width": width, "height": height, "frameSource": frame_source})
         if source.resolve() != output.resolve():
             shutil.copyfile(path, output / path.name)
     (output / "fixtures.json").write_text(json.dumps(fixtures) + "\n")
@@ -72,11 +93,17 @@ def main():
     replay = commands.add_parser("replay")
     replay.add_argument("source", type=Path)
     replay.add_argument("output", type=Path)
+    replay_scale = replay.add_mutually_exclusive_group()
+    replay_scale.add_argument("--frame-sizes", type=Path, help="JSON mapping image file names to pointWidth and pointHeight")
+    replay_scale.add_argument("--simulate-backing-scale", type=float, help="Replay a known image at an assumed pixel density")
     args = parser.parse_args()
     if args.operation == "mix" and args.copies > 0:
         mixed_training(args.sources, args.output, args.copies)
     elif args.operation == "replay":
-        for_replay(args.source, args.output)
+        try:
+            for_replay(args.source, args.output, args.frame_sizes, args.simulate_backing_scale)
+        except ValueError as error:
+            replay.error(str(error))
     else:
         mix.error("--copies must be positive")
 

@@ -3,8 +3,7 @@ import CoreGraphics
 import Foundation
 import Vision
 
-/// Recognises keyboard choices drawn as text. A visible highlight is evidence of the active row,
-/// but it does not establish that any of the rows accept a pointer click.
+/// Recognises choices drawn as text. A visible highlight is evidence of the active keyboard row.
 nonisolated enum LiveScreenTextChoices {
     struct Match {
         let observations: [LiveScreenObservation]
@@ -40,6 +39,7 @@ nonisolated enum LiveScreenTextChoices {
 
     static func recognize(lines: [LiveScreenDetection.TextLine], pixels: LiveScreenPixels, frame: CGRect,
                           labels: [LiveScreenDetection.TextLine] = []) -> Match? {
+        if let toggles = toggleChoices(lines: lines, labels: labels, pixels: pixels, frame: frame) { return toggles }
         let rows = joinedRows(lines)
         var best: Selection?
         for active in rows {
@@ -64,6 +64,39 @@ nonisolated enum LiveScreenTextChoices {
         }
         return Match(observations: [LiveScreenObservation(role: group, label: "", bounds: bounds, key: key)] + observations,
                      usedText: Set(complete.flatMap(\.indices)), bounds: bounds)
+    }
+
+    private static func toggleChoices(lines: [LiveScreenDetection.TextLine], labels: [LiveScreenDetection.TextLine],
+                                      pixels: LiveScreenPixels, frame: CGRect) -> Match? {
+        let choices = LiveScreenTextToggles.choices(lines: lines, labels: labels, pixels: pixels, frame: frame)
+        guard !choices.isEmpty else { return nil }
+        let bounds = choices.reduce(CGRect.null) { $0.union($1.bounds) }
+        let key = "text-toggles-\(Int(bounds.minX / 8))-\(Int(bounds.minY / 8))"
+        let focus = choices.indices.compactMap { index -> (Int, Band)? in
+            let choice = choices[index]
+            let row = Row(text: choice.label, rect: choice.bounds, indices: choice.used)
+            guard let band = selectionBand(around: row, in: frame, pixels: pixels),
+                  band.bounds.minX <= bounds.minX + row.rect.height * 0.45,
+                  choices.indices.filter({ $0 != index }).allSatisfy({ sibling in
+                      let rect = choices[sibling].bounds
+                      return colour(band.bounds.minX + rect.height * 0.12, rect.midY, pixels)
+                          .map { $0.distance(to: band.outside) <= 0.13 } == true
+                  }) else { return nil }
+            return (index, band)
+        }
+        let confirmed = focus.count == 1 ? focus.first : nil
+        let hasDialog = LiveScreenTextToggleDialog.contains(choices, bounds: bounds, pixels: pixels)
+        let items = choices.enumerated().map { index, choice in
+            let focused = confirmed.map { $0.0 == index }
+            let evidence = focused == true ? confirmed?.1.bounds.union(choice.bounds) : choice.bounds
+            return LiveScreenObservation(role: .checkBox, label: choice.label, bounds: choice.bounds,
+                                         hitRect: hasDialog ? choice.brackets : nil,
+                                         state: .init(isChecked: choice.checked, isFocused: focused), parentKey: key,
+                                         evidenceRect: evidence, keyboardChoiceUsesSpace: true,
+                                         keyboardChoiceIndex: confirmed == nil ? nil : index)
+        }
+        return Match(observations: [LiveScreenObservation(role: .groupBox, label: "", bounds: bounds, key: key)] + items,
+                     usedText: Set(choices.flatMap(\.used)), bounds: bounds)
     }
 
     /// A small, low-density capture can make Vision skip otherwise legible bitmap rows.
@@ -91,7 +124,7 @@ nonisolated enum LiveScreenTextChoices {
             return LiveScreenDetection.textLines(candidate, bounds: bounds, frame: frame)
         }
         guard let match = recognize(lines: refined, pixels: enlargedPixels, frame: frame, labels: original) else { return nil }
-        let rows = match.observations.filter { $0.keyboardChoiceIndex != nil }
+        let rows = match.observations.filter { $0.keyboardChoiceIndex != nil || $0.keyboardChoiceUsesSpace }
         let used = lines.indices.filter { index in
             let rect = lines[index].rect
             return rows.contains { row in

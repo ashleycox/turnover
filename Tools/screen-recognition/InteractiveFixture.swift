@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AppKit
 
-private enum Mode: String, Codable { case canvas, native, hybrid }
+private enum Mode: String, Codable { case canvas, native, hybrid, glyphs }
 
 private enum Layout {
     static let frame = CGRect(x: 0, y: 0, width: 640, height: 500)
@@ -19,6 +19,21 @@ private enum Layout {
     static let studio = CGRect(x: 386, y: 291, width: 18, height: 18)
     static let field = CGRect(x: 386, y: 324, width: 18, height: 18)
     static let destinations = ["Local", "Remote", "Archive"]
+
+    struct Glyph {
+        let name: String
+        let symbol: String
+        let bounds: CGRect
+        let actionable: Bool
+    }
+
+    static let glyphs: [Glyph] = [
+        Glyph(name: "Search", symbol: "magnifyingglass", bounds: CGRect(x: 40, y: 27, width: 26, height: 26), actionable: true),
+        Glyph(name: "Folder", symbol: "folder", bounds: CGRect(x: 72, y: 27, width: 26, height: 26), actionable: true),
+        Glyph(name: "Preview", symbol: "play.fill", bounds: CGRect(x: 104, y: 27, width: 26, height: 26), actionable: true),
+        Glyph(name: "Decoration", symbol: "magnifyingglass", bounds: CGRect(x: 136, y: 27, width: 26, height: 26), actionable: false),
+        Glyph(name: "Refresh", symbol: "arrow.clockwise", bounds: CGRect(x: 168, y: 27, width: 26, height: 26), actionable: true)
+    ]
 
     static func menuRow(_ index: Int) -> CGRect {
         CGRect(x: popup.minX + 4, y: popup.minY + 6 + CGFloat(index) * 25, width: popup.width - 8, height: 25)
@@ -92,12 +107,13 @@ private final class FixtureWindow: NSObject, NSWindowDelegate, NSTextFieldDelega
         window.delegate = self
         view.owner = self
         if mode == .native { addNativeControls() }
-        if mode != .canvas {
+        if mode == .native || mode == .hybrid {
             let status = NSButton(title: "Native status", target: self, action: #selector(pressNative))
             nativeStatus = status
             add(status, at: Layout.nativeStatus)
         }
         window.initialFirstResponder = view
+        if mode == .glyphs { window.acceptsMouseMovedEvents = true }
     }
 
     func record(_ control: String, _ kind: String, _ value: String = "") {
@@ -180,8 +196,15 @@ private final class FixtureWindow: NSObject, NSWindowDelegate, NSTextFieldDelega
         updateGuestLayout()
     }
 
-    var screenPreview: CGRect {
-        let local = view.convert(view.displayRect(Layout.preview), to: nil)
+    var screenPreview: CGRect { screenRect(Layout.preview) }
+
+    var screenGlyphs: [String: CGRect] {
+        guard view.mode == .glyphs else { return [:] }
+        return Dictionary(uniqueKeysWithValues: Layout.glyphs.map { ($0.name, screenRect($0.bounds)) })
+    }
+
+    private func screenRect(_ rect: CGRect) -> CGRect {
+        let local = view.convert(view.displayRect(rect), to: nil)
         let screen = window.convertToScreen(local)
         let top = NSScreen.screens.first?.frame.maxY ?? 0
         return CGRect(x: screen.minX, y: top - screen.maxY, width: screen.width, height: screen.height)
@@ -350,11 +373,39 @@ private final class FixtureView: NSView {
     var letterboxed = false
     private var activeSlider: String?
     private var pointerDown: CGPoint?
+    private var glyphTracking: NSTrackingArea?
+    private var hoveredGlyph: String?
 
     init(mode: Mode) { self.mode = mode; super.init(frame: Layout.frame) }
     required init?(coder: NSCoder) { fatalError("Use init(mode:)") }
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard mode == .glyphs else { return }
+        if let glyphTracking { removeTrackingArea(glyphTracking) }
+        let tracking = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseMoved, .mouseEnteredAndExited],
+                                      owner: self, userInfo: nil)
+        glyphTracking = tracking
+        addTrackingArea(tracking)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard mode == .glyphs else { return }
+        let point = guestPoint(convert(event.locationInWindow, from: nil))
+        setHoveredGlyph(Layout.glyphs.first { $0.bounds.contains(point) }?.name)
+    }
+
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseExited(with event: NSEvent) { setHoveredGlyph(nil) }
+
+    private func setHoveredGlyph(_ name: String?) {
+        guard hoveredGlyph != name else { return }
+        hoveredGlyph = name
+        owner?.record("toolbar", "hover", name ?? "")
+        needsDisplay = true
+    }
 
     private var dark: Bool { effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
     private var ink: NSColor { dark ? .white : NSColor(white: 0.08, alpha: 1) }
@@ -394,6 +445,7 @@ private final class FixtureView: NSView {
         transform.concat()
         paper.setFill(); (letterboxed ? Layout.frame : bounds).fill()
         guard let state = owner?.state else { return }
+        if mode == .glyphs { drawGlyphToolbar(); return }
         text("Export settings", at: CGPoint(x: 43, y: 14), size: 21)
         label("Format", atY: 135)
         text("Destinations", at: CGPoint(x: 386, y: 115))
@@ -436,6 +488,27 @@ private final class FixtureView: NSView {
             for (index, option) in state.options.enumerated() {
                 drawRow(option, at: Layout.menuRow(index), selected: option == state.format)
             }
+        }
+    }
+
+    private func drawGlyphToolbar() {
+        for item in Layout.glyphs {
+            let hovered = item.actionable && item.name == hoveredGlyph
+            if hovered {
+                let highlight = NSColor(white: dark ? 0.34 : 0.82, alpha: 1)
+                box(item.bounds.insetBy(dx: 2, dy: 2), fill: highlight, outline: border, radius: 2, lineWidth: 1)
+                let tooltip = CGRect(x: item.bounds.minX, y: item.bounds.maxY + 15, width: 78, height: 22)
+                box(tooltip, fill: paper, outline: border, radius: 2, lineWidth: 1)
+                text(item.name, at: CGPoint(x: tooltip.minX + 5, y: tooltip.minY + 3), size: 12)
+            }
+            let configuration = NSImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [ink]))
+            guard let symbol = NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)?
+                .withSymbolConfiguration(configuration) else { continue }
+            let size = symbol.size
+            let imageBounds = CGRect(x: item.bounds.midX - size.width / 2, y: item.bounds.midY - size.height / 2,
+                                     width: size.width, height: size.height)
+            symbol.draw(in: imageBounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         }
     }
 
@@ -507,6 +580,7 @@ private final class FixtureView: NSView {
         window?.makeFirstResponder(self)
         let target = guestPoint(point)
         pointerDown = target
+        if mode == .glyphs { return }
         guard !owner.state.popupOpen else { return }
         if Layout.volume.contains(target) { activeSlider = "volume" }
         else if Layout.balance.contains(target) { activeSlider = "balance" }
@@ -525,6 +599,12 @@ private final class FixtureView: NSView {
         let point = guestPoint(rawPoint)
         if activeSlider != nil { moveSlider(to: point); return }
         func hit(_ rect: CGRect) -> Bool { rect.contains(down) && rect.contains(point) }
+        if mode == .glyphs {
+            if let item = Layout.glyphs.first(where: { $0.actionable && hit($0.bounds) }) {
+                owner.record("toolbar", "activate", item.name)
+            }
+            return
+        }
         if owner.state.popupOpen {
             if let option = owner.state.options.enumerated().first(where: { hit(Layout.menuRow($0.offset)) })?.element {
                 owner.state.format = option
@@ -605,6 +685,7 @@ private final class FixtureApp: NSObject, NSApplicationDelegate {
         let windowID: Int
         let bounds: CGRect
         let screenPreview: CGRect
+        let screenGlyphs: [String: CGRect]
         let state: State
     }
     private struct Ledger: Codable {
@@ -686,7 +767,7 @@ private final class FixtureApp: NSObject, NSApplicationDelegate {
             let frame = fixture.window.frame
             let bounds = CGRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height)
             return WindowRecord(title: fixture.window.title, windowID: fixture.window.windowNumber, bounds: bounds,
-                                screenPreview: fixture.screenPreview, state: fixture.state)
+                                screenPreview: fixture.screenPreview, screenGlyphs: fixture.screenGlyphs, state: fixture.state)
         }
         let front = windows.first { $0.value.window.isKeyWindow }?.key
         let ledger = Ledger(pid: ProcessInfo.processInfo.processIdentifier, mode: mode, front: front,
@@ -759,11 +840,12 @@ private enum Main {
         NSApplication.shared.setActivationPolicy(.prohibited)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var fixtures: [ImageFixture] = []
-        for mode in [Mode.canvas, .native, .hybrid] {
+        for mode in [Mode.canvas, .native, .hybrid, .glyphs] {
             for dark in [false, true] {
                 let appearance = NSAppearance(named: dark ? .darkAqua : .aqua) ?? NSApplication.shared.effectiveAppearance
                 let fixture = FixtureWindow(id: "render", mode: mode, appearance: appearance)
-                let states = mode == .native ? ["initial"] : ["initial", "popup", "focused", "unselected", "checked", "letterbox"]
+                let states = mode == .native || mode == .glyphs
+                    ? ["initial"] : ["initial", "popup", "focused", "unselected", "checked", "letterbox"]
                 for state in states {
                     fixture.state.popupOpen = state == "popup"
                     fixture.state.focus = state == "focused" ? "name" : nil
@@ -800,7 +882,7 @@ private enum Main {
             return
         }
         guard let ledger = option("--ledger"), let mode = Mode(rawValue: option("--mode") ?? "canvas") else {
-            print("usage: TurnOverScreenFixture --ledger <file> [--control <file>] [--mode canvas|native|hybrid] [--dark], or --render <folder>")
+            print("usage: TurnOverScreenFixture --ledger <file> [--control <file>] [--mode canvas|native|hybrid|glyphs] [--dark], or --render <folder>")
             exit(2)
         }
         let app = NSApplication.shared

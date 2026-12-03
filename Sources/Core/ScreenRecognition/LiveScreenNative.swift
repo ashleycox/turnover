@@ -28,7 +28,7 @@ nonisolated enum LiveScreenNative {
                 return [.radioButton, .listItem, .tableRow, .tableCell].contains(observation.role)
             case .edit:
                 return [.editableText, .searchField, .comboBox].contains(observation.role)
-            case .dismissPopup, .moveChoice:
+            case .dismissPopup, .moveChoice, .extendSelectionWithControl:
                 return false
             }
         }
@@ -63,40 +63,14 @@ nonisolated enum LiveScreenNative {
             let (element, parent) = pending[index]
             index += 1
             guard seen.insert(ElementKey(element)).inserted, element.pid == pid else { continue }
-            let role = Role.from(axRole: element.role, subrole: element.string(kAXSubroleAttribute))
+            let subrole = element.string(kAXSubroleAttribute)
+            let role = Role.from(axRole: element.role, subrole: subrole)
             var parentKey = parent
             if (leafRoles.contains(role) || groupRoles.contains(role)), let rect = TurnOverObject.frame(element),
                rect.width > 1, rect.height > 1, frame.intersects(rect) {
-                var attributes = [kAXTitleAttribute, kAXDescriptionAttribute, kAXEnabledAttribute, kAXFocusedAttribute,
-                                  kAXSelectedAttribute, kAXExpandedAttribute, "AXAllowsMultipleSelection"]
-                if role != .passwordEdit { attributes.append(kAXValueAttribute) }
-                let info = element.attrs(attributes)
-                let value = info[kAXValueAttribute]
-                let label = [info[kAXTitleAttribute] as? String, info[kAXDescriptionAttribute] as? String]
-                    .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
-                let stateValue = (value as? NSNumber)?.intValue
-                let checked = [.checkBox, .switchControl, .toggleButton].contains(role) && [0, 1].contains(stateValue)
-                    ? stateValue == 1 : nil
-                let selected = (info[kAXSelectedAttribute] as? NSNumber)?.boolValue
-                    ?? (role == .radioButton && [0, 1].contains(stateValue) ? stateValue == 1 : nil)
-                let state = LiveScreenState(isChecked: checked, isSelected: selected,
-                                            isEnabled: (info[kAXEnabledAttribute] as? NSNumber)?.boolValue,
-                                            isFocused: (info[kAXFocusedAttribute] as? NSNumber)?.boolValue,
-                                            isExpanded: (info[kAXExpandedAttribute] as? NSNumber)?.boolValue)
-                let valueText = (value as? String) ?? (value as? NSNumber)?.stringValue
-                let textRole = role == .staticText || role == .heading
-                let outputLabel = label.isEmpty && textRole ? (valueText ?? "") : label
                 let key = groupRoles.contains(role) ? "ax-\(index)" : nil
-                let observation = LiveScreenObservation(role: role, label: String(outputLabel.prefix(240)), bounds: rect,
-                                                        state: state,
-                                                        value: textRole || role == .passwordEdit || checked != nil || role == .radioButton
-                                                            ? nil : valueText.map { .text(String($0.prefix(480))) },
-                                                        key: key, parentKey: parent,
-                                                        multiSelect: (info["AXAllowsMultipleSelection"] as? NSNumber)?.boolValue)
-                let names = leafRoles.contains(role) && !textRole
-                    ? (element.actionNamesResult().value as? [String] ?? []) : []
-                output.append(Element(identity: ElementKey(element), window: windowID,
-                                      actions: Set(names), observation: observation))
+                output.append(describe(element, window: windowID, role: role, subrole: subrole, rect: rect,
+                                       key: key, parent: parent))
                 parentKey = key ?? parent
             }
             guard pending.count < 240, !leafRoles.contains(role) || CFEqual(element, window) else { continue }
@@ -104,6 +78,99 @@ nonisolated enum LiveScreenNative {
             pending.append(contentsOf: children.map { ($0, parentKey) })
         }
         return output
+    }
+
+    private static let helpRoles: Set<Role> = [.button, .radioButton, .checkBox, .popUpButton, .menuButton, .toggleButton]
+    private static let windowButtonSubroles = Set(["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"])
+
+    private static func describe(_ element: AXUIElement, window: ElementKey, role: Role, subrole: String?,
+                                 rect: CGRect, key: String? = nil, parent: String? = nil) -> Element {
+        var attributes = [kAXTitleAttribute, kAXDescriptionAttribute, kAXEnabledAttribute, kAXFocusedAttribute,
+                          kAXSelectedAttribute, kAXExpandedAttribute, "AXAllowsMultipleSelection"]
+        if role != .passwordEdit { attributes.append(kAXValueAttribute) }
+        if helpRoles.contains(role), !windowButtonSubroles.contains(subrole ?? "") { attributes.append(kAXHelpAttribute) }
+        let info = element.attrs(attributes)
+        let value = info[kAXValueAttribute]
+        let label = [info[kAXTitleAttribute], info[kAXDescriptionAttribute]].compactMap(cleanLabel).first
+        let help = cleanLabel(info[kAXHelpAttribute]).flatMap { $0.count <= 60 ? $0 : nil }
+        let stateValue = (value as? NSNumber)?.intValue
+        let checked = [.checkBox, .switchControl, .toggleButton].contains(role) && [0, 1].contains(stateValue)
+            ? stateValue == 1 : nil
+        let selected = (info[kAXSelectedAttribute] as? NSNumber)?.boolValue
+            ?? (role == .radioButton && [0, 1].contains(stateValue) ? stateValue == 1 : nil)
+        let state = LiveScreenState(isChecked: checked, isSelected: selected,
+                                    isEnabled: (info[kAXEnabledAttribute] as? NSNumber)?.boolValue,
+                                    isFocused: (info[kAXFocusedAttribute] as? NSNumber)?.boolValue,
+                                    isExpanded: (info[kAXExpandedAttribute] as? NSNumber)?.boolValue)
+        let valueText = (value as? String) ?? (value as? NSNumber)?.stringValue
+        let textRole = role == .staticText || role == .heading
+        let outputLabel = label ?? (textRole ? valueText : help) ?? ""
+        let observation = LiveScreenObservation(role: role, label: String(outputLabel.prefix(240)), bounds: rect,
+                                                state: state,
+                                                value: textRole || role == .passwordEdit || checked != nil || role == .radioButton
+                                                    ? nil : valueText.map { .text(String($0.prefix(480))) },
+                                                key: key, parentKey: parent,
+                                                multiSelect: (info["AXAllowsMultipleSelection"] as? NSNumber)?.boolValue)
+        let names = leafRoles.contains(role) && !textRole
+            ? (element.actionNamesResult().value as? [String] ?? []) : []
+        return Element(identity: ElementKey(element), window: window, actions: Set(names), observation: observation)
+    }
+
+    private static func cleanLabel(_ value: Any?) -> String? {
+        guard let text = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        return text
+    }
+
+    enum Hit: Sendable {
+        case unavailable
+        case blocked
+        case control(Element)
+    }
+
+    /// Some providers expose controls at a point even when their children are missing from a bounded walk.
+    static func hit(_ candidate: LiveScreenObservation, pid: pid_t, frame: CGRect) -> Hit {
+        guard candidate.visualCandidateRole != nil,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, !IsSecureEventInputEnabled(),
+              !Task.isCancelled else { return .blocked }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.08)
+        guard let window = window(app), let windowBounds = TurnOverObject.frame(window),
+              LiveScreenGeometry.near(windowBounds, frame, within: 18) else { return .unavailable }
+        let point = CGPoint(x: candidate.bounds.midX, y: candidate.bounds.midY)
+        var result: AXUIElement?
+        guard frame.contains(point),
+              AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &result) == .success,
+              let result else { return .unavailable }
+        guard result.pid == pid else { return .blocked }
+        let subrole = result.string(kAXSubroleAttribute)
+        let role = Role.from(axRole: result.role, subrole: subrole)
+        guard leafRoles.contains(role), role != .staticText, role != .heading else { return .unavailable }
+        guard let owner = result.element(kAXWindowAttribute) ?? result.element(kAXTopLevelUIElementAttribute),
+              CFEqual(owner, window),
+              let bounds = TurnOverObject.frame(result), matchingHint(candidate.bounds, bounds) else { return .blocked }
+        return .control(describe(result, window: ElementKey(window), role: role, subrole: subrole, rect: bounds))
+    }
+
+    private static func matchingHint(_ hint: CGRect, _ control: CGRect) -> Bool {
+        guard hint.contains(CGPoint(x: control.midX, y: control.midY)),
+              control.contains(CGPoint(x: hint.midX, y: hint.midY)) else { return false }
+        let area = hint.intersection(control)
+        return area.width * area.height >= 0.36 * max(hint.width * hint.height, control.width * control.height)
+    }
+
+    static func supplement(_ native: [Element], candidates: [LiveScreenObservation], pid: pid_t,
+                           frame: CGRect) -> [Element] {
+        var results = native
+        let deadline = ContinuousClock.now + .milliseconds(140)
+        for candidate in candidates.lazy.filter({ $0.visualCandidateRole != nil }).prefix(5) {
+            guard !Task.isCancelled, .now < deadline else { break }
+            guard !results.contains(where: { matchingHint(candidate.bounds, $0.observation.bounds) }) else { continue }
+            if case .control(let element) = hit(candidate, pid: pid, frame: frame),
+               !results.contains(where: { $0.identity == element.identity }) {
+                results.append(element)
+            }
+        }
+        return results
     }
 
     static func perform(_ action: LiveScreenAction, element: Element) -> ContinuousClock.Instant? {
@@ -138,7 +205,7 @@ nonisolated enum LiveScreenNative {
         case .edit:
             guard element.observation.role != .passwordEdit else { return nil }
             return target.set(kAXFocusedAttribute, kCFBooleanTrue) == .success ? dispatched : nil
-        case .dismissPopup, .moveChoice:
+        case .dismissPopup, .moveChoice, .extendSelectionWithControl:
             return nil
         }
     }
@@ -152,7 +219,9 @@ nonisolated enum LiveScreenNative {
             let matching = remaining.indices.filter { index in
                 let candidate = remaining[index]
                 let roleMatches = candidate.role == observation.role ||
-                    (candidate.role == .button && [.button, .menuButton, .popUpButton].contains(observation.role))
+                    (candidate.role == .button && [.button, .menuButton, .popUpButton].contains(observation.role)) ||
+                    (candidate.visualCandidateRole != nil && ![.staticText, .heading].contains(observation.role)
+                     && element.actionable && matchingHint(candidate.bounds, observation.bounds))
                 let overlap = candidate.bounds.intersection(observation.bounds)
                 guard !overlap.isNull else { return false }
                 let area = overlap.width * overlap.height

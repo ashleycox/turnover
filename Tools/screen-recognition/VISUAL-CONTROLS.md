@@ -54,6 +54,10 @@ model="$study/VisualControls.mlmodelc"
 
 Use `--control-model-cpu` to profile CPU-only inference. The profile tool's `--control-plan` command reports Core ML's preferred device for each operation. Use the [live trial](LIVE-TRIAL.md) with `--control-model "$model"` for action and speech verification. Model proposals alone provide no evidence of an action succeeding.
 
+For screenshots with measured window geometry, pass `--frame-sizes "$frame_sizes"` to `prepare-controls.py replay`. The JSON file maps image names to `pointWidth` and `pointHeight`, measured for the same rectangle represented by the image or crop. Use `--simulate-backing-scale 2` for a Retina simulation when those measurements are unavailable. Legacy replays assume one point per pixel. The probe records the source of the point dimensions and both coordinate spaces, so `score-controls.py` compares results with the original pixel annotations. It reports typed matches, hit geometry and visually corroborated read-only candidates separately. The `fastScan` timings cover OCR, texture sampling, contours and classification before any detail rereads.
+
+On 3 December 2026, Vision on an M1 Max running macOS 27.2.1 spent 30.4 seconds on the two contour passes over a dithered FreeDOS progress bar. A texture check followed by a 384-pixel contour scan took about 55 ms on that crop, with OCR still reading the full image. The same check kept the 1,024-pixel contour scan for the FreeDOS boot menu, the DOSZIP options screen, the WinMerge toolbar, the OrcaSlicer controls and the GTK controls.
+
 ## Apple Silicon verification
 
 On an M1 Max running macOS 27.2.1, the selected model trained on 1,372 image examples after augmentation and used 137 validation images. Training included reviewed Wine captures from 7-Zip, Notepad++, VLC, grepWin and Audacity. Wine SumatraPDF was assigned to validation and Wine WinMerge to the test set. The Wine lab supplied 16 grepWin crops at two densities, including 74 labelled control instances and empty result-area samples.

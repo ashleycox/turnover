@@ -6544,6 +6544,9 @@
     "Change selection" : {
       "comment" : "Toggles an item in a multi-selection"
     },
+    "Change selection using Control" : {
+      "comment" : "Toggles an item with Control in a list that expects that modifier"
+    },
     "Change the item I'm on" : {
       "localizations" : {
         "ru" : {
@@ -40731,6 +40734,9 @@
           }
         }
       }
+    },
+    "possible button" : {
+      "comment" : "A visual icon that may respond to activation"
     },
     "press keys" : {
       "comment" : "Part of the reason a plugin needs a higher review"

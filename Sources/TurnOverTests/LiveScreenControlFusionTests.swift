@@ -31,4 +31,57 @@ func liveScreenControlFusionTests() {
         check(LiveScreenControlFusion.corroborated([studio, field, unrelated], by: [proposal]) == [studio, field],
               "the missed sibling is already visually verified in the same group")
     }
+
+    test("live recognition: aligned borderless glyphs are readable at both backing scales") {
+        let frame = CGRect(x: -25, y: 12, width: 146, height: 104)
+        let row = (0..<3).map { CGRect(x: -10 + 27 * $0, y: 27, width: 22, height: 22) }
+        let isolated = CGRect(x: 15, y: 72, width: 22, height: 22)
+        let other = CGRect(x: 94, y: 27, width: 22, height: 22)
+        let boxes = row + [isolated, other]
+        let proposals = boxes.map { LiveScreenControlDetector.Proposal(role: .button, bounds: $0, confidence: 0.9) }
+        for backing: CGFloat in [1, 2] {
+            guard let context = CGContext(data: nil, width: Int(frame.width * backing), height: Int(frame.height * backing),
+                                          bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                return check(false, "create image at backing scale")
+            }
+            context.translateBy(x: -frame.minX * backing, y: frame.maxY * backing)
+            context.scaleBy(x: backing, y: -backing)
+            context.setFillColor(gray: 0.90, alpha: 1)
+            context.fill(frame)
+            context.setFillColor(gray: 0.15, alpha: 1)
+            for box in row + [isolated] {
+                context.fillEllipse(in: box.insetBy(dx: 5, dy: 5))
+            }
+            for i in 0..<11 where i % 2 == 0 {
+                context.fill(CGRect(x: other.minX + CGFloat(i * 2), y: other.minY, width: 2, height: other.height))
+            }
+            guard let image = context.makeImage() else { return check(false, "draw model candidates") }
+            let found = LiveScreenGlyphCandidates.read(proposals, image: image, frame: frame, existing: [])
+            expect(found.map(\.bounds), row)
+            check(found.allSatisfy { $0.role == .image && $0.visualCandidateRole == .button &&
+                $0.hitRect == nil && $0.evidenceRect == $0.bounds }, "candidates carry current pixel evidence without authorizing input")
+            let spoken = LiveScreenObservation(role: .staticText, label: "Heading", bounds: row[0])
+            let covered = LiveScreenGlyphCandidates.read(proposals, image: image, frame: frame, existing: [spoken])
+            check(!covered.contains { $0.bounds == row[0] }, "a recognized text label is not repeated as a candidate")
+
+            let keyboard = [row[0], row[2]].map { bounds in
+                LiveScreenObservation(role: .checkBox, label: "Option", bounds: bounds,
+                                      parentKey: "text-choices", keyboardChoiceUsesSpace: true)
+            }
+            let textChoices = LiveScreenGlyphCandidates.read(proposals, image: image, frame: frame, existing: keyboard)
+            check(textChoices.isEmpty, "a known text-toggle area doesn't repeat letters and brackets as glyphs")
+
+            let grid = (0..<4).flatMap { line -> [LiveScreenObservation] in
+                let columns = line == 0 ? [69] : [-24, 46]
+                return columns.map { column in
+                    LiveScreenObservation(role: .staticText, label: "Word",
+                                          bounds: CGRect(x: column, y: 30 + 24 * line, width: 52, height: 16))
+                }
+            }
+            let bitmapText = LiveScreenGlyphCandidates.read(proposals, image: image, frame: frame, existing: grid)
+            check(bitmapText.isEmpty, "unread fragments on a corroborated character row stay text")
+        }
+    }
+
 }

@@ -31,7 +31,7 @@ def request_quit(directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("coretest", type=Path, help="The branch's turnover-coretest executable")
-    parser.add_argument("--mode", choices=("canvas", "native", "hybrid"), default="canvas")
+    parser.add_argument("--mode", choices=("canvas", "native", "hybrid", "glyphs"), default="canvas")
     parser.add_argument("--dark", action="store_true")
     parser.add_argument("--control-model", type=Path, help="Use this compiled model during the trial")
     parser.add_argument("--check", help="Run one probe check, such as popup or volume")
@@ -90,7 +90,11 @@ def main():
             fixture.wait(timeout=3)
         except subprocess.TimeoutExpired:
             fixture.terminate()
-            fixture.wait(timeout=3)
+            try:
+                fixture.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                fixture.kill()
+                fixture.wait()
 
 
 if __name__ == "__main__":

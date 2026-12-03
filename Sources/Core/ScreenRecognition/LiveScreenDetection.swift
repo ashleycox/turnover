@@ -18,22 +18,39 @@ nonisolated package enum LiveScreenDetection {
         package init(_ rect: CGRect, _ shape: Shape) { self.rect = rect; self.shape = shape }
     }
 
+    package struct ScanTimings: Sendable {
+        package var ocrMilliseconds = 0.0
+        package var textureMilliseconds = 0.0
+        package var contourMilliseconds = 0.0
+        package var classificationMilliseconds = 0.0
+        package var contourMaximumDimension = LiveScreenContourBudget.standardDimension
+    }
+
     struct Scan: Sendable {
         var observations: [LiveScreenObservation] = []
         var detailAreas: [CGRect] = []
+        var timings = ScanTimings()
     }
 
     @concurrent package static func detect(_ image: CGImage, frame: CGRect, popupAnchor: CGRect? = nil,
                                           includeDetail: Bool = false, accurateDetail: Bool = false,
                                           detector: LiveScreenControlDetector? = nil) async -> [LiveScreenObservation] {
+        await detectProfiled(image, frame: frame, popupAnchor: popupAnchor, includeDetail: includeDetail,
+                             accurateDetail: accurateDetail, detector: detector).observations
+    }
+
+    @concurrent package static func detectProfiled(_ image: CGImage, frame: CGRect, popupAnchor: CGRect? = nil,
+                                                   includeDetail: Bool = false, accurateDetail: Bool = false,
+                                                   detector: LiveScreenControlDetector? = nil) async
+        -> (observations: [LiveScreenObservation], fastScan: ScanTimings) {
         let result = scan(image, frame: frame, popupAnchor: popupAnchor, findDetail: includeDetail || detector != nil)
         guard let transform = LiveScreenPixelTransform(
             pixels: CGRect(x: 0, y: 0, width: image.width, height: image.height), points: frame
-        ) else { return result.observations }
+        ) else { return (result.observations, result.timings) }
         var observations = result.observations
         if includeDetail {
             for area in result.detailAreas {
-                guard !Task.isCancelled else { return [] }
+                guard !Task.isCancelled else { return ([], result.timings) }
                 guard let rect = transform.pixelCrop(forScreenRect: area), let crop = image.cropping(to: rect) else { continue }
                 let bounds = transform.screenRect(forPixels: rect)
                 for accurate in accurateDetail ? [false, true] : [false] {
@@ -47,7 +64,7 @@ nonisolated package enum LiveScreenDetection {
                                                               areas: result.detailAreas, existing: observations, previousToggles: [])
             observations = LiveScreenDetail.merge(observations, adding: guided)
         }
-        return observations
+        return (observations, result.timings)
     }
 
     static func scan(_ image: CGImage, frame: CGRect, popupAnchor: CGRect? = nil,
@@ -58,6 +75,7 @@ nonisolated package enum LiveScreenDetection {
         let recognize = VNRecognizeTextRequest()
         recognize.recognitionLevel = accurateText ? .accurate : .fast
         recognize.automaticallyDetectsLanguage = true
+        let ocrStart = ContinuousClock.now
         _ = try? handler.perform([recognize])
         var originalText: [TextLine] = []
         let lines = (recognize.results ?? []).flatMap { result -> [TextLine] in
@@ -67,10 +85,14 @@ nonisolated package enum LiveScreenDetection {
             return textLines(candidate, bounds: bounds, frame: frame)
         }
         guard !Task.isCancelled else { return Scan() }
+        let textureStart = ContinuousClock.now
+        let maximumDimension = LiveScreenContourBudget.maximumDimension(for: image)
+        guard !Task.isCancelled else { return Scan() }
+        let contourStart = ContinuousClock.now
         var contours: [Contour] = []
         for darkOnLight in [true, false] {
             let request = VNDetectContoursRequest()
-            request.maximumImageDimension = 1024
+            request.maximumImageDimension = maximumDimension
             request.contrastAdjustment = 2
             request.detectsDarkOnLight = darkOnLight
             _ = try? handler.perform([request])
@@ -83,12 +105,25 @@ nonisolated package enum LiveScreenDetection {
             if Task.isCancelled { return Scan() }
         }
         guard !Task.isCancelled else { return Scan() }
+        let classificationStart = ContinuousClock.now
         let observations = classify(lines: lines, contours: contours, pixels: image, frame: frame,
                                     popupAnchor: popupAnchor, previousToggles: previousToggles, originalText: originalText, proposals: proposals)
         let areas = findDetail && popupAnchor == nil
             ? LiveScreenDetail.areas(frame: frame, image: image, contours: contours, observations: observations)
             : []
-        return Scan(observations: observations, detailAreas: areas)
+        let timings = ScanTimings(
+            ocrMilliseconds: milliseconds(ocrStart.duration(to: textureStart)),
+            textureMilliseconds: milliseconds(textureStart.duration(to: contourStart)),
+            contourMilliseconds: milliseconds(contourStart.duration(to: classificationStart)),
+            classificationMilliseconds: milliseconds(classificationStart.duration(to: .now)),
+            contourMaximumDimension: maximumDimension
+        )
+        return Scan(observations: observations, detailAreas: areas, timings: timings)
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Double {
+        let parts = duration.components
+        return Double(parts.seconds) * 1_000 + Double(parts.attoseconds) / 1e15
     }
 
     static func screenRect(_ box: CGRect, _ frame: CGRect) -> CGRect {
@@ -290,7 +325,10 @@ nonisolated package enum LiveScreenDetection {
                min(rect.width, rect.height) >= text[label].rect.height * 0.72,
                contour.shape == .rectangle || contour.shape == .oval {
                 let role: Role = contour.shape == .oval ? .radioButton : .checkBox
-                let state = LiveScreenState(isChecked: pixels?.checked(in: rect, round: role == .radioButton))
+                // Status icons beside captions can have the same outline. Keep the caption readable
+                // unless the enclosed pixels also show a tick, a radio dot, or a blank interior.
+                guard let checked = pixels?.checked(in: rect, round: role == .radioButton) else { continue }
+                let state = LiveScreenState(isChecked: checked)
                 result.append(LiveScreenObservation(role: role, label: text[label].text, bounds: rect.union(text[label].rect),
                                                     hitRect: rect, state: state))
                 usedText.insert(label)

@@ -32,6 +32,33 @@ func liveScreenModelTests() {
               surface: surface)
     }
 
+    test("live screen: resolving an icon keeps its identity only in the same place and window") {
+        let bounds = CGRect(x: 38, y: 41, width: 24, height: 24)
+        let icon = LiveScreenObservation(role: .image, label: "", bounds: bounds,
+                                         evidenceRect: bounds, visualCandidateRole: .button)
+        func node(_ item: LiveScreenObservation, in surface: CGWindowID = 1) -> LiveScreenTree.Candidate {
+            .init(observation: item, surface: surface)
+        }
+        var serial: UInt64 = 0
+        let before = LiveScreenTree.update([], with: [node(icon)], nextID: &serial)
+        let button = LiveScreenObservation(role: .popUpButton, label: "Appearance",
+                                           bounds: bounds.insetBy(dx: -1, dy: -2), hitRect: bounds)
+        let contour = LiveScreenObservation(role: .image, label: "", bounds: bounds)
+        let after = LiveScreenTree.update(before, with: [node(contour), node(button)], nextID: &serial)
+        let verified = after.first { $0.role == .popUpButton }
+        expect(verified?.id, before.first?.id)
+        check(verified?.canActivate == true, "the verified role takes precedence over a duplicate contour")
+        let available = LiveScreenTree.update(after, with: [node(icon)], nextID: &serial)
+        expect(available.first?.id, verified?.id)
+        check(available.first?.canActivate == false, "the reading identity survives loss of verification")
+        let otherWindow = LiveScreenTree.update(before, with: [node(button, in: 2)], nextID: &serial)
+        check(otherWindow.first?.id != before.first?.id, "a candidate cannot follow the evidence into another window")
+        var moved = button
+        moved.bounds = moved.bounds.offsetBy(dx: 16, dy: 0)
+        let otherSlot = LiveScreenTree.update(before, with: [node(moved)], nextID: &serial)
+        check(otherSlot.first?.id != before.first?.id, "a neighboring slot gets its own identity")
+    }
+
     test("live screen: a choice retains its identity after two options are inserted above it") {
         var next: UInt64 = 0
         let before = LiveScreenTree.update([], with: [
@@ -83,6 +110,23 @@ func liveScreenModelTests() {
         let point = CGPoint(x: 100, y: 100)
         check(LiveScreenWindow.receives(point, window: 1, in: [dock, target]), "passive Dock container")
         check(!LiveScreenWindow.receives(point, window: 1, in: [dock, panel, target]), "the Dock panel still gets the click")
+    }
+
+    test("live screen: WindowServer's cursor surface leaves the control below it usable") {
+        let bounds = CGRect(x: 441, y: 376, width: 28, height: 40)
+        let point = CGPoint(x: 447, y: 382)
+        let level = Int(CGWindowLevelForKey(.cursorWindow))
+        check(LiveScreenWindow.describesCursor(name: "Cursor", layer: level, bounds: bounds, pointer: point),
+              "the cursor rectangle follows the current pointer")
+        check(!LiveScreenWindow.describesCursor(name: "Cursor", layer: level, bounds: bounds, pointer: .zero),
+              "an unrelated rectangle does not follow the pointer")
+        check(!LiveScreenWindow.describesCursor(name: "Panel", layer: level, bounds: bounds, pointer: point),
+              "a high-level panel still blocks the point")
+        let target = LiveScreenWindow(id: 1, pid: 20, bounds: CGRect(x: 20, y: 151, width: 640, height: 532), layer: 0)
+        let cursor = LiveScreenWindow(id: 2, pid: 30, bounds: bounds, layer: level, isCursorSurface: true)
+        let panel = LiveScreenWindow(id: 3, pid: 40, bounds: bounds, layer: level)
+        check(LiveScreenWindow.receives(point, window: 1, in: [cursor, target]), "the cursor does not block a visible control")
+        check(!LiveScreenWindow.receives(point, window: 1, in: [cursor, panel, target]), "the panel still covers the control")
     }
 
     test("live screen: capture metadata accepts a rectangle dictionary and an NSValue") {

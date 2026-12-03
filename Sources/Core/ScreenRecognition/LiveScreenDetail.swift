@@ -80,6 +80,10 @@ nonisolated enum LiveScreenDetail {
         var result = base
         var addedRadio = false
         for var item in local {
+            if item.visualCandidateRole != nil {
+                mergeGlyph(item, into: &result)
+                continue
+            }
             guard let hit = item.hitRect, !hit.isEmpty,
                   [.checkBox, .radioButton, .slider, .button, .popUpButton, .editableText, .searchField].contains(item.role),
                   !base.contains(where: { original in
@@ -107,6 +111,23 @@ nonisolated enum LiveScreenDetail {
         }
         if addedRadio { LiveScreenDetection.addRadioGroups(to: &result) }
         return result
+    }
+
+    private static func mergeGlyph(_ glyph: LiveScreenObservation, into result: inout [LiveScreenObservation]) {
+        let bounds = glyph.bounds
+        guard glyph.role == .image, glyph.hitRect == nil, !bounds.isEmpty, glyph.evidenceRect != nil,
+              !result.contains(where: { item in
+                  let region = item.hitRect ?? item.bounds
+                  return (item.hitRect != nil || item.role == .progressBar || item.keyboardChoiceIndex != nil)
+                      && region.contains(center(bounds))
+              }) else { return }
+        if let index = result.firstIndex(where: { $0.role == .image && sameControl($0.bounds, bounds) }) {
+            var updated = glyph
+            updated.label = result[index].label
+            result[index] = updated
+        } else {
+            result.append(glyph)
+        }
     }
 
     private static func center(_ rect: CGRect) -> CGPoint {
