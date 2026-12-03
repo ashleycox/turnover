@@ -4,6 +4,8 @@ The bundled Core ML model proposes a rectangle and a role for each visible contr
 
 The model is a convolutional detector with three feature scales. It predicts a centre, size and role for buttons, checkboxes, radio buttons, pop-up buttons, text fields, sliders and progress bars. It works on square input without stretching thin windows. The model sees several overlapping native-scale crops when the capture is large. The broader pass is bounded to eight tiles and two local rereads. Vision and the reader's own logic handle lists, menus, grouping, focus, visible values and action confirmation.
 
+The transition study evaluates detector training on focus, hover and action frames, alongside a compact local verifier. [Control transition training and measurements](CONTROL-TRANSITIONS.md)
+
 ## Training data
 
 The training corpus combines generated control panels, the AppKit live renderer, Qt 6 and Tk on Linux, and manually reviewed captures from desktop apps and guest windows. Generated panels cover light and dark palettes, different pixel densities, accent colours, disabled-looking chrome, blank fields and decorative glyphs. The lab includes Windows 98 Setup and open-source Windows apps running under Wine. The evaluated app and toolkit families have their own annotation folders. Kept-out app frames and their crops stay in the same split.

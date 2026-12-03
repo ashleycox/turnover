@@ -1,0 +1,40 @@
+# Full-window screen recognition benchmark
+
+The benchmark compares recorded windows with diagnostic crops of the same originals. It uses existing public test documents, sample scenes and guest setup captures. The manifest pins the source files by SHA-256 and records target boxes in original image pixels. It includes held-out Wine, Blender, OrcaSlicer and FreeDOS screens, a GTK and SumatraPDF validation set, and companion captures from Windows 98 Setup, Debian's installer and Wine VLC. [Capture and target manifest](full-window-benchmark.json)
+
+Use the lab directory containing the source screenshots. The tool reads it without changing the captures. Prepare and replay in a separate directory using Python 3.11 or later with Pillow, a built turnover-coretest executable and the compiled model from the app bundle.
+
+```sh
+lab="$HOME/Library/Developer/TurnOver/recognition-lab"
+build="$HOME/Library/Developer/TurnOver/build-live-screen-recognition"
+run="$lab/full-window-benchmark/check"
+tool=Tools/screen-recognition/benchmark-controls.py
+
+python3 "$tool" prepare Tools/screen-recognition/full-window-benchmark.json "$lab" "$run/fixtures"
+python3 "$tool" replay "$build/release/turnover-coretest" "$run/fixtures" "$run/results" \
+  --model "$build/TurnOver Developer.app/Contents/Resources/VisualControls.mlmodelc"
+python3 "$tool" score "$run/fixtures" "$run/results/vision.jsonl"
+python3 "$tool" score "$run/fixtures" "$run/results/model.jsonl" --model-only
+python3 "$tool" score "$run/fixtures" "$run/results/combined.jsonl" \
+  --json "$run/results/combined-details.json"
+```
+
+The measured geometry uses window points from the recorded ScreenCaptureKit stream. The Debian installer stream frames have a measured size of 800 × 640 points and 1,600 × 1,280 pixels. Assumed densities are explicit for captures with missing window dimensions. The simulated runs replay the same pixels at an alternate point size. The score groups by capture family, provenance and geometry so measured, assumed, simulated and cropped results remain identifiable.
+
+The scorer matches each expected target to at most one observation per stage. Discovery requires box overlap regardless of role. The role result requires the correct published role. A read-only hint needs an explicit proposed role and its own geometry. Target state can require a Boolean, a literal displayed value, or a track position within 3.5 percentage points of the annotation. An omitted observation field stays unknown. Pointer geometry requires a proposed hit centre inside the annotated control. Keyboard geometry requires a corresponding published Return or Space route and index. For read-only targets, the geometry check verifies that the observation offers neither route. JSON output lists missing checks and related observations by target.
+
+A full window can contain unreviewed controls. Unmatched hints are proposals outside the reviewed target set. A reviewed exclusion marks an area where a pointer hit was judged inappropriate, such as decorative setup indicators. Source image coordinates and optional caption bounds permit comparison with controls whose visible mark is much narrower than the spoken row.
+
+The Vision pass includes detailed bitmap rereads. The standalone model pass allows eight tiles and uses a 0.30 confidence threshold. Its raw boxes show what the model proposed in that pass. The combined pass may choose different crops using the Vision results. Use the two to locate discrepancies for review. The offline timings include recognition on the stored frame. Live session traces are needed to measure actual keyboard or pointer dispatch, retention of reading position, and the time until a change is spoken.
+
+## Baseline on e598552
+
+The signed baseline probe and bundled model were replayed on all 50 frames before evaluating changes. At the assumed 2× window density, standalone model proposals matched 17 of the 56 desktop targets by role and geometry. The combined scan matched 3 of those targets by geometry and published 2 matching read-only hints. It published no matching typed desktop controls. Crops of the same desktop sources matched 23 read-only hints.
+
+| Full window at assumed 2× | Raw model roles | Combined discovery | Combined role | Combined hints | Pointer geometry |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Wine WinMerge | 3/17 | 1/17 | 0/17 | 0/17 | 0/17 |
+| Blender | 3/10 | 0/10 | 0/10 | 0/10 | 0/10 |
+| OrcaSlicer | 11/29 | 2/29 | 0/29 | 2/29 | 0/29 |
+
+The full DOSZIP window matched all 11 marked checkbox boxes, states and pointer regions. Its diagnostic crop matched 10 roles and states with zero pointer regions. The three measured Debian installer stream captures matched all 15 menu roles, states and Return routes. VLC reported both visible playback times and offered no pointer geometry for the seek track. These counts describe the recorded frames at the stated geometry.

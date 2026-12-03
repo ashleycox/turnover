@@ -1,0 +1,494 @@
+{"version":1,"captures":[
+  {
+    "source":"wine/snapshots/winmerge.png",
+    "size":[2400,1337],
+    "family":"Wine WinMerge",
+    "split":"held-out",
+    "sha256":"9d2afda4c5bb01db3c01b7e31e2b08af927febd129e5f109af6a2f004058b885",
+    "frames":[
+      {"name":"winmerge-full","geometry":"assumed","backingScale":2},
+      {"name":"winmerge-full-simulation-1x","geometry":"simulated","backingScale":1},
+      {"name":"winmerge-toolbar-crop","geometry":"assumed","backingScale":2,"crop":[218,65,914,238]}
+    ],
+    "targets":[
+      {"id":"winmerge-toolbar-1","role":"button","bounds":[232,104,36,34],"route":"pointer"},
+      {"id":"winmerge-toolbar-2","role":"button","bounds":[276,104,36,34],"route":"pointer"},
+      {"id":"winmerge-toolbar-3","role":"button","bounds":[336,104,36,34],"route":"pointer"},
+      {"id":"winmerge-toolbar-4","role":"button","bounds":[397,104,36,34],"route":"pointer"},
+      {"id":"winmerge-toolbar-5","role":"button","bounds":[442,104,36,34],"route":"pointer"},
+      {"id":"winmerge-toolbar-6","role":"button","bounds":[499,104,36,34],"route":"pointer"},
+      {"id":"winmerge-toolbar-7","role":"button","bounds":[544,104,36,34],"route":"pointer"},
+      {"id":"winmerge-toolbar-8","role":"button","bounds":[590,104,36,34],"route":"pointer"},
+      {"id":"winmerge-toolbar-9","role":"button","bounds":[648,104,36,34],"route":"pointer"},
+      {"id":"winmerge-toolbar-10","role":"button","bounds":[693,104,36,34],"route":"pointer"},
+      {"id":"winmerge-toolbar-11","role":"button","bounds":[752,104,36,34],"route":"pointer"},
+      {"id":"winmerge-toolbar-12","role":"button","bounds":[798,104,36,34],"route":"pointer"},
+      {"id":"winmerge-toolbar-13","role":"button","bounds":[859,104,36,34],"route":"pointer"},
+      {"id":"winmerge-toolbar-14","role":"button","bounds":[903,104,36,34],"route":"pointer"},
+      {"id":"winmerge-toolbar-15","role":"button","bounds":[963,104,36,34],"route":"pointer"},
+      {"id":"winmerge-toolbar-16","role":"button","bounds":[1043,104,36,34],"route":"pointer"},
+      {"id":"winmerge-toolbar-17","role":"popUpButton","bounds":[1001,105,23,33],"route":"pointer"}
+    ]
+  },
+  {
+    "source":"macos/snapshots/blender-layout.png",
+    "size":[3456,2008],
+    "family":"Blender",
+    "split":"held-out",
+    "sha256":"01a28845c6800a924aebac059ddb06fc4e68ac7c32e8a5ebf8b4b71b748a29d6",
+    "exclusions":[[378,385,1862,999]],
+    "frames":[
+      {"name":"blender-full","geometry":"assumed","backingScale":2},
+      {"name":"blender-full-simulation-1x","geometry":"simulated","backingScale":1},
+      {"name":"blender-viewport-toolbar-crop","geometry":"assumed","backingScale":2,"crop":[0,215,560,799]},
+      {"name":"blender-viewport-decoration-negative-crop","geometry":"assumed","backingScale":2,"crop":[378,385,1862,999]}
+    ],
+    "targets":[
+      {"id":"blender-viewport-toolbar-1","role":"button","bounds":[22,240,76,66],"route":"pointer"},
+      {"id":"blender-viewport-toolbar-2","role":"button","bounds":[22,310,76,68],"route":"pointer"},
+      {"id":"blender-viewport-toolbar-3","role":"button","bounds":[22,391,76,68],"route":"pointer"},
+      {"id":"blender-viewport-toolbar-4","role":"button","bounds":[22,458,76,72],"route":"pointer"},
+      {"id":"blender-viewport-toolbar-5","role":"button","bounds":[22,530,76,72],"route":"pointer"},
+      {"id":"blender-viewport-toolbar-6","role":"button","bounds":[22,603,76,66],"route":"pointer"},
+      {"id":"blender-viewport-toolbar-7","role":"button","bounds":[22,680,76,72],"route":"pointer"},
+      {"id":"blender-viewport-toolbar-8","role":"button","bounds":[22,750,76,70],"route":"pointer"},
+      {"id":"blender-viewport-toolbar-9","role":"button","bounds":[22,835,76,72],"route":"pointer"},
+      {"id":"blender-viewport-toolbar-10","role":"button","bounds":[22,916,76,76],"route":"pointer"}
+    ]
+  },
+  {
+    "source":"macos/snapshots/orca-prepare-cube.png",
+    "size":[2400,1600],
+    "family":"OrcaSlicer",
+    "split":"held-out",
+    "sha256":"79a98019154421f6be04c7e41eec539ade39afa65840f95eeae9778d2a1dccd6",
+    "frames":[
+      {"name":"orcaslicer-full","geometry":"assumed","backingScale":2},
+      {"name":"orcaslicer-full-simulation-1x","geometry":"simulated","backingScale":1},
+      {"name":"orca-controls-crop","geometry":"assumed","backingScale":2,"crop":[10,858,761,631]},
+      {"name":"orca-viewport-toolbar-crop","geometry":"assumed","backingScale":2,"crop":[867,126,1531,404]}
+    ],
+    "targets":[
+      {"id":"orca-controls-1","role":"editableText","bounds":[492,928,240,47],"route":"pointer"},
+      {"id":"orca-controls-2","role":"editableText","bounds":[492,986,240,48],"route":"pointer"},
+      {"id":"orca-controls-3","role":"checkBox","bounds":[492,1052,30,31],"route":"pointer"},
+      {"id":"orca-controls-4","role":"checkBox","bounds":[491,1312,32,31],"route":"pointer"},
+      {"id":"orca-controls-5","role":"checkBox","bounds":[492,1442,30,31],"route":"pointer"},
+      {"id":"orca-controls-6","role":"popUpButton","bounds":[492,1173,240,50],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-1","role":"button","bounds":[888,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-2","role":"button","bounds":[947,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-3","role":"button","bounds":[1006,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-4","role":"button","bounds":[1073,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-5","role":"button","bounds":[1144,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-6","role":"button","bounds":[1213,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-7","role":"button","bounds":[1269,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-8","role":"button","bounds":[1329,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-9","role":"button","bounds":[1391,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-10","role":"button","bounds":[1490,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-11","role":"button","bounds":[1553,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-12","role":"button","bounds":[1617,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-13","role":"button","bounds":[1677,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-14","role":"button","bounds":[1735,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-15","role":"button","bounds":[1796,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-16","role":"button","bounds":[1860,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-17","role":"button","bounds":[1919,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-18","role":"button","bounds":[1985,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-19","role":"button","bounds":[2047,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-20","role":"button","bounds":[2111,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-21","role":"button","bounds":[2174,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-22","role":"button","bounds":[2235,131,53,61],"route":"pointer"},
+      {"id":"orca-viewport-toolbar-23","role":"button","bounds":[2336,131,53,61],"route":"pointer"}
+    ]
+  },
+  {
+    "source":"dos/captures/doszip-system-options.png",
+    "size":[1440,880],
+    "family":"FreeDOS DOSZIP",
+    "split":"held-out",
+    "sha256":"db39424278999be240a53aeb35428a789863770c888e62eb82f1efe03957fb10",
+    "frames":[
+      {"name":"doszip-full","geometry":"assumed","backingScale":2},
+      {"name":"doszip-full-simulation-1x","geometry":"simulated","backingScale":1},
+      {"name":"doszip-system-options-crop","geometry":"assumed","backingScale":2,"crop":[420,145,610,557]}
+    ],
+    "targets":[
+      {"id":"doszip-system-options-1","role":"checkBox","bounds":[505,244,48,24],"route":"pointer","readingBounds":[505,242,192,28],"state":{"checked":false},"label":"Use Beep"},
+      {"id":"doszip-system-options-2","role":"checkBox","bounds":[505,276,48,24],"route":"pointer","readingBounds":[505,274,208,28],"state":{"checked":true},"label":"Use Mouse"},
+      {"id":"doszip-system-options-3","role":"checkBox","bounds":[505,308,48,24],"route":"pointer","readingBounds":[505,306,368,28],"state":{"checked":true},"label":"Use Long file names"},
+      {"id":"doszip-system-options-4","role":"checkBox","bounds":[505,340,48,24],"route":"pointer","readingBounds":[505,338,384,28],"state":{"checked":true},"label":"Use System clipboard"},
+      {"id":"doszip-system-options-5","role":"checkBox","bounds":[505,372,48,24],"route":"pointer","readingBounds":[505,370,384,28],"state":{"checked":false},"label":"Use DOS Idle Int 2Fh"},
+      {"id":"doszip-system-options-6","role":"checkBox","bounds":[505,404,48,24],"route":"pointer","readingBounds":[505,402,272,28],"state":{"checked":false},"label":"Use NT Prompt"},
+      {"id":"doszip-system-options-7","role":"checkBox","bounds":[505,436,48,24],"route":"pointer","readingBounds":[505,434,384,28],"state":{"checked":false},"label":"Use DOS2 Open/Create"},
+      {"id":"doszip-system-options-8","role":"checkBox","bounds":[505,500,48,24],"route":"pointer","readingBounds":[505,498,368,28],"state":{"checked":true},"label":"Restore screen mode"},
+      {"id":"doszip-system-options-9","role":"checkBox","bounds":[505,564,48,24],"route":"pointer","readingBounds":[505,562,368,28],"state":{"checked":true},"label":"Restore VGA palette"},
+      {"id":"doszip-system-options-10","role":"checkBox","bounds":[505,596,48,24],"route":"pointer","readingBounds":[505,594,368,28],"state":{"checked":false},"label":"Auto delete History"},
+      {"id":"doszip-system-options-11","role":"checkBox","bounds":[505,660,48,24],"route":"pointer","readingBounds":[505,658,368,28],"state":{"checked":false},"label":"Esc for user screen"}
+    ]
+  },
+  {
+    "source":"dos/captures/edit-open-dialog.png",
+    "size":[1440,880],
+    "family":"FreeDOS Editor",
+    "split":"held-out",
+    "sha256":"818308a16b80f98e7d758c1de6972bed256c0b8eb57e3c5b1e31017f14e6c391",
+    "frames":[
+      {"name":"dos-editor-full","geometry":"assumed","backingScale":2},
+      {"name":"dos-editor-full-simulation-1x","geometry":"simulated","backingScale":1},
+      {"name":"dos-editor-open-crop","geometry":"assumed","backingScale":2,"crop":[245,167,979,613]}
+    ],
+    "targets":[
+      {"id":"dos-editor-open-1","role":"editableText","bounds":[463,239,726,33],"route":"pointer","label":"File Name"},
+      {"id":"dos-editor-open-2","role":"button","bounds":[1043,431,145,33],"route":"pointer","label":"OK"},
+      {"id":"dos-editor-open-3","role":"button","bounds":[1043,527,145,33],"route":"pointer","label":"Cancel"},
+      {"id":"dos-editor-open-4","role":"button","bounds":[1043,623,145,33],"route":"pointer","label":"Help"}
+    ]
+  },
+  {
+    "source":"wine/snapshots/sumatra-pdf.png",
+    "size":[1528,1996],
+    "family":"Wine SumatraPDF",
+    "split":"validation",
+    "sha256":"ea3ded48d384422e110127d814c6203d75f706e9988ced44a856b7529906eaa4",
+    "exclusions":[[85,239,1335,641]],
+    "frames":[
+      {"name":"sumatra-full","geometry":"assumed","backingScale":2},
+      {"name":"sumatra-full-simulation-1x","geometry":"simulated","backingScale":1},
+      {"name":"sumatra-pdf-inputs-crop","geometry":"assumed","backingScale":2,"crop":[0,64,1500,341]},
+      {"name":"sumatra-pdf-page-negative-crop","geometry":"assumed","backingScale":2,"crop":[85,239,1335,641]}
+    ],
+    "targets":[
+      {"id":"sumatra-pdf-inputs-1","role":"editableText","bounds":[204,84,72,44],"route":"pointer"},
+      {"id":"sumatra-pdf-inputs-2","role":"editableText","bounds":[870,84,190,44],"route":"pointer"}
+    ]
+  },
+  {
+    "source":"dos/captures/install-menu.png",
+    "size":[1440,880],
+    "family":"FreeDOS boot",
+    "split":"held-out",
+    "sha256":"61cff0f9df602b216b14127b766b1d080dbacebdcb26346de481dddf9ed6a2e5",
+    "frames":[
+      {"name":"dos-boot-initial","geometry":"assumed","backingScale":2},
+      {"name":"dos-boot-initial-simulation-1x","geometry":"simulated","backingScale":1},
+      {"name":"dos-boot-menu-crop","geometry":"assumed","backingScale":2,"crop":[195,160,1050,491]}
+    ],
+    "targets":[
+      {"id":"boot-choice-1","role":"menuItem","bounds":[198,208,1044,32],"route":"enter","readingBounds":[212,208,766,27],"state":{"focused":true,"selected":true},"label":"Use FreeDOS 1.4 in Live Environment mode"},
+      {"id":"boot-choice-2","role":"menuItem","bounds":[198,304,1044,32],"route":"enter","readingBounds":[212,304,426,27],"state":{"focused":false,"selected":false},"label":"Boot from system harddisk"},
+      {"id":"boot-choice-3","role":"menuItem","bounds":[198,400,1044,32],"route":"enter","readingBounds":[212,400,361,27],"state":{"focused":false,"selected":false},"label":"Install to harddisk"},
+      {"id":"boot-choice-4","role":"menuItem","bounds":[198,432,1044,32],"route":"enter","readingBounds":[212,432,457,27],"state":{"focused":false,"selected":false},"label":"Install using Floppy Edition"}
+    ]
+  },
+  {
+    "source":"dos/captures/install-highlight.png",
+    "size":[1440,880],
+    "family":"FreeDOS boot",
+    "split":"held-out",
+    "sha256":"2e7ed2131e451739b70d97775fa9233c3fe4a8539bfca4c7d1909abe349a19ec",
+    "frames":[
+      {"name":"dos-boot-moved","geometry":"assumed","backingScale":2},
+      {"name":"dos-boot-moved-simulation-1x","geometry":"simulated","backingScale":1}
+    ],
+    "targets":[
+      {"id":"boot-choice-1","role":"menuItem","bounds":[198,208,1044,32],"route":"enter","readingBounds":[212,208,766,27],"state":{"focused":false,"selected":false},"label":"Use FreeDOS 1.4 in Live Environment mode"},
+      {"id":"boot-choice-2","role":"menuItem","bounds":[198,304,1044,32],"route":"enter","readingBounds":[212,304,426,27],"state":{"focused":false,"selected":false},"label":"Boot from system harddisk"},
+      {"id":"boot-choice-3","role":"menuItem","bounds":[198,400,1044,32],"route":"enter","readingBounds":[212,400,361,27],"state":{"focused":true,"selected":true},"label":"Install to harddisk"},
+      {"id":"boot-choice-4","role":"menuItem","bounds":[198,432,1044,32],"route":"enter","readingBounds":[212,432,457,27],"state":{"focused":false,"selected":false},"label":"Install using Floppy Edition"}
+    ]
+  },
+  {
+    "source":"dos/captures/install-progress-latest.png",
+    "size":[1440,880],
+    "family":"FreeDOS installer",
+    "split":"held-out",
+    "sha256":"95fe561d7d9101e254935f6c70e96dcd041386ed53ce72a535457c6d4d8b9d71",
+    "frames":[
+      {"name":"dos-progress-13","geometry":"assumed","backingScale":2},
+      {"name":"dos-progress-13-simulation-1x","geometry":"simulated","backingScale":1},
+      {"name":"dos-progress-crop","geometry":"assumed","backingScale":2,"crop":[170,343,1102,276]}
+    ],
+    "targets":[
+      {"id":"install-progress","role":"progressBar","bounds":[234,496,972,33],"route":"read-only","state":{"position":0.13}}
+    ]
+  },
+  {
+    "source":"dos/captures/install-progress-164041.png",
+    "size":[1440,880],
+    "family":"FreeDOS installer",
+    "split":"held-out",
+    "sha256":"1dd08dbf75b9ebed8dcfd5bee606048dc1d47ffb1e4b9b2ec20dc69025373775",
+    "frames":[
+      {"name":"dos-progress-81","geometry":"assumed","backingScale":2},
+      {"name":"dos-progress-81-simulation-1x","geometry":"simulated","backingScale":1}
+    ],
+    "targets":[
+      {"id":"install-progress","role":"progressBar","bounds":[234,496,972,33],"route":"read-only","state":{"position":0.81}}
+    ]
+  },
+  {
+    "source":"windows98/snapshots/cd-start-menu-hard-disk-selected.png",
+    "size":[720,400],
+    "family":"Windows 98 boot",
+    "split":"companion",
+    "sha256":"a52f3eeca93fa1c5fee009ba031bc198e15c28cab6444b6b712ab9a265763aaf",
+    "frames":[
+      {"name":"win98-boot-hard-disk","geometry":"assumed","backingScale":1}
+    ],
+    "targets":[
+      {"id":"boot-choice-1","role":"menuItem","bounds":[0,48,360,16],"route":"enter","readingBounds":[40,48,152,16],"state":{"selected":true,"focused":true},"label":"Boot from Hard Disk"},
+      {"id":"boot-choice-2","role":"menuItem","bounds":[0,64,360,16],"route":"enter","readingBounds":[40,64,144,16],"state":{"selected":false,"focused":false},"label":"Boot from CD-ROM"}
+    ]
+  },
+  {
+    "source":"windows98/snapshots/cd-start-menu-cd-selected.png",
+    "size":[720,400],
+    "family":"Windows 98 boot",
+    "split":"companion",
+    "sha256":"2de38a136c01268d595fffbe70bb571e1fe8d095707473773f2b38588462767c",
+    "frames":[
+      {"name":"win98-boot-cd-rom","geometry":"assumed","backingScale":1}
+    ],
+    "targets":[
+      {"id":"boot-choice-1","role":"menuItem","bounds":[0,48,360,16],"route":"enter","readingBounds":[40,48,152,16],"state":{"selected":false,"focused":false},"label":"Boot from Hard Disk"},
+      {"id":"boot-choice-2","role":"menuItem","bounds":[0,64,360,16],"route":"enter","readingBounds":[40,64,144,16],"state":{"selected":true,"focused":true},"label":"Boot from CD-ROM"}
+    ]
+  },
+  {
+    "source":"windows98/snapshots/setup-directory-default.png",
+    "size":[640,480],
+    "family":"Windows 98 Setup",
+    "split":"companion",
+    "sha256":"d6d5f753285adfe85c2768b3c7ee26acc3b9db7f6f030a7bca2cbb9cb6500f86",
+    "exclusions":[[0,50,23,30],[0,162,23,32],[0,260,23,37]],
+    "frames":[
+      {"name":"win98-directory-default","geometry":"assumed","backingScale":1}
+    ],
+    "targets":[
+      {"id":"directory-1","role":"radioButton","bounds":[308,181,13,15],"route":"pointer","readingBounds":[309,179,92,19],"state":{"checked":true},"label":"C:\\WINDOWS"},
+      {"id":"directory-2","role":"radioButton","bounds":[308,208,13,15],"route":"pointer","readingBounds":[309,207,92,17],"state":{"checked":false},"label":"Other directory"}
+    ]
+  },
+  {
+    "source":"windows98/snapshots/setup-directory-other.png",
+    "size":[640,480],
+    "family":"Windows 98 Setup",
+    "split":"companion",
+    "sha256":"8451256d3444c8d10b91bd80f5db08225bb690c4dafab6c4defb6add73e1cf26",
+    "exclusions":[[0,50,23,30],[0,162,23,32],[0,260,23,37]],
+    "frames":[
+      {"name":"win98-directory-other","geometry":"assumed","backingScale":1}
+    ],
+    "targets":[
+      {"id":"directory-1","role":"radioButton","bounds":[308,181,13,15],"route":"pointer","readingBounds":[309,179,92,19],"state":{"checked":false},"label":"C:\\WINDOWS"},
+      {"id":"directory-2","role":"radioButton","bounds":[308,208,13,15],"route":"pointer","readingBounds":[309,207,92,17],"state":{"checked":true},"label":"Other directory"}
+    ]
+  },
+  {
+    "source":"windows98/snapshots/setup-components-themes-off.png",
+    "size":[640,480],
+    "family":"Windows 98 Setup",
+    "split":"companion",
+    "sha256":"79362a27a1118740a07512ee8df620ec657bd7ad815760e369ab7efbff76b550",
+    "exclusions":[[0,50,23,30],[0,162,23,32],[0,260,23,37]],
+    "frames":[
+      {"name":"win98-components-off","geometry":"assumed","backingScale":1}
+    ],
+    "targets":[
+      {"id":"themes","role":"checkBox","bounds":[162,278,13,14],"route":"pointer","readingBounds":[162,276,113,18],"state":{"checked":false},"label":"Desktop Themes"}
+    ]
+  },
+  {
+    "source":"windows98/snapshots/setup-components-themes-on.png",
+    "size":[640,480],
+    "family":"Windows 98 Setup",
+    "split":"companion",
+    "sha256":"2bf6722ae7fe22fb712407f53f57b9b245032cbce887730589c2dccec1365a3f",
+    "exclusions":[[0,50,23,30],[0,162,23,32],[0,260,23,37]],
+    "frames":[
+      {"name":"win98-components-on","geometry":"assumed","backingScale":1}
+    ],
+    "targets":[
+      {"id":"themes","role":"checkBox","bounds":[162,278,13,14],"route":"pointer","readingBounds":[162,276,113,18],"state":{"checked":true},"label":"Desktop Themes"}
+    ]
+  },
+  {
+    "source":"windows98/snapshots/setup-user-information-empty.png",
+    "size":[1280,1040],
+    "family":"Windows 98 Setup",
+    "split":"companion",
+    "sha256":"20112f17c6cc4143a92cb7e913fa8f08acf1f04796be0346af72ed017c577ca8",
+    "frames":[
+      {"name":"win98-user-empty","geometry":"assumed","backingScale":2}
+    ],
+    "targets":[
+      {"id":"owner-name","role":"editableText","bounds":[563,440,496,47],"route":"pointer","label":"Name"},
+      {"id":"company","role":"editableText","bounds":[563,518,496,47],"route":"pointer","label":"Company"}
+    ]
+  },
+  {
+    "source":"windows98/snapshots/setup-user-information-sample.png",
+    "size":[1280,1040],
+    "family":"Windows 98 Setup",
+    "split":"companion",
+    "sha256":"31dd70377984adc851206d67d82b54987b1527ce410787cd1f01ca868db346e7",
+    "frames":[
+      {"name":"win98-user-sample","geometry":"assumed","backingScale":2}
+    ],
+    "targets":[
+      {"id":"owner-name","role":"editableText","bounds":[563,440,496,47],"route":"pointer","state":{"focused":true,"value":"TurnOver Lab"},"label":"Name"},
+      {"id":"company","role":"editableText","bounds":[563,518,496,47],"route":"pointer","label":"Company"}
+    ]
+  },
+  {
+    "source":"baseline/improved/utm-stream/debian-initial.png",
+    "size":[1600,1280],
+    "family":"Debian installer stream",
+    "split":"companion",
+    "sha256":"e7198f07623d706c31c593a43be78e05da339e64b5838007d5699d28761cfe1e",
+    "points":[800,640],
+    "frames":[
+      {"name":"debian-stream-initial","geometry":"capture"}
+    ],
+    "targets":[
+      {"id":"installer-choice-1","role":"menuItem","bounds":[199,354,110,31],"route":"enter","state":{"focused":true,"selected":true},"label":"Install"},
+      {"id":"installer-choice-2","role":"menuItem","bounds":[199,392,273,31],"route":"enter","state":{"focused":false,"selected":false},"label":"Graphical install"},
+      {"id":"installer-choice-3","role":"menuItem","bounds":[199,430,319,31],"route":"enter","state":{"focused":false,"selected":false},"label":"Advanced options ..."},
+      {"id":"installer-choice-4","role":"menuItem","bounds":[199,468,707,31],"route":"enter","state":{"focused":false,"selected":false},"label":"Accessible dark contrast installer menu ..."},
+      {"id":"installer-choice-5","role":"menuItem","bounds":[199,506,475,31],"route":"enter","state":{"focused":false,"selected":false},"label":"Install with speech synthesis"}
+    ]
+  },
+  {
+    "source":"baseline/improved/utm-stream/debian-moved.png",
+    "size":[1600,1280],
+    "family":"Debian installer stream",
+    "split":"companion",
+    "sha256":"1cc289657fda85e144bb899a5ed7f6b1006b2e61daabee749fa3e41f23cac304",
+    "points":[800,640],
+    "frames":[
+      {"name":"debian-stream-moved","geometry":"capture"}
+    ],
+    "targets":[
+      {"id":"installer-choice-1","role":"menuItem","bounds":[199,354,110,31],"route":"enter","state":{"focused":false,"selected":false},"label":"Install"},
+      {"id":"installer-choice-2","role":"menuItem","bounds":[199,392,273,31],"route":"enter","state":{"focused":true,"selected":true},"label":"Graphical install"},
+      {"id":"installer-choice-3","role":"menuItem","bounds":[199,430,319,31],"route":"enter","state":{"focused":false,"selected":false},"label":"Advanced options ..."},
+      {"id":"installer-choice-4","role":"menuItem","bounds":[199,468,707,31],"route":"enter","state":{"focused":false,"selected":false},"label":"Accessible dark contrast installer menu ..."},
+      {"id":"installer-choice-5","role":"menuItem","bounds":[199,506,475,31],"route":"enter","state":{"focused":false,"selected":false},"label":"Install with speech synthesis"}
+    ]
+  },
+  {
+    "source":"baseline/improved/utm-stream/debian-advanced.png",
+    "size":[1600,1280],
+    "family":"Debian installer stream",
+    "split":"companion",
+    "sha256":"ed6b533d1e5a5964d292fdb0b2f6b2d09d9b8abd5e0421a961d34882eed4add4",
+    "points":[800,640],
+    "frames":[
+      {"name":"debian-stream-advanced","geometry":"capture"}
+    ],
+    "targets":[
+      {"id":"installer-choice-1","role":"menuItem","bounds":[199,354,110,31],"route":"enter","state":{"focused":false,"selected":false},"label":"Install"},
+      {"id":"installer-choice-2","role":"menuItem","bounds":[199,392,273,31],"route":"enter","state":{"focused":false,"selected":false},"label":"Graphical install"},
+      {"id":"installer-choice-3","role":"menuItem","bounds":[199,430,319,31],"route":"enter","state":{"focused":true,"selected":true},"label":"Advanced options ..."},
+      {"id":"installer-choice-4","role":"menuItem","bounds":[199,468,707,31],"route":"enter","state":{"focused":false,"selected":false},"label":"Accessible dark contrast installer menu ..."},
+      {"id":"installer-choice-5","role":"menuItem","bounds":[199,506,475,31],"route":"enter","state":{"focused":false,"selected":false},"label":"Install with speech synthesis"}
+    ]
+  },
+  {
+    "source":"debian/captures/gtk-before.png",
+    "size":[1280,800],
+    "family":"Debian GTK sample",
+    "split":"validation",
+    "sha256":"887125bc42d5d9fb018580a15d8880757c79867f77a526de8ed7dbd6ef13e5ee",
+    "frames":[
+      {"name":"debian-gtk-before-full","geometry":"assumed","backingScale":1},
+      {"name":"debian-gtk-before-crop","geometry":"assumed","backingScale":1,"crop":[348,195,602,440]}
+    ],
+    "targets":[
+      {"id":"gtk-1","role":"checkBox","bounds":[430,237,16,16],"route":"pointer","readingBounds":[429,235,113,19],"state":{"checked":false},"label":"Show preview"},
+      {"id":"gtk-2","role":"popUpButton","bounds":[426,267,505,37],"route":"pointer","state":{"value":"PDF"},"label":"Format"},
+      {"id":"gtk-3","role":"radioButton","bounds":[430,316,16,16],"route":"pointer","readingBounds":[428,314,68,19],"state":{"checked":true},"label":"Studio"},
+      {"id":"gtk-4","role":"radioButton","bounds":[509,316,16,16],"route":"pointer","readingBounds":[507,314,54,19],"state":{"checked":false},"label":"Field"},
+      {"id":"gtk-5","role":"slider","bounds":[435,368,485,23],"route":"pointer","state":{"value":"45"},"label":"Volume"},
+      {"id":"gtk-6","role":"editableText","bounds":[426,403,505,35],"route":"pointer","label":"Name"},
+      {"id":"gtk-7","role":"list","bounds":[426,449,505,112],"label":"Destinations"},
+      {"id":"gtk-8","role":"listItem","bounds":[426,475,505,23],"route":"pointer","state":{"selected":true},"label":"Local"},
+      {"id":"gtk-9","role":"button","bounds":[426,572,505,35],"route":"pointer","label":"Apply export settings"},
+      {"id":"destination-remote","role":"listItem","bounds":[426,498,505,23],"route":"pointer","readingBounds":[428,499,68,23],"state":{"selected":false},"label":"Remote"},
+      {"id":"destination-archive","role":"listItem","bounds":[426,521,505,23],"route":"pointer","readingBounds":[428,522,69,23],"state":{"selected":false},"label":"Archive"}
+    ]
+  },
+  {
+    "source":"debian/captures/gtk-checkbox-after.png",
+    "size":[1280,800],
+    "family":"Debian GTK sample",
+    "split":"validation",
+    "sha256":"3c35bbde547813579876963ec4cd9ae753b78a68a59e7a778239e3318a52102c",
+    "frames":[
+      {"name":"debian-gtk-checkbox-after-full","geometry":"assumed","backingScale":1},
+      {"name":"debian-gtk-checkbox-after-crop","geometry":"assumed","backingScale":1,"crop":[348,195,602,440]}
+    ],
+    "targets":[
+      {"id":"gtk-1","role":"checkBox","bounds":[430,237,16,16],"route":"pointer","readingBounds":[429,235,113,19],"state":{"checked":true},"label":"Show preview"},
+      {"id":"gtk-2","role":"popUpButton","bounds":[426,267,505,37],"route":"pointer","state":{"value":"PDF"},"label":"Format"},
+      {"id":"gtk-3","role":"radioButton","bounds":[430,316,16,16],"route":"pointer","readingBounds":[428,314,68,19],"state":{"checked":true},"label":"Studio"},
+      {"id":"gtk-4","role":"radioButton","bounds":[509,316,16,16],"route":"pointer","readingBounds":[507,314,54,19],"state":{"checked":false},"label":"Field"},
+      {"id":"gtk-5","role":"slider","bounds":[435,368,485,23],"route":"pointer","state":{"value":"45"},"label":"Volume"},
+      {"id":"gtk-6","role":"editableText","bounds":[426,403,505,35],"route":"pointer","label":"Name"},
+      {"id":"gtk-7","role":"list","bounds":[426,449,505,112],"label":"Destinations"},
+      {"id":"gtk-8","role":"listItem","bounds":[426,475,505,23],"route":"pointer","state":{"selected":true},"label":"Local"},
+      {"id":"gtk-9","role":"button","bounds":[426,572,505,35],"route":"pointer","label":"Apply export settings"},
+      {"id":"destination-remote","role":"listItem","bounds":[426,498,505,23],"route":"pointer","readingBounds":[428,499,68,23],"state":{"selected":false},"label":"Remote"},
+      {"id":"destination-archive","role":"listItem","bounds":[426,521,505,23],"route":"pointer","readingBounds":[428,522,69,23],"state":{"selected":false},"label":"Archive"}
+    ]
+  },
+  {
+    "source":"debian/captures/gtk-multiselect-alternate.png",
+    "size":[1280,800],
+    "family":"Debian GTK sample",
+    "split":"validation",
+    "sha256":"ba9c0f43fd9878781cbeeddd132fc29f5a2f83524c65d24ea6e4c03f0a613388",
+    "frames":[
+      {"name":"debian-gtk-multiselect-alternate-full","geometry":"assumed","backingScale":1},
+      {"name":"debian-gtk-multiselect-alternate-crop","geometry":"assumed","backingScale":1,"crop":[348,195,602,440]}
+    ],
+    "targets":[
+      {"id":"gtk-1","role":"checkBox","bounds":[430,237,16,16],"route":"pointer","readingBounds":[429,235,113,19],"state":{"checked":true},"label":"Show preview"},
+      {"id":"gtk-2","role":"popUpButton","bounds":[426,267,505,37],"route":"pointer","state":{"value":"PNG"},"label":"Format"},
+      {"id":"gtk-3","role":"radioButton","bounds":[430,316,16,16],"route":"pointer","readingBounds":[428,314,68,19],"state":{"checked":false},"label":"Studio"},
+      {"id":"gtk-4","role":"radioButton","bounds":[509,316,16,16],"route":"pointer","readingBounds":[507,314,54,19],"state":{"checked":true},"label":"Field"},
+      {"id":"gtk-5","role":"slider","bounds":[435,368,485,23],"route":"pointer","state":{"value":"70"},"label":"Volume"},
+      {"id":"gtk-6","role":"editableText","bounds":[426,403,505,35],"route":"pointer","label":"Name"},
+      {"id":"gtk-7","role":"list","bounds":[426,449,505,112],"label":"Destinations"},
+      {"id":"gtk-8","role":"listItem","bounds":[426,475,505,23],"route":"pointer","state":{"selected":true},"label":"Local"},
+      {"id":"gtk-9","role":"button","bounds":[426,572,505,35],"route":"pointer","label":"Apply export settings"},
+      {"id":"destination-remote","role":"listItem","bounds":[426,498,505,23],"route":"pointer","readingBounds":[428,499,68,23],"state":{"selected":false},"label":"Remote"},
+      {"id":"destination-archive","role":"listItem","bounds":[426,521,505,23],"route":"pointer","readingBounds":[428,522,69,23],"state":{"selected":true},"label":"Archive"}
+    ]
+  },
+  {
+    "source":"wine/vlc/snapshots/playback-02.png",
+    "size":[1200,904],
+    "family":"Wine VLC",
+    "split":"companion",
+    "sha256":"f2568c053b1dec7e466e8596251d210907103f071509c857035b5f507f4ae931",
+    "frames":[
+      {"name":"wine-vlc-playback-02","geometry":"assumed","backingScale":2}
+    ],
+    "targets":[
+      {"id":"seek","role":"slider","bounds":[106,806,992,22],"route":"pointer","state":{"value":"00:02 of 00:05"},"label":"Playback position"}
+    ]
+  },
+  {
+    "source":"wine/vlc/snapshots/playback-03.png",
+    "size":[1200,904],
+    "family":"Wine VLC",
+    "split":"companion",
+    "sha256":"eeb37c6eb1491ebef6f94ad5ed5dad461d594616ddd4dd04b6bfb0bb869b8009",
+    "frames":[
+      {"name":"wine-vlc-playback-03","geometry":"assumed","backingScale":2}
+    ],
+    "targets":[
+      {"id":"seek","role":"slider","bounds":[106,806,992,22],"route":"pointer","state":{"value":"00:03 of 00:05"},"label":"Playback position"}
+    ]
+  }
+]}
