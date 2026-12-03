@@ -5,21 +5,22 @@ import CoreVideo
 import Foundation
 import ImageIO
 
-private enum ProfileError: Error {
+enum ProfileError: Error {
     case usage, badImage, badModel, missingPixels
 }
 
-private struct Control: Codable {
+struct Control: Codable {
     let role: String
     let x: Double
     let y: Double
     let width: Double
     let height: Double
+    let hasHitRect: Bool?
 
     var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
 }
 
-private struct Fixture: Codable {
+struct Fixture: Codable {
     let name: String
     let width: Double
     let height: Double
@@ -29,13 +30,13 @@ private struct Fixture: Codable {
     var points: CGSize { CGSize(width: width, height: height) }
 }
 
-private struct LiveResult: Decodable {
+struct LiveResult: Decodable {
     let fixture: String
     let observations: [Control]
     let milliseconds: Double
 }
 
-private struct Finding {
+struct Finding {
     let role: String
     let rect: CGRect
     let score: Float
@@ -47,17 +48,17 @@ private struct Input {
     let fitted: CGRect
 }
 
-private struct Tile {
+struct Tile {
     let image: CGImage
     let source: CGRect
     let interior: CGRect
 }
 
-private let interactiveRoles: Set<String> = [
+let interactiveRoles: Set<String> = [
     "button", "checkbox", "radiobox", "select", "slider", "text input", "switch", "link", "tab", "menu item",
 ]
 
-private func modelRole(_ role: String) -> String {
+func modelRole(_ role: String) -> String {
     switch role.lowercased().replacingOccurrences(of: "_", with: " ") {
     case "utility button": "button"
     case "check box": "checkbox"
@@ -70,7 +71,7 @@ private func modelRole(_ role: String) -> String {
     }
 }
 
-private func image(at path: URL) throws -> CGImage {
+func image(at path: URL) throws -> CGImage {
     guard let source = CGImageSourceCreateWithURL(path as CFURL, nil),
           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw ProfileError.badImage }
     return image
@@ -133,7 +134,7 @@ private func input(_ tile: Tile, width: Int, height: Int) throws -> Input {
     return Input(provider: provider, source: tile.source, fitted: fitted)
 }
 
-private func overlap(_ a: CGRect, _ b: CGRect) -> CGFloat {
+func overlap(_ a: CGRect, _ b: CGRect) -> CGFloat {
     let intersection = a.intersection(b)
     let shared = intersection.width * intersection.height
     return shared / (a.width * a.height + b.width * b.height - shared)
@@ -176,7 +177,7 @@ private func findings<Value: BinaryFloatingPoint & MLShapedArrayScalar>(
     }
 }
 
-private func deduplicate(_ matches: [Finding]) -> [Finding] {
+func deduplicate(_ matches: [Finding]) -> [Finding] {
     var unique: [Finding] = []
     for item in matches.sorted(by: { $0.score > $1.score }) where unique.count < 500 {
         if !unique.contains(where: { $0.role == item.role && overlap($0.rect, item.rect) >= 0.45 }) {
@@ -206,9 +207,16 @@ private func placement(_ url: URL, _ configuration: MLModelConfiguration) async 
     return count.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
 }
 
-private func score(_ found: [Finding], fixture: Fixture) -> String {
+struct MatchResult {
+    let matched: [Control]
+    let missed: [Control]
+    let other: [Finding]
+}
+
+func scoreMatches(_ found: [Finding], fixture: Fixture) -> MatchResult {
     var remaining = fixture.controls
-    var wrong: [String] = []
+    var matched: [Control] = []
+    var other: [Finding] = []
     let typed = found.filter { interactiveRoles.contains($0.role) }
     for candidate in typed.sorted(by: { $0.score > $1.score }) {
         let center = CGPoint(x: candidate.rect.midX, y: candidate.rect.midY)
@@ -216,16 +224,22 @@ private func score(_ found: [Finding], fixture: Fixture) -> String {
             $0.role == candidate.role && $0.rect.contains(center) && candidate.rect.width <= $0.width * 1.5
                 && candidate.rect.height <= $0.height * 1.5
         }) {
-            remaining.remove(at: index)
+            matched.append(remaining.remove(at: index))
         } else {
-            wrong.append("\(candidate.role)@\(Int(center.x)),\(Int(center.y))")
+            other.append(candidate)
         }
     }
-    let matched = fixture.controls.count - remaining.count
+    return MatchResult(matched: matched, missed: remaining, other: other)
+}
+
+func score(_ found: [Finding], fixture: Fixture) -> String {
+    let result = scoreMatches(found, fixture: fixture)
+    let matched = result.matched.count
     if fixture.sparse == true {
-        return "\(matched)/\(fixture.controls.count) annotated targets matched, \(typed.count - matched) other typed proposals"
+        return "\(matched)/\(fixture.controls.count) annotated targets matched, \(result.other.count) other typed proposals"
     }
-    return "\(matched)/\(fixture.controls.count) matched, \(wrong.count) false, missed [\(remaining.map(\.role).joined(separator: ", "))], false [\(wrong.joined(separator: "; "))]"
+    let wrong = result.other.map { "\($0.role)@\(Int($0.rect.midX)),\(Int($0.rect.midY))" }
+    return "\(matched)/\(fixture.controls.count) matched, \(wrong.count) false, missed [\(result.missed.map(\.role).joined(separator: ", "))], false [\(wrong.joined(separator: "; "))]"
 }
 
 private func milliseconds(_ start: CFAbsoluteTime) -> Double { (CFAbsoluteTimeGetCurrent() - start) * 1_000 }
@@ -234,6 +248,51 @@ private func timing(_ measured: [Double]) -> String {
     let sorted = measured.sorted()
     func percentile(_ fraction: Double) -> Double { sorted[max(0, Int(ceil(Double(sorted.count) * fraction)) - 1)] }
     return String(format: "p50 %.2f ms, p95 %.2f ms", percentile(0.5), percentile(0.95))
+}
+
+struct ScreenParser {
+    private let model: MLModel
+    private let size: MLImageConstraint
+    private let labels: [String]
+
+    init(_ url: URL, configuration: MLModelConfiguration) throws {
+        model = try MLModel(contentsOf: url, configuration: configuration)
+        guard let size = model.modelDescription.inputDescriptionsByName["image"]?.imageConstraint,
+              let metadata = model.modelDescription.metadata[.creatorDefinedKey] as? [String: String],
+              let labelData = metadata["turnover.screenparser.labels"]?.data(using: .utf8) else { throw ProfileError.badModel }
+        self.size = size
+        labels = try JSONDecoder().decode([String].self, from: labelData).map(modelRole)
+    }
+
+    func detect(_ pieces: [Tile]) async throws -> (findings: [Finding], predictionMilliseconds: Double) {
+        var prediction = 0.0
+        var matches: [Finding] = []
+        for tile in pieces {
+            let prepared = try input(tile, width: size.pixelsWide, height: size.pixelsHigh)
+            let predictionStart = CFAbsoluteTimeGetCurrent()
+            let output = try await model.prediction(from: prepared.provider)
+            prediction += milliseconds(predictionStart)
+            guard let raw = output.featureValue(for: "detections")?.multiArrayValue else { throw ProfileError.badModel }
+            let found: [Finding]
+            switch raw.dataType {
+            case .float16: found = try findings(raw, as: Float16.self, labels: labels, input: prepared, threshold: 0.25)
+            case .float32: found = try findings(raw, as: Float.self, labels: labels, input: prepared, threshold: 0.25)
+            default: throw ProfileError.badModel
+            }
+            matches.append(contentsOf: found.filter { tile.interior.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY)) })
+        }
+        return (deduplicate(matches), prediction)
+    }
+}
+
+func loadFixtures(_ folder: URL) throws -> [Fixture] {
+    try JSONDecoder().decode([Fixture].self, from: Data(contentsOf: folder.appendingPathComponent("fixtures.json")))
+}
+
+func loadLiveResults(_ path: String) throws -> [LiveResult] {
+    try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n").map {
+        try JSONDecoder().decode(LiveResult.self, from: Data($0.utf8))
+    }
 }
 
 @main
@@ -250,10 +309,8 @@ private struct Profile {
         }
         if args.count == 4, args[1] == "--compare-live" {
             let folder = URL(fileURLWithPath: args[2], isDirectory: true)
-            let fixtures = try JSONDecoder().decode([Fixture].self, from: Data(contentsOf: folder.appendingPathComponent("fixtures.json")))
-            let results = try String(contentsOfFile: args[3], encoding: .utf8).split(separator: "\n").map {
-                try JSONDecoder().decode(LiveResult.self, from: Data($0.utf8))
-            }
+            let fixtures = try loadFixtures(folder)
+            let results = try loadLiveResults(args[3])
             for result in results {
                 guard let fixture = fixtures.first(where: { $0.name == result.fixture }) else { throw ProfileError.badImage }
                 let typed = result.observations.map { Finding(role: modelRole($0.role), rect: $0.rect, score: 1) }
@@ -261,14 +318,21 @@ private struct Profile {
             }
             return
         }
+        if args.count == 5, args[1] == "--evaluate-fusion" {
+            let modelURL = URL(fileURLWithPath: args[2])
+            let folder = URL(fileURLWithPath: args[3], isDirectory: true)
+            try await evaluateFusion(modelURL: modelURL, fixtureFolder: folder, liveResults: loadLiveResults(args[4]))
+            return
+        }
         guard args.count == 4 || args.count == 5, let repeats = Int(args[3]), repeats > 0 else {
             print("usage: profile ScreenParser.mlmodelc fixture-directory iterations [all|cpu|cpu+ane|cpu+gpu|vision] [--tile pixels]")
             print("       profile --compare-live fixture-directory live-results.jsonl")
+            print("       profile --evaluate-fusion ScreenParser.mlmodelc fixture-directory live-results.jsonl")
             throw ProfileError.usage
         }
         let modelURL = URL(fileURLWithPath: args[1])
         let folder = URL(fileURLWithPath: args[2], isDirectory: true)
-        let fixtures = try JSONDecoder().decode([Fixture].self, from: Data(contentsOf: folder.appendingPathComponent("fixtures.json")))
+        let fixtures = try loadFixtures(folder)
         guard !fixtures.isEmpty else { throw ProfileError.badImage }
         let images = try fixtures.map { try image(at: folder.appendingPathComponent($0.name + ".png")) }
         let modes: [(String, MLComputeUnits)] = [("cpu", .cpuOnly), ("cpu+ane", .cpuAndNeuralEngine), ("cpu+gpu", .cpuAndGPU), ("all", .all)]
@@ -279,35 +343,15 @@ private struct Profile {
             let configuration = MLModelConfiguration()
             configuration.computeUnits = units
             let loadStart = CFAbsoluteTimeGetCurrent()
-            let model = try MLModel(contentsOf: modelURL, configuration: configuration)
+            let detector = try ScreenParser(modelURL, configuration: configuration)
             let load = milliseconds(loadStart)
-            guard let size = model.modelDescription.inputDescriptionsByName["image"]?.imageConstraint,
-                  let metadata = model.modelDescription.metadata[.creatorDefinedKey] as? [String: String],
-                  let labelData = metadata["turnover.screenparser.labels"]?.data(using: .utf8) else { throw ProfileError.badModel }
-            let labels = try JSONDecoder().decode([String].self, from: labelData).map(modelRole)
             var predictionTimes: [Double] = [], completeTimes: [Double] = []
             for i in -4..<repeats {
                 let time = CFAbsoluteTimeGetCurrent()
                 let index = (i + 4) % images.count
                 let frame = CGRect(origin: .zero, size: fixtures[index].points)
                 let pieces = tiles(images[index], source: frame, side: side)
-                var prediction = 0.0
-                var matches: [Finding] = []
-                for tile in pieces {
-                    let prepared = try input(tile, width: size.pixelsWide, height: size.pixelsHigh)
-                    let predictionStart = CFAbsoluteTimeGetCurrent()
-                    let output = try await model.prediction(from: prepared.provider)
-                    prediction += milliseconds(predictionStart)
-                    guard let raw = output.featureValue(for: "detections")?.multiArrayValue else { throw ProfileError.badModel }
-                    let found: [Finding]
-                    switch raw.dataType {
-                    case .float16: found = try findings(raw, as: Float16.self, labels: labels, input: prepared, threshold: 0.25)
-                    case .float32: found = try findings(raw, as: Float.self, labels: labels, input: prepared, threshold: 0.25)
-                    default: throw ProfileError.badModel
-                    }
-                    matches.append(contentsOf: found.filter { tile.interior.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY)) })
-                }
-                let found = deduplicate(matches)
+                let (found, prediction) = try await detector.detect(pieces)
                 if i >= 0 {
                     predictionTimes.append(prediction)
                     completeTimes.append(milliseconds(time))

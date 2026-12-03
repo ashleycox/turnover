@@ -19,7 +19,7 @@ YOLO_CONFIG_DIR="$study/ultralytics" "$study/venv/bin/python" Tools/screen-recog
   "$study/screenparser.pt" "$study/ScreenParser.mlpackage"
 xcrun coremlcompiler compile "$study/ScreenParser.mlpackage" "$study"
 swift Tools/screen-recognition/fixtures.swift "$study/fixtures"
-swiftc -O -package-name TurnOver Tools/screen-recognition/profile.swift \
+swiftc -O -package-name TurnOver Tools/screen-recognition/{profile,fusion}.swift \
   Sources/Core/ScreenRecognition/ScreenInterface.swift -o "$study/profile"
 "$study/profile" "$study/ScreenParser.mlmodelc" "$study/fixtures" 32
 "$study/profile" "$study/ScreenParser.mlmodelc" "$study/fixtures" 1 vision
@@ -76,6 +76,31 @@ The controlled sample has seven target controls in each of four 1280 × 800 imag
 Live Vision recognised all four closed popups and text fields and three sliders in these images. Its three warm controlled passes took 50–70 ms. The legacy document recogniser's first two passes took 109 s and 55 s during cold Vision model compilation on this Mac, then 434 and 215 ms.
 
 The UI-Vision fixtures use sparsely annotated buttons from Darktable, FreeCAD, Qt Creator and LibreOffice. Their annotations measure target matches only, since other visible controls may be valid. Most annotated buttons are small toolbar icons. The model yielded zero typed matches at whole-frame scale and with either 960- or 640-pixel overlapping tiles. Tiling increased the per-frame cost and false proposals on the controlled sample. A better model needs training and validation on desktop controls at their native scales, with icon-only and custom-rendered interfaces held out by app.
+
+## Combining model proposals with visible evidence
+
+Run the comparison with the same fixture manifests and Vision results captured above.
+
+```sh
+"$study/profile" --evaluate-fusion "$study/ScreenParser.mlmodelc" "$study/fixtures" "$study/live-results.jsonl"
+"$study/profile" --evaluate-fusion "$study/ScreenParser.mlmodelc" "$study/desktop-fixtures" "$study/desktop-live-results.jsonl"
+```
+
+The comparison preserves all existing Vision results for the additive alternatives. The glyph alternatives add a read-only suggestion only if a model button proposal overlaps exactly one Vision glyph, each rectangle contains the other's centre, and no competing role or existing typed control covers it. They use whole-frame proposals at 0.50 and 0.25 confidence, then 160-pixel crops around Vision glyphs at 0.50. The local contour alternative starts with previously untyped compact model button proposals at 0.25 and uses a separate full-resolution 240-pixel crop and Vision contour request to look for a visible mark. The crop corroborates a glyph's presence. It cannot establish what a click would do.
+
+| Method | Button / 8 | Checkbox / 4 | Radio / 4 | Popup / 4 | Slider / 4 | Text field / 4 | False on controlled fixtures |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Live Vision | 4 | 1 | 2 | 4 | 3 | 4 | 0 |
+| ScreenParser | 8 | 2 | 2 | 4 | 1 | 0 | 4 radio proposals |
+| Require agreement for existing controls | 4 | 0 | 2 | 4 | 0 | 0 | 0 |
+| Vision plus glyph suggestions at 0.50 | 4 | 1 | 2 | 4 | 3 | 4 | 0 |
+| Vision plus glyph suggestions at 0.25 | 5 | 1 | 2 | 4 | 3 | 4 | 0 |
+| Vision plus 160-pixel glyph crops | 4 | 1 | 2 | 4 | 3 | 4 | 0 |
+| Vision plus independent local contours | 6 | 1 | 2 | 4 | 3 | 4 | 0 |
+
+Requiring agreement discarded an otherwise correct checkbox, three sliders, and all four text fields. The local contour experiment added two light-appearance magnifier hints in the controlled sample. The 148 Vision glyph crops on the public desktop fixtures added zero matches against the 17 annotated toolbar buttons. Whole-frame glyph corroboration also added zero. Local contours added one unverified proposal at a symbol resembling Qt Creator's right-sidebar toggle. Even using the annotated button locations as advance information gave zero desktop matches with 96-, 160-, or 256-pixel crops. On the controlled fixtures those same crop sizes recovered zero, zero and four of the eight buttons, respectively. [Qt Creator sidebar controls](https://doc.qt.io/qtcreator/creator-how-to-show-and-hide-sidebars.html)
+
+Keep the app's current Vision and AX evidence for interaction. A future detector could provide read-only icon descriptions where native-scale geometry independently corroborates the proposal, with its confidence and effect measured against held-out desktop data. The improvement on two controlled images is too narrow to justify the reference checkpoint in the app.
 
 The release-built offline probe repeated the 18/28 controlled result with three warm passes at 54–61 ms. A separate replay of the four desktop screenshots took 0.53–4.05 seconds per full image while a build was running. The offline probe uses the source image size. The live stream caps frames, coalesces changes and can reread a focused region, so these timings do not measure command response or capture-to-speech latency.
 
