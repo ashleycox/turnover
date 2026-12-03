@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import CoreGraphics
+import CoreML
+import CoreVideo
+import Foundation
+import ImageIO
+
+private enum ProfileError: Error {
+    case usage, badImage, badModel, missingPixels
+}
+
+private struct Control: Codable {
+    let role: String
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+
+    var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+}
+
+private struct Fixture: Codable {
+    let name: String
+    let width: Double
+    let height: Double
+    let controls: [Control]
+    let sparse: Bool?
+
+    var points: CGSize { CGSize(width: width, height: height) }
+}
+
+private struct LiveResult: Decodable {
+    let fixture: String
+    let observations: [Control]
+    let milliseconds: Double
+}
+
+private struct Finding {
+    let role: String
+    let rect: CGRect
+    let score: Float
+}
+
+private struct Input {
+    let provider: MLDictionaryFeatureProvider
+    let source: CGRect
+    let fitted: CGRect
+}
+
+private struct Tile {
+    let image: CGImage
+    let source: CGRect
+    let interior: CGRect
+}
+
+private let interactiveRoles: Set<String> = [
+    "button", "checkbox", "radiobox", "select", "slider", "text input", "switch", "link", "tab", "menu item",
+]
+
+private func modelRole(_ role: String) -> String {
+    switch role.lowercased().replacingOccurrences(of: "_", with: " ") {
+    case "utility button": "button"
+    case "check box": "checkbox"
+    case "radio box", "radio button", "radiobutton": "radiobox"
+    case "dropdown", "drop down", "select box", "popupbutton", "popup button": "select"
+    case "text field", "textbox", "textinput", "editabletext", "search field", "searchfield": "text input"
+    case "menuitem": "menu item"
+    case "toggles": "switch"
+    default: role.lowercased().replacingOccurrences(of: "_", with: " ")
+    }
+}
+
+private func image(at path: URL) throws -> CGImage {
+    guard let source = CGImageSourceCreateWithURL(path as CFURL, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw ProfileError.badImage }
+    return image
+}
+
+private func tiles(_ image: CGImage, source: CGRect, side: Int?) -> [Tile] {
+    guard let side else { return [Tile(image: image, source: source, interior: source)] }
+    func starts(_ length: Int) -> [Int] {
+        let end = max(0, length - side)
+        return Array(stride(from: 0, to: end, by: side * 4 / 5)) + [end]
+    }
+    let xs = starts(image.width), ys = starts(image.height)
+    let scaleX = source.width / CGFloat(image.width), scaleY = source.height / CGFloat(image.height)
+    func intervals(_ starts: [Int], index: Int, length: Int) -> (Double, Double) {
+        let start = index == 0 ? 0 : Double(starts[index - 1] + side + starts[index]) / 2
+        let end = index == starts.count - 1 ? Double(length) : Double(starts[index] + side + starts[index + 1]) / 2
+        return (start, end)
+    }
+    return ys.enumerated().flatMap { row, y in
+        xs.enumerated().compactMap { column, x in
+            let w = min(side, image.width - x), h = min(side, image.height - y)
+            guard let crop = image.cropping(to: CGRect(x: x, y: y, width: w, height: h)) else { return nil }
+            let (left, right) = intervals(xs, index: column, length: image.width)
+            let (top, bottom) = intervals(ys, index: row, length: image.height)
+            return Tile(image: crop,
+                        source: CGRect(x: Double(x) * scaleX, y: Double(y) * scaleY,
+                                       width: Double(w) * scaleX, height: Double(h) * scaleY),
+                        interior: CGRect(x: left * scaleX, y: top * scaleY,
+                                         width: (right - left) * scaleX, height: (bottom - top) * scaleY))
+        }
+    }
+}
+
+private func input(_ tile: Tile, width: Int, height: Int) throws -> Input {
+    let image = tile.image
+    let scale = min(CGFloat(width) / CGFloat(image.width), CGFloat(height) / CGFloat(image.height))
+    let fittedWidth = round(CGFloat(image.width) * scale)
+    let fittedHeight = round(CGFloat(image.height) * scale)
+    let fitted = CGRect(x: floor((CGFloat(width) - fittedWidth) / 2),
+                        y: floor((CGFloat(height) - fittedHeight) / 2),
+                        width: fittedWidth, height: fittedHeight)
+    var buffer: CVPixelBuffer?
+    let result = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
+                                     [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
+    guard result == kCVReturnSuccess, let buffer else { throw ProfileError.missingPixels }
+    CVPixelBufferLockBaseAddress(buffer, [])
+    defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+    let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+    guard let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height,
+                                  bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info) else {
+        throw ProfileError.missingPixels
+    }
+    context.setFillColor(gray: 114 / 255, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    context.interpolationQuality = .medium
+    context.draw(image, in: CGRect(x: fitted.minX, y: CGFloat(height) - fitted.maxY,
+                                  width: fitted.width, height: fitted.height))
+    let provider = try MLDictionaryFeatureProvider(dictionary: ["image": MLFeatureValue(pixelBuffer: buffer)])
+    return Input(provider: provider, source: tile.source, fitted: fitted)
+}
+
+private func overlap(_ a: CGRect, _ b: CGRect) -> CGFloat {
+    let intersection = a.intersection(b)
+    let shared = intersection.width * intersection.height
+    return shared / (a.width * a.height + b.width * b.height - shared)
+}
+
+private func findings<Value: BinaryFloatingPoint & MLShapedArrayScalar>(
+    _ tensor: MLMultiArray, as type: Value.Type, labels: [String], input: Input, threshold: Float
+) throws -> [Finding] {
+    let shape = tensor.shape.map(\.intValue)
+    let stride = tensor.strides.map(\.intValue)
+    guard shape.count == 3, shape[0] == 1, shape[1] == labels.count + 4 else {
+        throw ProfileError.badModel
+    }
+    return tensor.withUnsafeBufferPointer(ofType: type) { values in
+        func value(_ channel: Int, _ anchor: Int) -> Float { Float(values[channel * stride[1] + anchor * stride[2]]) }
+        var matches: [Finding] = []
+        let scaleX = input.source.width / input.fitted.width
+        let scaleY = input.source.height / input.fitted.height
+        for anchor in 0..<shape[2] {
+            var best = threshold
+            var bestRole: String?
+            for (index, label) in labels.enumerated() {
+                let score = value(index + 4, anchor)
+                if score >= best {
+                    best = score
+                    bestRole = label
+                }
+            }
+            guard let bestRole else { continue }
+            let w = CGFloat(value(2, anchor)), h = CGFloat(value(3, anchor))
+            let x = CGFloat(value(0, anchor)) - w / 2, y = CGFloat(value(1, anchor)) - h / 2
+            let rect = CGRect(x: input.source.minX + (x - input.fitted.minX) * scaleX,
+                              y: input.source.minY + (y - input.fitted.minY) * scaleY,
+                              width: w * scaleX, height: h * scaleY).intersection(input.source)
+            if !rect.isNull, rect.width >= 1, rect.height >= 1 {
+                matches.append(Finding(role: bestRole, rect: rect, score: best))
+            }
+        }
+        return matches
+    }
+}
+
+private func deduplicate(_ matches: [Finding]) -> [Finding] {
+    var unique: [Finding] = []
+    for item in matches.sorted(by: { $0.score > $1.score }) where unique.count < 500 {
+        if !unique.contains(where: { $0.role == item.role && overlap($0.rect, item.rect) >= 0.45 }) {
+            unique.append(item)
+        }
+    }
+    return unique
+}
+
+@available(macOS 14.4, *)
+private func placement(_ url: URL, _ configuration: MLModelConfiguration) async throws -> String {
+    let plan = try await MLComputePlan.load(contentsOf: url, configuration: configuration)
+    guard case .program(let program) = plan.modelStructure, let main = program.functions["main"] else { return "N/A" }
+    var count: [String: Int] = [:]
+    for operation in main.block.operations where operation.operatorName != "const" {
+        guard let usage = plan.deviceUsage(for: operation) else {
+            count["unreported", default: 0] += 1
+            continue
+        }
+        switch usage.preferred {
+        case .cpu: count["CPU", default: 0] += 1
+        case .gpu: count["GPU", default: 0] += 1
+        case .neuralEngine: count["ANE", default: 0] += 1
+        @unknown default: count["unknown", default: 0] += 1
+        }
+    }
+    return count.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+}
+
+private func score(_ found: [Finding], fixture: Fixture) -> String {
+    var remaining = fixture.controls
+    var wrong: [String] = []
+    let typed = found.filter { interactiveRoles.contains($0.role) }
+    for candidate in typed.sorted(by: { $0.score > $1.score }) {
+        let center = CGPoint(x: candidate.rect.midX, y: candidate.rect.midY)
+        if let index = remaining.firstIndex(where: {
+            $0.role == candidate.role && $0.rect.contains(center) && candidate.rect.width <= $0.width * 1.5
+                && candidate.rect.height <= $0.height * 1.5
+        }) {
+            remaining.remove(at: index)
+        } else {
+            wrong.append("\(candidate.role)@\(Int(center.x)),\(Int(center.y))")
+        }
+    }
+    let matched = fixture.controls.count - remaining.count
+    if fixture.sparse == true {
+        return "\(matched)/\(fixture.controls.count) annotated targets matched, \(typed.count - matched) other typed proposals"
+    }
+    return "\(matched)/\(fixture.controls.count) matched, \(wrong.count) false, missed [\(remaining.map(\.role).joined(separator: ", "))], false [\(wrong.joined(separator: "; "))]"
+}
+
+private func milliseconds(_ start: CFAbsoluteTime) -> Double { (CFAbsoluteTimeGetCurrent() - start) * 1_000 }
+
+private func timing(_ measured: [Double]) -> String {
+    let sorted = measured.sorted()
+    func percentile(_ fraction: Double) -> Double { sorted[max(0, Int(ceil(Double(sorted.count) * fraction)) - 1)] }
+    return String(format: "p50 %.2f ms, p95 %.2f ms", percentile(0.5), percentile(0.95))
+}
+
+@main
+private struct Profile {
+    static func main() async throws {
+        var args = CommandLine.arguments
+        var side: Int?
+        if let option = args.firstIndex(of: "--tile") {
+            guard args.indices.contains(option + 1), let pixels = Int(args[option + 1]), (320...1600).contains(pixels) else {
+                throw ProfileError.usage
+            }
+            side = pixels
+            args.removeSubrange(option...option + 1)
+        }
+        if args.count == 4, args[1] == "--compare-live" {
+            let folder = URL(fileURLWithPath: args[2], isDirectory: true)
+            let fixtures = try JSONDecoder().decode([Fixture].self, from: Data(contentsOf: folder.appendingPathComponent("fixtures.json")))
+            let results = try String(contentsOfFile: args[3], encoding: .utf8).split(separator: "\n").map {
+                try JSONDecoder().decode(LiveResult.self, from: Data($0.utf8))
+            }
+            for result in results {
+                guard let fixture = fixtures.first(where: { $0.name == result.fixture }) else { throw ProfileError.badImage }
+                let typed = result.observations.map { Finding(role: modelRole($0.role), rect: $0.rect, score: 1) }
+                print("Live Vision \(fixture.name): \(score(typed, fixture: fixture)), \(Int(result.milliseconds)) ms")
+            }
+            return
+        }
+        guard args.count == 4 || args.count == 5, let repeats = Int(args[3]), repeats > 0 else {
+            print("usage: profile ScreenParser.mlmodelc fixture-directory iterations [all|cpu|cpu+ane|cpu+gpu|vision] [--tile pixels]")
+            print("       profile --compare-live fixture-directory live-results.jsonl")
+            throw ProfileError.usage
+        }
+        let modelURL = URL(fileURLWithPath: args[1])
+        let folder = URL(fileURLWithPath: args[2], isDirectory: true)
+        let fixtures = try JSONDecoder().decode([Fixture].self, from: Data(contentsOf: folder.appendingPathComponent("fixtures.json")))
+        guard !fixtures.isEmpty else { throw ProfileError.badImage }
+        let images = try fixtures.map { try image(at: folder.appendingPathComponent($0.name + ".png")) }
+        let modes: [(String, MLComputeUnits)] = [("cpu", .cpuOnly), ("cpu+ane", .cpuAndNeuralEngine), ("cpu+gpu", .cpuAndGPU), ("all", .all)]
+        if args.count == 5, args[4] != "vision", !modes.contains(where: { $0.0 == args[4] }) {
+            throw ProfileError.usage
+        }
+        for (name, units) in modes where args.count == 4 || name == args[4] {
+            let configuration = MLModelConfiguration()
+            configuration.computeUnits = units
+            let loadStart = CFAbsoluteTimeGetCurrent()
+            let model = try MLModel(contentsOf: modelURL, configuration: configuration)
+            let load = milliseconds(loadStart)
+            guard let size = model.modelDescription.inputDescriptionsByName["image"]?.imageConstraint,
+                  let metadata = model.modelDescription.metadata[.creatorDefinedKey] as? [String: String],
+                  let labelData = metadata["turnover.screenparser.labels"]?.data(using: .utf8) else { throw ProfileError.badModel }
+            let labels = try JSONDecoder().decode([String].self, from: labelData).map(modelRole)
+            var predictionTimes: [Double] = [], completeTimes: [Double] = []
+            for i in -4..<repeats {
+                let time = CFAbsoluteTimeGetCurrent()
+                let index = (i + 4) % images.count
+                let frame = CGRect(origin: .zero, size: fixtures[index].points)
+                let pieces = tiles(images[index], source: frame, side: side)
+                var prediction = 0.0
+                var matches: [Finding] = []
+                for tile in pieces {
+                    let prepared = try input(tile, width: size.pixelsWide, height: size.pixelsHigh)
+                    let predictionStart = CFAbsoluteTimeGetCurrent()
+                    let output = try await model.prediction(from: prepared.provider)
+                    prediction += milliseconds(predictionStart)
+                    guard let raw = output.featureValue(for: "detections")?.multiArrayValue else { throw ProfileError.badModel }
+                    let found: [Finding]
+                    switch raw.dataType {
+                    case .float16: found = try findings(raw, as: Float16.self, labels: labels, input: prepared, threshold: 0.25)
+                    case .float32: found = try findings(raw, as: Float.self, labels: labels, input: prepared, threshold: 0.25)
+                    default: throw ProfileError.badModel
+                    }
+                    matches.append(contentsOf: found.filter { tile.interior.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY)) })
+                }
+                let found = deduplicate(matches)
+                if i >= 0 {
+                    predictionTimes.append(prediction)
+                    completeTimes.append(milliseconds(time))
+                } else if name == "all" {
+                    print("ScreenParser \(fixtures[index].name) (\(pieces.count) tiles): \(score(found, fixture: fixtures[index]))")
+                }
+            }
+            print("\(name): load \(String(format: "%.2f", load)) ms, prediction \(timing(predictionTimes)), prepare + predict + decode \(timing(completeTimes))")
+            if #available(macOS 14.4, *) {
+                print("\(name) planned placement: \(try await placement(modelURL, configuration))")
+            }
+        }
+        if args.count == 5, args[4] == "vision" {
+            if #available(macOS 26.0, *) {
+                for (fixture, image) in zip(fixtures, images) {
+                    let start = CFAbsoluteTimeGetCurrent()
+                    let result = await ScreenInterface.detect(image, frame: CGRect(origin: .zero, size: fixture.points))
+                    let found = result.elements.map { Finding(role: modelRole($0.kind.rawValue), rect: $0.rect, score: 1) }
+                    print("Vision/contours \(fixture.name): \(score(found, fixture: fixture)), \(Int(milliseconds(start))) ms")
+                }
+            }
+        }
+    }
+}

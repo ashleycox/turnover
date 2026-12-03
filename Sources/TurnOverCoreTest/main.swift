@@ -7,6 +7,7 @@
 import Foundation
 import AppKit
 import ApplicationServices
+import ImageIO
 import TurnOverCore
 import TurnOverAX
 import TurnOverSpeech
@@ -17,6 +18,40 @@ let args = CommandLine.arguments
 func opt(_ name: String) -> String? { args.firstIndex(of: name).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } }
 let bundle = opt("--bundle") ?? "com.microsoft.Word"
 let allowMoves = args.contains("--move")
+
+if let folder = opt("--live-screen-fixtures") {
+    // The vision-only detector on recorded public controls. No live capture, Accessibility, or Core.start.
+    struct Fixture: Decodable {
+        let name: String
+        let width: Double
+        let height: Double
+    }
+    Task { @MainActor in
+        do {
+            let directory = URL(fileURLWithPath: folder, isDirectory: true)
+            let fixtures = try JSONDecoder().decode([Fixture].self, from: Data(contentsOf: directory.appendingPathComponent("fixtures.json")))
+            for fixture in fixtures {
+                let url = directory.appendingPathComponent(fixture.name + ".png")
+                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                      let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { print("could not read \(fixture.name)"); exit(1) }
+                let frame = CGRect(x: 0, y: 0, width: fixture.width, height: fixture.height)
+                let started = ContinuousClock.now
+                let observations = await LiveScreenDetection.detect(image, frame: frame)
+                let elapsed = started.duration(to: .now).components
+                let detected: [[String: Any]] = observations.map {
+                    ["role": $0.role.rawValue, "x": $0.bounds.minX, "y": $0.bounds.minY,
+                     "width": $0.bounds.width, "height": $0.bounds.height, "hasHitRect": $0.hitRect != nil]
+                }
+                let result: [String: Any] = ["fixture": fixture.name, "observations": detected,
+                                             "milliseconds": Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15]
+                print(String(decoding: try JSONSerialization.data(withJSONObject: result, options: .sortedKeys), as: UTF8.self))
+            }
+        } catch { print("live screen fixture failed: \(error)"); exit(1) }
+        exit(0)
+    }
+    RunLoop.main.run()
+    exit(1)
+}
 
 Log.level = .debug
 do { try Core.start() } catch { print("core failed: \(error)"); exit(1) }
