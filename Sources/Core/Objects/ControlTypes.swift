@@ -5,7 +5,7 @@
 import Foundation
 import ApplicationServices
 
-public enum Role: String, Codable, CaseIterable {
+nonisolated public enum Role: String, Codable, CaseIterable, Sendable {
     case unknown, window, dialog, sheet, drawer, application, pane, groupBox, splitPane, separator
     case toolBar, scrollPane, scrollBar, statusBar, menuBar, menu, menuItem, checkMenuItem, radioMenuItem, popupMenu
     case button, menuButton, toggleButton, switchControl, checkBox, radioButton, link, comboBox, dropDownList, popUpButton, spinButton, slider

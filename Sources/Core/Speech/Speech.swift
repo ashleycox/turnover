@@ -34,6 +34,7 @@ public enum Speech {
     nonisolated(unsafe) public static var demandedUntil = Date.distantPast
     nonisolated(unsafe) private static var lastBeep = Date.distantPast
     public private(set) static var lastSpoken = ""
+    private(set) static var lastSpokenIsPrivate = false
     /// What was said, kept in memory for a feedback report the tester asks to include speech in: the log on disk
     /// holds lengths only (a code review, 14 Oct 2026: it held 30 days of mail, chat and Terminal). The last
     /// 3,000 phrases; never the private ones.
@@ -178,9 +179,10 @@ public enum Speech {
         }
         if let outputTestDriver { outputTestDriver(s, onStart, finished); return }
         lastSpoken = s
+        lastSpokenIsPrivate = privateNext
         // Speech that came with its text as written (a message, text from the screen) keeps it for "copy last
         // spoken"; anything else (an object: "alert, dialog") is copied as spoken.
-        if rawPending { rawPending = false } else { lastRaw = "" }
+        if rawPending { rawPending = false } else { lastRaw = ""; lastRawIsPrivate = false }
         echoOnly = false
         let voice = Languages.voice(for: language)
         if privateNext { Log.io("say: (private, \(s.count) characters)") }
@@ -274,7 +276,7 @@ public enum Speech {
 
     package static func speakMessage(_ text: String, completion: (@Sendable (Bool) -> Void)?) {
         let text = unmarked(text)
-        lastRaw = text; rawPending = true
+        rememberRaw(text)
         enqueue(text, completion: completion)
         if Thread.isMainThread { Braille.message(text) } else { DispatchQueue.main.async { Braille.message(text) } }
     }
@@ -283,7 +285,7 @@ public enum Speech {
     /// a window's name while it shows the focus, "messages" while it shows the message). As a braille message they
     /// hid the line for seconds on a 20-cell display (7 Oct 2026).
     public static func speakOnly(_ text: String) {
-        lastRaw = text; rawPending = true
+        rememberRaw(text)
         enqueue(text)
     }
 
@@ -291,24 +293,31 @@ public enum Speech {
     /// display until the focus or caret moves (Braille.item).
     public static func speakItem(_ text: String, processed: Bool = false) {
         let braille = unmarked(text)
-        if processed { speakText(text) } else { lastRaw = braille; rawPending = true; enqueue(text) }
+        if processed { speakText(text) } else { rememberRaw(braille); enqueue(text) }
         if Thread.isMainThread { Braille.item(braille) } else { DispatchQueue.main.async { Braille.item(braille) } }
     }
 
     /// TurnOver's own confirmations ("copied"): spoken, but not remembered as the last thing said.
     public static func speakMessage(_ text: String, remember: Bool) {
-        let keepRaw = lastRaw, keepSpoken = lastSpoken
+        let raw = (lastRaw, lastRawIsPrivate), spoken = (lastSpoken, lastSpokenIsPrivate)
         enqueue(text)
-        if !remember { lastRaw = keepRaw; lastSpoken = keepSpoken }
+        if !remember { (lastRaw, lastRawIsPrivate) = raw; (lastSpoken, lastSpokenIsPrivate) = spoken }
     }
 
     /// What was last spoken, as written on screen (not "slash Users slash …"): what "copy last spoken" copies.
     public private(set) static var lastRaw = ""
+    private static var lastRawIsPrivate = false
     private static var rawPending = false
+
+    private static func rememberRaw(_ text: String) {
+        lastRaw = text
+        lastRawIsPrivate = privateNext
+        rawPending = true
+    }
 
     /// Text from the screen: symbols named at the user's level (NVDA: speakText).
     public static func speakText(_ text: String, symbolLevel: SymbolLevel? = nil, onStart: (@Sendable () -> Void)? = nil, completion: (@Sendable (Bool) -> Void)? = nil) {
-        lastRaw = unmarked(text); rawPending = true
+        rememberRaw(unmarked(text))
         enqueue(processed(text, symbolLevel: symbolLevel), onStart: onStart, completion: completion)
     }
 
@@ -639,7 +648,7 @@ public enum Speech {
 
     /// Speak a range (NVDA: speakTextInfo). A character unit is spelled; a blank range says "blank".
     public static func speakTextInfo(_ info: TextInfo, unit: TextUnit? = nil, reason: OutputReason, onStart: (@Sendable () -> Void)? = nil, completion: (@Sendable (Bool) -> Void)? = nil) {
-        lastRaw = info.text; rawPending = true
+        rememberRaw(info.text)
         let language = unit == .character ? Languages.forCharacter(info.text, marked: info.language(at: info.start)) : info.language()
         let speech = textInfoSpeech(info, unit: unit, reason: reason)
         // A character in another language: "spelling error" in the interface's voice, the letter in its own (the
@@ -1001,13 +1010,26 @@ public enum Speech {
 }
 
 extension Speech {
+    private static var rememberedPhrase: (text: String, isPrivate: Bool) {
+        lastRaw.isEmpty ? (lastSpoken, lastSpokenIsPrivate) : (lastRaw, lastRawIsPrivate)
+    }
+
+    package static func repeatLastSpoken() {
+        let phrase = rememberedPhrase
+        if phrase.text.isEmpty { speakMessage(String(localized: "nothing spoken yet", comment: "Spoken message"), remember: false) }
+        else if phrase.isPrivate { speakPrivate(phrase.text) }
+        else { speakText(phrase.text) }
+    }
+
     /// VoiceOver's VO-Shift-C: the last thing spoken, as written, to the clipboard.
     public static func copyLastSpoken() {
-        let t = lastRaw.isEmpty ? lastSpoken : lastRaw
+        let phrase = rememberedPhrase
+        let t = phrase.text
         guard !t.isEmpty else { speakMessage(String(localized: "nothing spoken yet", comment: "Copying the last phrase when there is none"), remember: false); return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(t, forType: .string)
-        Log.io("copied the last spoken: \(Log.words(String(t.prefix(80))))")
+        if phrase.isPrivate { Log.io("copied the last spoken: (private, \(t.count) characters)") }
+        else { Log.io("copied the last spoken: \(Log.words(String(t.prefix(80))))") }
         speakMessage(String(localized: "last phrase copied to clipboard", comment: "VO-Shift-C done"), remember: false)
     }
 }

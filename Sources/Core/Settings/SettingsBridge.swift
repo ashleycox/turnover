@@ -206,6 +206,12 @@ public enum SettingsBridge {
             if before.applications.perAppReaders != next.applications.perAppReaders { TurnOverMenu.shared.leadModeChanged?() }
             if before.applications.swapWithVoiceOver != next.applications.swapWithVoiceOver { onSwapChanged?(next.applications.swapWithVoiceOver) }
             if before.presentation.mouseTracking != next.presentation.mouseTracking { MouseTracking.refresh() }
+            if before.recognition.liveBundles != next.recognition.liveBundles {
+                if !Set(next.recognition.liveBundles).subtracting(before.recognition.liveBundles).isEmpty {
+                    _ = ScreenCapturePermission.ensure()
+                }
+                LiveScreenSession.shared.checkWindow()
+            }
             // Steam's switches from the window do what the menu's do.
             if before.games.readBigPicture != next.games.readBigPicture { Games.restartBigPicture() }
             // The EQ heard as it is set: a short sample once the slider stops.

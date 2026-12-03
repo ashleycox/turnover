@@ -1,0 +1,494 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import Foundation
+import CoreGraphics
+
+/// The reader's cursor in a live screen. It never stands in for the application's keyboard focus.
+package final class LiveScreenNavigation {
+    package static let shared = LiveScreenNavigation()
+
+    package private(set) var currentID: UInt64?
+    private var popupID: UInt64?
+    private var editingID: UInt64?
+    private var adjustingID: UInt64?
+    private var sessionGeneration = 0
+    private var session: LiveScreenSession { .shared }
+    private var nodes: [LiveScreenNode] { session.nodes }
+    private var current: LiveScreenNode? { nodes.first { $0.id == currentID } }
+
+    package var isReading: Bool { !nodes.isEmpty && editingID == nil && session.isCurrentWindow }
+    package var isEditing: Bool { editingID != nil && session.isCurrentWindow }
+
+    package func didPublish(previous: [LiveScreenNode]) {
+        let former = previous.first { $0.id == currentID }
+        let oldPopup = popupID
+        popupID = session.popupOpenerID
+        currentID = Self.cursorAfterPublish(currentID, oldPopup: oldPopup, popup: popupID, previous: previous, nodes: nodes)
+        if let adjustingID, currentID != adjustingID { self.adjustingID = nil }
+        guard editingID == nil, session.isCurrentWindow else { return }
+        if let item = current, former.map({ Self.words(for: $0) }) != Self.words(for: item) || former?.id != item.id {
+            report(item)
+        }
+        Braille.refreshSoon()
+    }
+
+    package func didBeginEditing(id: UInt64) {
+        guard currentID == id, session.isCurrentWindow else { session.finishEditing(); return }
+        editingID = id
+        adjustingID = nil
+        ArrowQuickNav.updateApplicability()
+        Speech.speakMessage(String(localized: "editing", comment: "Recognised text field is ready to type into"))
+        Braille.refreshSoon()
+    }
+
+    package func didEndEditing() {
+        guard editingID != nil else { return }
+        editingID = nil
+        ArrowQuickNav.updateApplicability()
+        if session.isCurrentWindow, let current { report(current) } else { Braille.refreshSoon() }
+    }
+
+    package func didEndSession() {
+        sessionGeneration += 1
+        currentID = nil
+        popupID = nil
+        editingID = nil
+        adjustingID = nil
+        ArrowQuickNav.updateApplicability()
+        Speech.cancel(source: "live screen recognition")
+        Braille.refreshSoon()
+    }
+
+    package static func cursorAfterPublish(_ id: UInt64?, oldPopup: UInt64?, popup: UInt64?,
+                                           previous: [LiveScreenNode], nodes: [LiveScreenNode]) -> UInt64? {
+        if let popup {
+            let options = descendants(in: nodes, of: popup).filter(isPopupItem)
+            let initial = options.first { $0.state.isSelected == true } ?? options.first
+            return oldPopup != popup || id == popup ? initial?.id ?? popup : anchor(id, from: previous, in: options) ?? popup
+        }
+        if let oldPopup, nodes.contains(where: { $0.id == oldPopup }),
+           descendants(in: previous, of: oldPopup).contains(where: { $0.id == id }) { return oldPopup }
+        return anchor(id, from: previous, in: nodes)
+    }
+
+    /// Preserve the anchor even when its name, position in the reading order, or value changes.
+    /// If it disappears, try the old sibling after it, then the one before it, then its parent.
+    package static func anchor(_ id: UInt64?, from previous: [LiveScreenNode], in nodes: [LiveScreenNode]) -> UInt64? {
+        guard let id else { return nodes.first(where: { $0.state.isFocused == true })?.id ?? nodes.first?.id }
+        let remaining = Set(nodes.map(\.id))
+        if remaining.contains(id) { return id }
+        if let i = previous.firstIndex(where: { $0.id == id }) {
+            let parent = previous[i].parentID
+            let survives: (LiveScreenNode) -> Bool = { $0.parentID == parent && remaining.contains($0.id) }
+            if let next = previous[(i + 1)...].first(where: survives) { return next.id }
+            if let last = previous[..<i].last(where: survives) { return last.id }
+            if let parent, remaining.contains(parent) { return parent }
+        }
+        return nodes.first?.id
+    }
+
+    /// A pop-up is an active branch of the same tree. Navigation within it uses only its visible children.
+    package static func descendants(in nodes: [LiveScreenNode], of root: UInt64?) -> [LiveScreenNode] {
+        guard let root else { return nodes }
+        var visited: Set<UInt64> = [root]
+        let children = Dictionary(grouping: nodes, by: \.parentID)
+        var pending = [root]
+        while let parent = pending.popLast() {
+            for child in children[parent] ?? [] where visited.insert(child.id).inserted { pending.append(child.id) }
+        }
+        visited.remove(root)
+        return nodes.filter { visited.contains($0.id) }
+    }
+
+    private func focus(_ item: LiveScreenNode) {
+        if adjustingID != item.id { adjustingID = nil }
+        currentID = item.id
+        report(item)
+    }
+
+    private var activeItems: [LiveScreenNode] { Self.descendants(in: nodes, of: popupID) }
+
+    private func siblings() -> [LiveScreenNode] {
+        let active = activeItems
+        if popupID != nil { return active.filter(Self.isPopupItem) }
+        return active.filter { $0.parentID == current?.parentID }
+    }
+
+    @discardableResult
+    package func step(forward: Bool, grouped: Bool = false) -> Bool {
+        guard isReading else { return false }
+        let items = grouped || popupID != nil ? siblings() : activeItems
+        move(in: items, forward: forward)
+        return true
+    }
+
+    private func move(in items: [LiveScreenNode], forward: Bool, wrap: Bool = false) {
+        let item: LiveScreenNode?
+        if let index = items.firstIndex(where: { $0.id == currentID }) {
+            let next = index + (forward ? 1 : -1)
+            if items.indices.contains(next) { item = items[next] }
+            else if wrap { item = forward ? items.first : items.last }
+            else { item = nil }
+        } else {
+            item = forward ? items.first : items.last
+        }
+        if let item { focus(item) } else { Tones.edge() }
+    }
+
+    package func quickArrow(_ key: String) -> Bool {
+        switch key {
+        case "leftArrow": return adjust(increase: false) || step(forward: false)
+        case "rightArrow": return adjust(increase: true) || step(forward: true)
+        default: return vertical(down: key == "downArrow")
+        }
+    }
+
+    package func vertical(down: Bool) -> Bool {
+        guard isReading else { return false }
+        if adjust(increase: !down) { return true }
+        if popupID != nil { return step(forward: down) }
+        guard let current else { return step(forward: down) }
+        if let id = Self.verticalNeighbour(of: current, in: activeItems, down: down), let item = nodes.first(where: { $0.id == id }) {
+            focus(item)
+        } else { Tones.edge() }
+        return true
+    }
+
+    package static func verticalNeighbour(of current: LiveScreenNode, in nodes: [LiveScreenNode], down: Bool) -> UInt64? {
+        let origin = current.bounds
+        let direction: CGFloat = down ? 1 : -1
+        var nearest: (id: UInt64, row: CGFloat, column: CGFloat)?
+        for item in nodes where item.id != current.id && item.parentID == current.parentID {
+            let distance = (item.bounds.midY - origin.midY) * direction
+            guard distance > max(4, min(origin.height, item.bounds.height) / 3) else { continue }
+            let column = abs(item.bounds.midX - origin.midX)
+            let row = distance + column * 0.5
+            if let nearest, row > nearest.row || (row == nearest.row && column >= nearest.column) { continue }
+            nearest = (item.id, row, column)
+        }
+        return nearest?.id
+    }
+
+    package func edge(last: Bool, wholeWindow: Bool) -> Bool {
+        guard isReading else { return false }
+        let items = wholeWindow && popupID == nil ? activeItems : siblings()
+        if let item = last ? items.last : items.first { focus(item) } else { Tones.edge() }
+        return true
+    }
+
+    package func find(roles: Set<String>, forward: Bool, kind: String) -> Bool {
+        guard isReading else { return false }
+        var wanted = Set(roles.map { Role.from(axRole: $0, subrole: nil) }).subtracting([.unknown])
+        if roles.contains("AXCheckBox") { wanted.formUnion([.switchControl, .toggleButton]) }
+        if roles.contains("AXPopUpButton") { wanted.insert(.dropDownList) }
+        if roles.contains("AXImage") { wanted.insert(.image) }
+        if !roles.isDisjoint(with: ["AXTextField", "AXSearchField"]) { wanted.insert(.searchField) }
+        guard !wanted.isEmpty else { return false }
+        let available = activeItems
+        let at = available.firstIndex { $0.id == currentID }
+        let candidates = forward ? Array(available.dropFirst((at ?? -1) + 1)) : Array(available.prefix(at ?? available.count).reversed())
+        if let item = candidates.first(where: { wanted.contains($0.role) }) { focus(item) }
+        else { Speech.speakMessage(String(localized: "no more \(kind)", comment: "No more recognised items of this role in the window")) }
+        return true
+    }
+
+    package func interact() -> Bool {
+        guard isReading, let current else { return false }
+        switch current.role {
+        case .slider where current.canActivate && current.state.isEnabled != false:
+            adjustingID = current.id
+            Speech.speakMessage(String(localized: "adjusting slider", comment: "Arrows now change the recognised slider"))
+        case .editableText, .searchField, .comboBox, .popUpButton, .menuButton, .dropDownList:
+            return activate()
+        default:
+            if let first = activeItems.first(where: { $0.parentID == current.id }) { focus(first) }
+            else { Tones.edge() }
+        }
+        return true
+    }
+
+    package func stopInteracting() -> Bool {
+        guard session.isCurrentWindow else { return false }
+        if editingID != nil || session.isWaitingForEditing { session.finishEditing(); return true }
+        if adjustingID != nil {
+            adjustingID = nil
+            if let current { report(current) }
+            return true
+        }
+        if let popupID { session.perform(.dismissPopup, on: popupID); return true }
+        guard isReading else { return false }
+        if let parent = current?.parentID, let item = nodes.first(where: { $0.id == parent }) { focus(item) }
+        else { Tones.edge() }
+        return true
+    }
+
+    package func reportCurrent() -> Bool {
+        guard isReading, let current else { return false }
+        report(current)
+        return true
+    }
+
+    package func toFocus() -> Bool {
+        guard isReading else { return false }
+        guard let focused = activeItems.first(where: { $0.state.isFocused == true }) else { currentID = nil; return false }
+        focus(focused)
+        return true
+    }
+
+    package func activate(expectedID: UInt64? = nil) -> Bool {
+        guard isReading, let current else { return false }
+        if let expectedID, expectedID != current.id { return true }   // the braille line is still showing the previous item
+        guard Self.isTabStop(current) else { Tones.edge(); return true }
+        if popupID != nil, !Self.isPopupItem(current) { Tones.edge(); return true }
+        switch current.role {
+        case .slider: return interact()
+        case .editableText, .searchField: session.perform(.edit, on: current.id)
+        case .radioButton, .listItem, .tableRow, .tableCell: session.perform(.select(extend: false), on: current.id)
+        default: session.perform(.activate, on: current.id)
+        }
+        return true
+    }
+
+    package func moveFocusHere() -> Bool {
+        guard isReading, let current else { return false }
+        guard [.editableText, .searchField, .comboBox].contains(current.role), Self.isTabStop(current) else { Tones.edge(); return true }
+        session.perform(.edit, on: current.id)
+        return true
+    }
+
+    package func select(extend: Bool) -> Bool {
+        guard isReading, let current else { return false }
+        if extend {
+            guard Self.isTabStop(current), allowsMultipleSelection(current) else { return false }
+            session.perform(.select(extend: true), on: current.id)
+        } else if Self.isTabStop(current), [.listItem, .tableRow, .tableCell, .radioButton].contains(current.role) {
+            session.perform(.select(extend: false), on: current.id)
+        } else {
+            return activate()
+        }
+        return true
+    }
+
+    package func readWindow() -> Bool {
+        guard isReading else { return false }
+        let text = activeItems.prefix(80).map { Self.words(for: $0).joined(separator: ", ") }.joined(separator: ". ")
+        Speech.asSource("live screen recognition") { Speech.speakPrivate(text) }
+        return true
+    }
+
+    package func click(double: Bool) -> Bool {
+        guard isReading else { return false }
+        if double { Tones.edge(); return true }
+        return activate()
+    }
+
+    package func toggleDisclosure() -> Bool {
+        guard isReading else { return false }
+        guard current?.role == .disclosureTriangle else { Tones.edge(); return true }
+        return activate()
+    }
+
+    package func actionsMenu() -> Bool {
+        guard isReading else { return false }
+        guard let current, Self.isTabStop(current) else {
+            Speech.speakMessage(String(localized: "no actions", comment: "No actions for this item"))
+            return true
+        }
+        let id = current.id
+        let actions: [(String, LiveScreenAction)]
+        switch current.role {
+        case .slider:
+            actions = [(String(localized: "Increase", comment: "Increases a slider's value"), .adjust(increase: true)),
+                       (String(localized: "Decrease", comment: "Decreases a slider's value"), .adjust(increase: false))]
+        case .editableText, .searchField:
+            actions = [(String(localized: "Edit", comment: "Focuses a text field for editing"), .edit)]
+        case .radioButton, .listItem, .tableRow, .tableCell:
+            var choices = [(String(localized: "Select", comment: "Selects an item"), LiveScreenAction.select(extend: false))]
+            if allowsMultipleSelection(current) {
+                choices.append((String(localized: "Change selection", comment: "Toggles an item in a multi-selection"), .select(extend: true)))
+            }
+            actions = choices
+        default:
+            actions = [(String(localized: "Activate", comment: "Performs a control's usual action"), .activate)]
+        }
+        let items = actions.map { title, action in
+            MenuItem(verbatim: title, .action { [weak self] in
+                guard let self, self.isReading, self.currentID == id else { return }
+                self.session.perform(action, on: id)
+            })
+        }
+        TurnOverMenu.shared.openList("Actions", items: items)
+        return true
+    }
+
+    private func allowsMultipleSelection(_ item: LiveScreenNode) -> Bool {
+        guard [.listItem, .tableRow, .tableCell, .cell].contains(item.role) else { return false }
+        if let multiSelect = item.multiSelect { return multiSelect }
+        let byID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
+        var parent = item.parentID
+        var visited: Set<UInt64> = []
+        while let id = parent, visited.insert(id).inserted, let item = byID[id] {
+            if let multiSelect = item.multiSelect { return multiSelect }
+            parent = item.parentID
+        }
+        return false
+    }
+
+    private func adjust(increase: Bool) -> Bool {
+        guard isReading, let adjustingID, currentID == adjustingID else { return false }
+        session.perform(.adjust(increase: increase), on: adjustingID)
+        return true
+    }
+
+    private enum PlainCommand {
+        case activation(UInt64), extendSelection(UInt64), adjust(Bool, target: UInt64), radioStep(Bool, from: UInt64)
+        case nextTabStop(Bool), popupStep(Bool), popupEdge(Bool), leaveEditAndTab, stop, held
+    }
+
+    /// Use the same queue as object commands. InputManager's queued speech cancellation runs before a
+    /// command reads an item, and a later key cannot overtake an earlier command from the ordered lane.
+    package func queuePlainKey(_ gesture: KeyboardGesture) -> Bool {
+        guard let command = plainCommand(for: gesture), UserGestures.lookup(gesture) == nil else { return false }
+        if case .held = command { return true }
+        let generation = sessionGeneration
+        let script = Script(name: "reviewLiveScreen", description: "", category: "Object navigation", owner: nil) { [weak self] gesture in
+            guard let self, self.sessionGeneration == generation, self.session.isCurrentWindow else { return }
+            self.run(command, gesture: gesture)
+        }
+        ScriptHandler.queueScript(script, gesture: gesture)
+        return true
+    }
+
+    private func plainCommand(for gesture: KeyboardGesture) -> PlainCommand? {
+        let key = gesture.keyName
+        if session.isWaitingForEditing, key == "v", gesture.modifiers == .command, session.isCurrentWindow { return .held }
+        guard gesture.modifiers.subtracting(.shift).isEmpty else { return nil }
+        if editingID != nil || session.isWaitingForEditing {
+            guard session.isCurrentWindow else { return nil }
+            if key == "escape", gesture.modifiers.isEmpty { return .stop }
+            if key == "tab", editingID != nil { return .leaveEditAndTab }
+            if session.isWaitingForEditing, gesture.isTypingKeyForCaretFocus || key == "enter" || key == "numpadEnter" { return .held }
+            return nil
+        }
+        guard ["tab", "space", "enter", "numpadEnter", "leftArrow", "downArrow", "rightArrow", "upArrow", "home", "end", "escape"].contains(key),
+              isReading else { return nil }
+        if key == "tab" { return tabStops.isEmpty ? nil : .nextTabStop(gesture.modifiers.isEmpty) }
+        if key == "space", gesture.modifiers == .shift, let current, Self.isTabStop(current), allowsMultipleSelection(current) {
+            return gesture.isRepeat ? .held : .extendSelection(current.id)
+        }
+        guard gesture.modifiers.isEmpty else { return nil }
+        switch key {
+        case "space", "enter", "numpadEnter":
+            guard let current, Self.isTabStop(current) || current.state.isEnabled == false else { return nil }
+            return gesture.isRepeat ? .held : .activation(current.id)
+        case "leftArrow", "downArrow", "rightArrow", "upArrow":
+            if let adjustingID { return .adjust(key == "rightArrow" || key == "upArrow", target: adjustingID) }
+            if popupID != nil && (key == "upArrow" || key == "downArrow") { return .popupStep(key == "downArrow") }
+            if let currentID, radioGroup.count > 1 { return .radioStep(key == "rightArrow" || key == "downArrow", from: currentID) }
+            return nil
+        case "home", "end": return popupID != nil ? .popupEdge(key == "end") : nil
+        case "escape" where popupID != nil || adjustingID != nil: return .stop
+        default: return nil
+        }
+    }
+
+    private func run(_ command: PlainCommand, gesture: KeyboardGesture) {
+        switch command {
+        // A frame can remove a control while its key is waiting in the queue. The cursor's recovery
+        // target is for reading and cannot inherit an action the user asked to perform on the old item.
+        case .activation(let target): _ = activate(expectedID: target)
+        case .extendSelection(let target):
+            if currentID == target { _ = select(extend: true) }
+        case .nextTabStop(let forward):
+            if isReading { move(in: tabStops, forward: forward, wrap: true) }
+        case .popupStep(let forward):
+            if popupID != nil { _ = step(forward: forward) }
+        case .popupEdge(let last):
+            if popupID != nil { _ = edge(last: last, wholeWindow: false) }
+        case .radioStep(let forward, let origin):
+            guard currentID == origin else { return }
+            let group = radioGroup
+            guard group.count > 1 else { return }
+            move(in: group, forward: forward, wrap: true)
+            if let current { session.perform(.select(extend: false), on: current.id) }
+        case .adjust(let increase, let target):
+            if currentID == target { _ = adjust(increase: increase) }
+        case .leaveEditAndTab:
+            session.finishEditing()
+            gesture.send()
+        case .stop: _ = stopInteracting()
+        case .held: break
+        }
+    }
+
+    private var tabStops: [LiveScreenNode] {
+        activeItems.filter { Self.isTabStop($0) && (popupID == nil || Self.isPopupItem($0)) }
+    }
+
+    private var radioGroup: [LiveScreenNode] {
+        guard let current, current.role == .radioButton, let group = current.parentID else { return [] }
+        return activeItems.filter { $0.role == .radioButton && $0.parentID == group && Self.isTabStop($0) }
+    }
+
+    private static func isTabStop(_ item: LiveScreenNode) -> Bool {
+        item.canActivate && item.state.isEnabled != false && item.role != .passwordEdit
+    }
+
+    private static func isPopupItem(_ item: LiveScreenNode) -> Bool {
+        [.menuItem, .checkMenuItem, .radioMenuItem, .listItem].contains(item.role)
+    }
+
+    package func brailleItem() -> (id: UInt64, words: [String], role: Role)? {
+        guard isReading, let current else { return nil }
+        return (current.id, Self.words(for: current), current.role)
+    }
+
+    private func report(_ item: LiveScreenNode) {
+        let words = Self.words(for: item).joined(separator: ", ")
+        Speech.asSource("live screen recognition") { Speech.speakPrivate(words) }
+        Braille.recognizedItemChanged()
+        if item.label.isEmpty { session.refineIcon(id: item.id) }
+    }
+
+    private static func words(for node: LiveScreenNode) -> [String] {
+        let label = Speech.withoutIconGlyphs(node.label)
+        var pieces: [(String, [String])] = []
+        if !label.isEmpty { pieces.append(("name", [label])) }
+        if node.role != .staticText, node.role != .unknown { pieces.append(("role", [node.role.displayString])) }
+        let details = details(of: node)
+        if let value = details.value { pieces.append(("value", [value])) }
+        pieces.append(("state", details.states))
+        let bundle = AppRequest.frontApp?.bundleIdentifier
+        let words = Speech.arranged(pieces, by: config.presentation.verbosity(for: bundle))
+        return words.isEmpty ? [String(localized: "item", comment: "Recognised item with no readable name or role")] : words
+    }
+
+    /// Values and states explicitly observed. Native speech defaults for absent flags would invent visual states.
+    package static func details(of item: LiveScreenNode) -> (value: String?, states: [String]) {
+        let role = item.role, state = item.state
+        let value: String?
+        switch item.value {
+        case .text(let text) where role != .passwordEdit && text != item.label: value = text
+        case .approximatePosition(let fraction) where fraction.isFinite:
+            let percent = Phrases.percent(Int((max(0, min(1, fraction)) * 100).rounded()))
+            value = String(localized: "about \(percent)", comment: "An estimated value read from the position of a recognised slider")
+        default: value = nil
+        }
+        var states: [String] = []
+        if let checked = state.isChecked {
+            switch role {
+            case .switchControl: states.append(checked ? State.on.displayString : State.off.displayString)
+            case .toggleButton: states.append(checked ? State.pressed.displayString : State.pressed.negativeDisplayString)
+            case .radioButton: states.append(checked ? State.selected.displayString : State.selected.negativeDisplayString)
+            default: states.append(checked ? State.checked.displayString : State.checked.negativeDisplayString)
+            }
+        } else if [.checkBox, .switchControl, .toggleButton].contains(role) || (role == .radioButton && state.isSelected == nil) {
+            states.append(String(localized: "state unknown", comment: "A recognised control's state could not be read from the screen"))
+        }
+        if let selected = state.isSelected, role != .radioButton || state.isChecked == nil {
+            states.append(selected ? State.selected.displayString : State.selected.negativeDisplayString)
+        }
+        if let expanded = state.isExpanded { states.append(expanded ? State.expanded.displayString : State.collapsed.displayString) }
+        if state.isEnabled == false { states.append(State.unavailable.displayString) }
+        return (value, states)
+    }
+}

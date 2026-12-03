@@ -61,7 +61,7 @@ final class MenuAnywhere {
     /// The layer's letters. Plugin commands (P), write a plugin (W) and the mode (E) left the layer (18 Oct 2026:
     /// "don't matter any more"); the plugin maker is still in the menu.
     static var letters: [String: (spoken: String, kind: Kind, action: @MainActor () -> Void)] {
-        var l: [String: (spoken: String, kind: Kind, action: @MainActor () -> Void)] = [
+        let l: [String: (spoken: String, kind: Kind, action: @MainActor () -> Void)] = [
         // M for the menu (14 Oct 2026: clearer than NVDA's N, and the layer is TurnOver's own); N still opens
         // it, unlisted, for hands used to it. The plugin maker moved from M to W ("write a plugin").
         "m": (String(localized: "menu", comment: "A letter's command in the TurnOver layer (Command Control Comma)"), .list, { TurnOverMenu.shared.open() }),
@@ -69,6 +69,7 @@ final class MenuAnywhere {
         "s": (String(localized: "settings window", comment: "A letter's command in the TurnOver layer (Command Control Comma)"), .run, { SettingsBridge.open() }),   // the window (18 Oct 2026); M, Settings is the spoken menu
         "/": (String(localized: "shortcuts here", comment: "A letter's command in the TurnOver layer (Command Control Comma)"), .list, { GlobalCommands.openShortcutsList() }),
         "r": (String(localized: "screen recognition", comment: "A letter's command in the TurnOver layer (Command Control Comma)"), .list, { MenuAnywhere.shared.recognize() }),
+        "e": (String(localized: "live screen recognition", comment: "A letter's command in the TurnOver layer (Command Control Comma)"), .list, { MenuAnywhere.shared.recognizeInterface() }),
         "t": (String(localized: "switch reader", comment: "A letter's command in the TurnOver layer (Command Control Comma)"), .run, { MenuAnywhere.shared.switchLead?(MenuAnywhere.shared.voiceOverWasReading) }),
         "d": (String(localized: "direct: this app's keys straight to it, TurnOver quiet", comment: "A letter's command in the TurnOver layer (Command Control Comma)"), .run, { MenuAnywhere.shared.toggleDirect?() }),
         "a": (String(localized: "all apps: TurnOver in its apps, everywhere, or VoiceOver everywhere", comment: "A letter's command in the TurnOver layer (Command Control Comma)"), .run, { MenuAnywhere.shared.cycleLeadMode?() }),
@@ -83,15 +84,12 @@ final class MenuAnywhere {
         // direct keys clash with apps and will go).
         "v": (String(localized: "copy VoiceOver settings", comment: "A letter's command in the TurnOver layer (Command Control Comma)"), .run, { VoiceOverSettings.startFlow() }),
         ]
-        // The screen interface (a window's controls from its pixels) is a feature for a whole build, so the layer
-        // offers it only in developer builds (29 Oct 2026: "that's not a bug fix, it's a feature").
-        if Edition.isDevBuild { l["e"] = (String(localized: "screen interface: the window's controls from its pixels (experimental)", comment: "A letter's command in the TurnOver layer (Command Control Comma)"), .list, { MenuAnywhere.shared.recognizeInterface() }) }
         return l
     }
     /// The letters in the list's order, as said when the layer is pressed twice.
     static var letterList: String {
         let names = ["m": String(localized: "M menu", comment: "A letter's command, as the TurnOver layer lists them"), "s": String(localized: "S settings", comment: "A letter's command, as the TurnOver layer lists them"), "t": String(localized: "T switch reader", comment: "A letter's command, as the TurnOver layer lists them"), "a": String(localized: "A ask for this app", comment: "A letter's command, as the TurnOver layer lists them"), "v": String(localized: "V copy VoiceOver settings", comment: "A letter's command, as the TurnOver layer lists them"), "k": String(localized: "K keyboard style", comment: "A letter's command, as the TurnOver layer lists them"), "j": String(localized: "J that was wrong", comment: "A letter's command, as the TurnOver layer lists them"),
-                     "h": String(localized: "H guide", comment: "A letter's command, as the TurnOver layer lists them"), "i": String(localized: "I describe image", comment: "A letter's command, as the TurnOver layer lists them"), "c": String(localized: "C copy last spoken", comment: "A letter's command, as the TurnOver layer lists them"), "g": String(localized: "G gesture control", comment: "A letter's command, as the TurnOver layer lists them"), "r": String(localized: "R recognition", comment: "A letter's command, as the TurnOver layer lists them"), "e": String(localized: "E screen interface", comment: "A letter's command, as the TurnOver layer lists them"), "d": String(localized: "D direct", comment: "A letter's command, as the TurnOver layer lists them"), "/": String(localized: "Slash shortcuts", comment: "A letter's command, as the TurnOver layer lists them")]
+                     "h": String(localized: "H guide", comment: "A letter's command, as the TurnOver layer lists them"), "i": String(localized: "I describe image", comment: "A letter's command, as the TurnOver layer lists them"), "c": String(localized: "C copy last spoken", comment: "A letter's command, as the TurnOver layer lists them"), "g": String(localized: "G gesture control", comment: "A letter's command, as the TurnOver layer lists them"), "r": String(localized: "R recognition", comment: "A letter's command, as the TurnOver layer lists them"), "e": String(localized: "E live screen recognition", comment: "A letter's command, as the TurnOver layer lists them"), "d": String(localized: "D direct", comment: "A letter's command, as the TurnOver layer lists them"), "/": String(localized: "Slash shortcuts", comment: "A letter's command, as the TurnOver layer lists them")]
         let own = listOrder.filter { letters[$0] != nil }.compactMap { names[$0] } + PluginCommands.layerCommands(bundle: PluginCommands.frontBundle()).map { "\($0.letter.uppercased()) \($0.title)" }
         return String(localized: "\(own.joined(separator: ", ")). Or Down Arrow for a list", comment: "The TurnOver layer's letters, then the list")
     }
@@ -160,7 +158,7 @@ final class MenuAnywhere {
     private static let claimable: [(code: Int, key: String)] = [
         (kVK_ANSI_N, "n"), (kVK_ANSI_S, "s"), (kVK_ANSI_Slash, "/"), (kVK_ANSI_M, "m"), (kVK_ANSI_A, "a"), (kVK_ANSI_R, "r"), (kVK_ANSI_T, "t"), (kVK_ANSI_D, "d"),
         (kVK_ANSI_K, "k"), (kVK_ANSI_J, "j"), (kVK_ANSI_H, "h"), (kVK_ANSI_I, "i"), (kVK_ANSI_C, "c"), (kVK_ANSI_V, "v"),
-        (kVK_ANSI_G, "g"), (kVK_DownArrow, "list"), (kVK_UpArrow, "list"), (kVK_Escape, "escape"),
+        (kVK_ANSI_G, "g"), (kVK_ANSI_E, "e"), (kVK_DownArrow, "list"), (kVK_UpArrow, "list"), (kVK_Escape, "escape"),
     ]
     private var claimed: [EventHotKeyRef?] = []
     private var claimTimeout: DispatchWorkItem?
@@ -394,7 +392,7 @@ final class MenuAnywhere {
     func recognize() { recognize(interface: false) }
     func recognizeInterface() { recognize(interface: true) }
     private func recognize(interface: Bool) {
-        let run = { interface ? ScreenRecognition.shared.recognizeInterface() : ScreenRecognition.shared.recognize() }
+        let run = { interface ? ScreenRecognition.shared.toggleLive() : ScreenRecognition.shared.recognize() }
         if ScreenRecognition.shared.isOpen { run(); return }
         if Core.active { run(); return }
         Log.info("screen recognition asked for where VoiceOver leads: stepping in for it")
@@ -438,6 +436,7 @@ final class MenuAnywhere {
             guard let self else { return }
             // Another list opened from the menu (the shortcuts, a chooser): hand back when that one closes instead
             // (the hook was spent on the first close and TurnOver stayed in; a code review on 17 Oct 2026).
+            if ScreenRecognition.shared.liveRecognitionOwnsHandBack { return }
             if TurnOverMenu.shared.isOpen || ScreenRecognition.shared.isOpen { TurnOverMenu.shared.onClose = { [weak self] in self?.handBack() }; return }
             let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
             if !(self.shouldLead?(front) ?? false) { self.handOver?(true) }

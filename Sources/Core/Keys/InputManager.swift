@@ -277,6 +277,9 @@ public enum InputManager {
             DispatchQueue.main.async { Speech.speakMessage(gesture.displayName) }
         }
 
+        // Live recognition takes only the keys for the control under its cursor. Other commands and
+        // typing in a field that took the focus go through the ordinary script and key paths below.
+        if LiveScreenSession.shared.isActive, LiveScreenNavigation.shared.queuePlainKey(gesture) { return true }
         if let script {
             ScriptHandler.queueScript(script, gesture: gesture)
             return true

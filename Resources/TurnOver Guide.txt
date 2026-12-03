@@ -58,8 +58,10 @@ VoiceOver does better can stay VoiceOver's: Command Control Shift T.
 
 When something isn't read well
 
-- Screen recognition (Command Control Comma, then R) reads a window from the screen itself, for apps that tell the
-  Mac nothing about their windows.
+- Screen recognition reads the window as text with Command Control Comma, then R. Use Command Control Comma,
+  then E for live controls. With VoiceOver keys, press VO-Shift-Y twice for live controls. With NVDA or JAWS keys,
+  press TurnOver-R twice. Use your usual navigation and activation keys in the result. Use the same recognition
+  key once to leave, or set it to start automatically in the TurnOver menu, This app.
 - Plugins teach TurnOver an app: its names for things, its keys, what to read. Anyone can write one, as data, no
   programming needed, and share it. See Plugins.
 - Give the app to VoiceOver with Command Control Shift T.
@@ -129,7 +131,8 @@ The letters
   I: Describes the picture under TurnOver's cursor
   C: Copies the last thing TurnOver said
   G: Trackpad gesture control on or off (experimental)
-  R: Screen recognition: reads a window from the screen itself
+  R: Screen recognition: reads a window as text
+  E: Live screen recognition: use your usual keys to read and operate controls in the window
   Slash: Every shortcut that works where you are, in a list; Return runs one
 
 Any other key says the list again. Escape, or three seconds with no letter, cancels.
@@ -411,7 +414,9 @@ The permissions, and why
   needs it.
 - Input Monitoring: to hear TurnOver's keys (VO keys, the TurnOver layer, quick navigation). TurnOver looks at a
   key to see whether it is one of its commands; anything else goes straight on to the app.
-- Screen Recording: only for screen recognition and describing a picture, when you ask. Both run on your Mac.
+- Screen Recording: for screen recognition and describing pictures. Live screen recognition runs on demand
+  or in apps you enable individually. It watches the foreground window while TurnOver leads and stops on
+  handover, lock or app switch.
 - Automation (asked once, for one app at a time): for example Keynote, to read a slide while a show plays.
 - Audio (CoExist, experimental and off unless you turn it on): to keep VoiceOver's sound quiet while TurnOver reads. A small separate program,
   voiceover-quiet, mutes VoiceOver's sound and throws it away: nothing is recorded, saved or sent, and no other
@@ -435,7 +440,8 @@ TurnOver connects to these places by itself:
 Everything else happens on your Mac:
 
 - Speech, including the natural voices, is made on your Mac.
-- Screen recognition and picture descriptions use Apple's on-device recognition and model.
+- Screen recognition and picture descriptions run on your Mac. Live screen recognition keeps window images
+  in memory and excludes recognised words from routine logs.
 - Game speech listens only on this Mac (it accepts nothing from the network), and never speaks over Apple's apps or a
   browser. Reading Steam's Big Picture is off until you turn it on, because it makes Steam open a debugging port on
   this Mac while it runs; turning it off, or uninstalling TurnOver, removes that again.
@@ -682,7 +688,7 @@ VoiceOver keys
   TurnOver Shift U: Reads a link's address (VO-Shift-U)
   TurnOver Shift W: Reads everything in the window (VO-Shift-W)
   TurnOver Shift X: The hot spot chooser (VO-Shift-X)
-  TurnOver Shift Y: Recognises the text in the window from the screen (OCR), to read with the arrows and click with Return; pressed twice, its buttons, fields and icons instead (VO-Shift-Y, TurnOver's own)
+  TurnOver Shift Y: Reads the window's text from the screen (OCR). Press VO-Shift-Y twice to enter live screen recognition, or once while live recognition is active to leave it.
   TurnOver Shift Z: Save the last phrase to the Desktop; saves the last spoken phrase, with TurnOver's log, to a file on the Desktop (VO-Shift-Z)
   TurnOver Up arrow: Previous line in text; elsewhere the item above (VO-Up)
   TurnOver Command Down arrow: The next item of the rotor's kind (VO-Command-Down)
@@ -1345,7 +1351,7 @@ System
   TurnOver F12: Reports the time. Pressed twice, reports the date
   TurnOver N: Opens the TurnOver menu: settings, keys, tools, help, quit
   TurnOver Q: Quits TurnOver
-  TurnOver R: Recognises the text in the window from the screen (OCR), to read with the arrows and click with Return. Pressed again in the result, recognises again. Pressed twice, its buttons, fields and icons instead
+  TurnOver R: Reads the window's text from the screen (OCR). Press twice to enter live screen recognition, or once while live recognition is active to leave it.
   TurnOver Slash: Shortcuts list; lists the shortcuts that work here, the application's own first; Enter runs one
   TurnOver T: Reports the title of the current window. Pressed twice, spells it
   TurnOver Tab: Reports the object with focus
@@ -2020,7 +2026,7 @@ System
   Key: What it does
   TurnOver 1: Turns input help on or off: every key says what it does
   TurnOver F12: Reports the time. Pressed twice, reports the date
-  TurnOver R: Recognises the text in the window from the screen (OCR), to read with the arrows and click with Return. Pressed again in the result, recognises again. Pressed twice, its buttons, fields and icons instead
+  TurnOver R: Reads the window's text from the screen (OCR). Press twice to enter live screen recognition, or once while live recognition is active to leave it.
   TurnOver Slash: Shortcuts list; lists the shortcuts that work here, the application's own first; Enter runs one
   TurnOver T: Reports the title of the current window. Pressed twice, spells it
   TurnOver Tab: Reports the object with focus

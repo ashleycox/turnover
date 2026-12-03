@@ -1,0 +1,458 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import CoreGraphics
+import Foundation
+import Vision
+
+/// Finds visible shapes and text. A description can be useful even when the pixels do not support an action.
+nonisolated package enum LiveScreenDetection {
+    package struct TextLine: Sendable {
+        let text: String
+        let rect: CGRect
+        package init(_ text: String, _ rect: CGRect) { self.text = text; self.rect = rect }
+    }
+
+    package struct Contour: Sendable {
+        let rect: CGRect
+        let shape: Shape
+        package enum Shape: Sendable { case rectangle, oval, chevron, other }
+        package init(_ rect: CGRect, _ shape: Shape) { self.rect = rect; self.shape = shape }
+    }
+
+    @concurrent package static func detect(_ image: CGImage, frame: CGRect, popupAnchor: CGRect? = nil) async -> [LiveScreenObservation] {
+        guard frame.width > 0, frame.height > 0, !Task.isCancelled else { return [] }
+        let handler = VNImageRequestHandler(cgImage: image)
+        let recognize = VNRecognizeTextRequest()
+        recognize.recognitionLevel = .fast
+        recognize.automaticallyDetectsLanguage = true
+        _ = try? handler.perform([recognize])
+        let lines = (recognize.results ?? []).flatMap { result -> [TextLine] in
+            guard let candidate = result.topCandidates(1).first, candidate.confidence >= 0.35 else { return [] }
+            return textLines(candidate, bounds: screenRect(result.boundingBox, frame), frame: frame)
+        }
+        guard !Task.isCancelled else { return [] }
+        var contours: [Contour] = []
+        for darkOnLight in [true, false] {
+            let request = VNDetectContoursRequest()
+            request.maximumImageDimension = 1024
+            request.contrastAdjustment = 2
+            request.detectsDarkOnLight = darkOnLight
+            _ = try? handler.perform([request])
+            var polarity: [Contour] = []
+            for contour in request.results?.first?.topLevelContours ?? [] {
+                collect(contour, frame: frame, depth: 0, into: &polarity)
+                if polarity.count >= 500 { break }
+            }
+            contours.append(contentsOf: polarity)
+            if Task.isCancelled { return [] }
+        }
+        guard !Task.isCancelled else { return [] }
+        return classify(lines: lines, contours: contours, pixels: image, frame: frame, popupAnchor: popupAnchor)
+    }
+
+    private static func screenRect(_ box: CGRect, _ frame: CGRect) -> CGRect {
+        CGRect(x: frame.minX + box.minX * frame.width, y: frame.minY + (1 - box.maxY) * frame.height,
+               width: box.width * frame.width, height: box.height * frame.height)
+    }
+
+    private static func textLines(_ candidate: VNRecognizedText, bounds: CGRect, frame: CGRect) -> [TextLine] {
+        let source = candidate.string
+        let words = source.split(whereSeparator: \.isWhitespace).compactMap { word -> (Substring, CGRect)? in
+            guard let box = try? candidate.boundingBox(for: word.startIndex..<word.endIndex) else { return nil }
+            return (word, screenRect(box.boundingBox, frame))
+        }
+        guard let first = words.first, words.count >= 2, words.count == source.split(whereSeparator: \.isWhitespace).count else {
+            let label = readable(source)
+            return label.isEmpty ? [] : [TextLine(label, bounds)]
+        }
+        var lines: [TextLine] = []
+        var start = first.0.startIndex, end = first.0.endIndex, rect = first.1
+        for (word, box) in words.dropFirst() {
+            // Vision occasionally describes everything on a horizontal line as one observation.
+            if box.minX - rect.maxX > max(8, min(rect.height, box.height) * 0.72) {
+                let label = readable(String(source[start..<end]))
+                if !label.isEmpty { lines.append(TextLine(label, rect)) }
+                start = word.startIndex
+                rect = box
+            } else {
+                rect = rect.union(box)
+            }
+            end = word.endIndex
+        }
+        let label = readable(String(source[start..<end]))
+        if !label.isEmpty { lines.append(TextLine(label, lines.isEmpty ? bounds : rect)) }
+        return lines
+    }
+
+    private static func readable(_ text: String) -> String {
+        String(text.unicodeScalars.filter { ![0xFFFC, 0xFFFD, 0xFFFF].contains($0.value) })
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func collect(_ item: VNContour, frame: CGRect, depth: Int, into output: inout [Contour]) {
+        guard depth < 8, output.count < 500 else { return }
+        let box = item.normalizedPath.boundingBoxOfPath
+        let rect = screenRect(box, frame)
+        if rect.width >= 2.8, rect.height >= 2.8, item.pointCount >= 4,
+           rect.width < frame.width * 0.98, rect.height < frame.height * 0.98 {
+            let points = item.normalizedPoints.map { point in
+                CGPoint(x: (CGFloat(point.x) - box.minX) / box.width, y: (box.maxY - CGFloat(point.y)) / box.height)
+            }
+            output.append(Contour(rect, shape(points)))
+        }
+        for child in item.childContours { collect(child, frame: frame, depth: depth + 1, into: &output) }
+    }
+
+    private static func shape(_ points: [CGPoint]) -> Contour.Shape {
+        if points.count >= 6, points.allSatisfy({ (0.57...1.37).contains(pow(2 * $0.x - 1, 2) + pow(2 * $0.y - 1, 2)) }) {
+            return .oval
+        }
+        let corners = [CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 1), CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 1)]
+        if corners.allSatisfy({ corner in points.contains { hypot(corner.x - $0.x, corner.y - $0.y) < 0.24 } }) {
+            return .rectangle
+        }
+        let left = points.filter { $0.x < 0.17 }, right = points.filter { $0.x > 0.83 }, middle = points.filter { (0.3...0.7).contains($0.x) }
+        if !left.isEmpty, !right.isEmpty, !middle.isEmpty {
+            let ends = left + right
+            if (ends.allSatisfy { $0.y < 0.62 } && middle.contains { $0.y > 0.83 })
+                || (ends.allSatisfy { $0.y > 0.38 } && middle.contains { $0.y < 0.17 }) { return .chevron }
+        }
+        return .other
+    }
+
+    package static func classify(lines: [TextLine], contours: [Contour], pixels: CGImage?, frame: CGRect,
+                                 popupAnchor: CGRect? = nil) -> [LiveScreenObservation] {
+        var text = Array(lines.prefix(600))
+        text.removeAll { line in
+            "oO○◯●0".contains(line.text) && line.text.count == 1 && contours.contains {
+                $0.shape == .oval && (9...26).contains($0.rect.width) && $0.rect.insetBy(dx: -2, dy: -2).contains(center(line.rect))
+            } && lines.contains { abs($0.rect.midY - line.rect.midY) <= 6 && (2...23).contains($0.rect.minX - line.rect.maxX) }
+        }
+        let pixels = pixels.flatMap { LiveScreenPixels(image: $0, frame: frame) }
+        let enclosures = pixels.map { pixels in
+            text.compactMap { line -> Contour? in
+                if let box = pixels.enclosure(around: line.rect) { return Contour(box, .rectangle) }
+                guard let arrow = contours.first(where: {
+                    $0.shape == .chevron && (3...14).contains($0.rect.width) && (3...10).contains($0.rect.height)
+                        && (7...104).contains($0.rect.minX - line.rect.maxX) && abs($0.rect.midY - line.rect.midY) <= 7
+                }), let box = pixels.enclosure(around: line.rect.union(arrow.rect)) else { return nil }
+                return Contour(box, .rectangle)
+            }
+        } ?? []
+        let contours = distinctContours(contours + enclosures, within: frame, excluding: text)
+        var usedText: Set<Int> = []
+        var usedShapes: Set<Int> = []
+        var result: [LiveScreenObservation] = []
+
+        if let popupAnchor, let menu = popup(in: frame, anchor: popupAnchor, contours: contours, text: text) {
+            let items = text.indices.filter { menu.contains(center(text[$0].rect)) }
+            if !items.isEmpty {
+                result.append(contentsOf: collection(menu, items: items, text: text, pixels: pixels, isMenu: true))
+                usedText.formUnion(items)
+            }
+        }
+
+        for (index, contour) in contours.enumerated() where !usedShapes.contains(index) {
+            let rect = contour.rect
+            if let label = labelBeside(rect, text: text, except: usedText),
+               (9...26).contains(rect.width), (9...26).contains(rect.height), abs(rect.width - rect.height) <= 4,
+               contour.shape == .rectangle || contour.shape == .oval {
+                let role: Role = contour.shape == .oval ? .radioButton : .checkBox
+                let state = LiveScreenState(isChecked: pixels?.checked(in: rect, round: role == .radioButton))
+                result.append(LiveScreenObservation(role: role, label: text[label].text, bounds: rect.union(text[label].rect),
+                                                    hitRect: rect, state: state))
+                usedText.insert(label)
+                usedShapes.insert(index)
+                continue
+            }
+
+            if let (slider, bounds, thumbIndex) = sliderGeometry(contour, contours: contours, pixels: pixels),
+               !result.contains(where: { $0.role == .slider && $0.bounds.intersects(bounds) }) {
+                let label = labelBefore(rect, text: text, except: usedText)
+                let visibleValue = valueAfter(bounds, text: text, except: usedText)
+                let offset = slider.start.y == slider.end.y
+                    ? (slider.thumb.x - slider.start.x) / (slider.end.x - slider.start.x)
+                    : (slider.thumb.y - slider.start.y) / (slider.end.y - slider.start.y)
+                let fraction = min(1, max(0, offset))
+                let value = visibleValue.map { LiveScreenValue.text(text[$0].text) } ?? .approximatePosition(Double(fraction))
+                let evidence = [label, visibleValue].compactMap { $0 }.reduce(bounds) { $0.union(text[$1].rect) }
+                result.append(LiveScreenObservation(role: .slider, label: label.map { text[$0].text } ?? "", bounds: bounds, hitRect: bounds,
+                                                    value: value, slider: slider, evidenceRect: evidence))
+                if let label { usedText.insert(label) }
+                if let visibleValue { usedText.insert(visibleValue) }
+                usedShapes.insert(index)
+                if let thumbIndex { usedShapes.insert(thumbIndex) }
+                continue
+            }
+
+            guard contour.shape == .rectangle, rect.width >= 18, rect.height >= 16 else { continue }
+            let contents = text.indices.filter { !usedText.contains($0) && rect.insetBy(dx: 2, dy: 1).contains(center(text[$0].rect)) }
+            if rect.height >= 57, contents.count >= 3, let pixels,
+               list(in: rect, items: contents, text: text, pixels: pixels) {
+                result.append(contentsOf: collection(rect, items: contents, text: text, pixels: pixels, isMenu: false))
+                usedText.formUnion(contents)
+                usedShapes.insert(index)
+                continue
+            }
+            guard rect.height <= 44, contents.count <= 1 else { continue }
+            if let (control, consumed) = enclosedControl(rect, contents: contents, contours: contours, text: text, pixels: pixels,
+                                                         excluding: usedText, popupAnchor: popupAnchor) {
+                result.append(control)
+                usedText.formUnion(consumed)
+                usedShapes.insert(index)
+            } else if contents.isEmpty, (18...48).contains(rect.width), rect.height <= 48,
+                      let glyph = contours.indices.first(where: { containedGlyph(contours[$0], in: rect, pixels: pixels) }) {
+                result.append(LiveScreenObservation(role: .button, label: "", bounds: rect, hitRect: rect))
+                usedShapes.formUnion([index, glyph])
+            }
+        }
+
+        // Keep compact glyphs available to read or name. A glyph alone could be a decorative image.
+        for (index, contour) in contours.enumerated() where !usedShapes.contains(index) {
+            let rect = contour.rect
+            guard (13...48).contains(rect.width), (13...48).contains(rect.height), !contourIsInsideControl(rect, result),
+                  contour.shape == .rectangle || contour.shape == .other,
+                  !text.contains(where: { $0.rect.intersects(rect) }) else { continue }
+            result.append(LiveScreenObservation(role: .image, label: "", bounds: rect))
+        }
+
+        for index in text.indices where !usedText.contains(index) {
+            result.append(LiveScreenObservation(role: .staticText, label: text[index].text, bounds: text[index].rect))
+        }
+        addRadioGroups(to: &result)
+        return result.sorted {
+            let first = Int(($0.key == nil ? $0.bounds.midY : $0.bounds.minY) / 12)
+            let second = Int(($1.key == nil ? $1.bounds.midY : $1.bounds.minY) / 12)
+            if first != second { return first < second }
+            if $0.bounds.minX != $1.bounds.minX { return $0.bounds.minX < $1.bounds.minX }
+            return $0.key != nil && $1.key == nil
+        }
+    }
+
+    private static func distinctContours(_ contours: [Contour], within frame: CGRect, excluding text: [TextLine]) -> [Contour] {
+        let ranked = contours.prefix(1_600).filter { contour in
+            let rect = contour.rect
+            guard !rect.isEmpty, frame.contains(rect) else { return false }
+            return !text.contains { $0.rect.insetBy(dx: -1, dy: -1).contains(rect) }
+        }.sorted { $0.rect.width * $0.rect.height > $1.rect.width * $1.rect.height }
+        var distinct: [Contour] = []
+        for contour in ranked {
+            let rect = contour.rect
+            guard !distinct.contains(where: {
+                let old = $0.rect
+                return abs(old.midX - rect.midX) < 2 && abs(old.midY - rect.midY) < 2
+                    && abs(old.width - rect.width) <= max(3, rect.width * 0.07)
+                    && abs(old.height - rect.height) <= max(3, rect.height * 0.07)
+            }) else { continue }
+            distinct.append(contour)
+        }
+        return distinct
+    }
+
+    private static func containedGlyph(_ glyph: Contour, in rect: CGRect, pixels: LiveScreenPixels?) -> Bool {
+        let box = glyph.rect
+        guard (7...28).contains(box.width), (7...28).contains(box.height), rect.insetBy(dx: 3, dy: 3).contains(box),
+              abs(box.midX - rect.midX) <= 5, abs(box.midY - rect.midY) <= 5 else { return false }
+        // The contour may be the other side of the same border. Require backing pixels between it and the outer edge.
+        return pixels?.hasInsetGap(around: box, in: rect) == true
+    }
+
+    private static func labelBeside(_ rect: CGRect, text: [TextLine], except: Set<Int>) -> Int? {
+        text.indices.filter {
+            let label = text[$0].rect
+            return !except.contains($0) && abs(label.midY - rect.midY) <= 6 && (2...23).contains(label.minX - rect.maxX)
+        }.min { text[$0].rect.minX < text[$1].rect.minX }
+    }
+
+    private static func labelBefore(_ rect: CGRect, text: [TextLine], except: Set<Int>) -> Int? {
+        text.indices.filter {
+            let label = text[$0].rect
+            let left = abs(label.midY - rect.midY) <= 7 && (2...25).contains(rect.minX - label.maxX)
+            let above = abs(label.minX - rect.minX) <= 12 && (2...18).contains(rect.minY - label.maxY)
+            return !except.contains($0) && (left || above)
+        }.min { distance(text[$0].rect, rect) < distance(text[$1].rect, rect) }
+    }
+
+    private static func valueAfter(_ rect: CGRect, text: [TextLine], except: Set<Int>) -> Int? {
+        text.indices.first {
+            let line = text[$0]
+            return !except.contains($0) && abs(line.rect.midY - rect.midY) <= 9
+                && (2...35).contains(line.rect.minX - rect.maxX)
+                && line.text.drop(while: { "+−-".contains($0) }).first?.isNumber == true
+        }
+    }
+
+    private static func sliderGeometry(_ contour: Contour, contours: [Contour], pixels: LiveScreenPixels?) -> (LiveScreenSlider, CGRect, Int?)? {
+        let rect = contour.rect
+        if contour.shape == .rectangle, let track = sliderTrack(rect),
+           let thumb = contours.indices.first(where: { sliderThumb(contours[$0], near: rect, horizontal: track.horizontal) }) {
+            let knob = contours[thumb].rect
+            return (LiveScreenSlider(start: track.start, end: track.end, thumb: center(knob)), rect.union(knob), thumb)
+        }
+        var footprint = rect
+        var secondRail: Int?
+        if let track = sliderTrack(rect), track.horizontal {
+            // The handle can break the contour into two aligned pieces of track.
+            secondRail = contours.indices.first { index in
+                let other = contours[index].rect
+                return contours[index].shape == .rectangle && (2...9).contains(other.height) && other.width >= 20
+                    && abs(other.midY - rect.midY) < 2 && (6...32).contains(other.minX - rect.maxX)
+            }
+            if let secondRail {
+                let right = contours[secondRail].rect
+                let height = min(28, right.minX - rect.maxX + 4)
+                footprint = CGRect(x: rect.minX, y: rect.midY - height / 2, width: right.maxX - rect.minX, height: height)
+            }
+        }
+        if let slider = pixels?.mergedSlider(in: footprint) {
+            let bounds = CGRect(x: slider.start.x, y: footprint.minY, width: slider.end.x - slider.start.x, height: footprint.height)
+            return (slider, bounds, secondRail)
+        }
+        if contour.shape == .oval, let slider = pixels?.slider(aroundThumb: rect) {
+            let bounds = CGRect(x: slider.start.x, y: rect.minY, width: slider.end.x - slider.start.x, height: rect.height)
+            return (slider, bounds, nil)
+        }
+        return nil
+    }
+
+    private static func sliderTrack(_ rect: CGRect) -> (start: CGPoint, end: CGPoint, horizontal: Bool)? {
+        if rect.width >= max(42, rect.height * 7), (2...9).contains(rect.height) {
+            return (CGPoint(x: rect.minX, y: rect.midY), CGPoint(x: rect.maxX, y: rect.midY), true)
+        }
+        if rect.height >= max(42, rect.width * 7), (2...9).contains(rect.width) {
+            return (CGPoint(x: rect.midX, y: rect.maxY), CGPoint(x: rect.midX, y: rect.minY), false)
+        }
+        return nil
+    }
+
+    private static func sliderThumb(_ candidate: Contour, near track: CGRect, horizontal: Bool) -> Bool {
+        let knob = candidate.rect
+        guard candidate.shape == .oval, (8...32).contains(knob.width), (8...32).contains(knob.height) else { return false }
+        if horizontal { return (track.minX - 2...track.maxX + 2).contains(knob.midX) && abs(knob.midY - track.midY) <= 3 }
+        return (track.minY - 2...track.maxY + 2).contains(knob.midY) && abs(knob.midX - track.midX) <= 3
+    }
+
+    private static func addRadioGroups(to result: inout [LiveScreenObservation]) {
+        var groups: [[Int]] = []
+        let radios = result.indices.filter { result[$0].role == .radioButton }.sorted { result[$0].bounds.minY < result[$1].bounds.minY }
+        for index in radios {
+            let rect = result[index].bounds
+            if let group = groups.firstIndex(where: { members in
+                guard let last = members.last else { return false }
+                let previous = result[last].bounds
+                return abs(rect.minX - previous.minX) <= 5 && (2...25).contains(rect.minY - previous.maxY)
+            }) {
+                groups[group].append(index)
+            } else {
+                groups.append([index])
+            }
+        }
+        for group in groups where group.count >= 2 {
+            // Two checked circles cannot establish one exclusive group just from alignment.
+            guard group.filter({ result[$0].state.isChecked == true }).count <= 1 else { continue }
+            let bounds = group.reduce(CGRect.null) { $0.union(result[$1].bounds) }
+            let key = "radio-\(Int(bounds.minX.rounded())),\(Int(bounds.minY.rounded()))"
+            for index in group { result[index].parentKey = key }
+            result.append(LiveScreenObservation(role: .groupBox, label: "", bounds: bounds, key: key))
+        }
+    }
+
+    private static func enclosedControl(_ rect: CGRect, contents: [Int], contours: [Contour], text: [TextLine], pixels: LiveScreenPixels?,
+                                        excluding: Set<Int>, popupAnchor: CGRect?) -> (LiveScreenObservation, [Int])? {
+        let inside = contents.first.map { text[$0] }
+        let before = labelBefore(rect, text: text, except: excluding)
+        let label = before.map { text[$0].text }
+        let evidence = before.map { rect.union(text[$0].rect) }
+        let arrow = contours.contains { candidate in
+            let arrow = candidate.rect
+            return candidate.shape == .chevron && (3...19).contains(arrow.width) && (3...15).contains(arrow.height)
+                && rect.contains(center(arrow)) && arrow.midX > rect.midX
+                && abs(arrow.midY - rect.midY) <= 7 && (inside?.rect.maxX ?? rect.minX) + 3 < arrow.minX
+        }
+        if arrow || pixels?.popupMark(in: rect, after: inside?.rect.maxX ?? rect.midX) == true, inside != nil || label != nil {
+            let expanded: Bool? = popupAnchor.map { $0.insetBy(dx: -4, dy: -4).contains(center(rect)) } == true ? true : nil
+            return (LiveScreenObservation(role: .popUpButton, label: label ?? inside?.text ?? "", bounds: rect,
+                                          hitRect: rect, state: LiveScreenState(isExpanded: expanded),
+                                          value: inside.map { .text($0.text) }, evidenceRect: evidence), contents + [before].compactMap { $0 })
+        }
+        if let inside, abs(inside.rect.midX - rect.midX) <= max(4, rect.width * 0.10),
+           inside.rect.width + 10 < rect.width, inside.text.count < 45 {
+            return (LiveScreenObservation(role: .button, label: inside.text, bounds: rect, hitRect: rect), contents)
+        }
+        if rect.width >= max(72, rect.height * 3), before != nil || inside != nil,
+           (inside.map { $0.rect.minX - rect.minX <= 18 && $0.rect.maxX < rect.midX + 25 } ?? true) {
+            let masked = inside.map { !$0.text.isEmpty && $0.text.allSatisfy { "•●∙*".contains($0) } } == true
+            let focused = !masked && pixels?.hasFieldFocusRing(in: rect) == true
+            return (LiveScreenObservation(role: masked ? .passwordEdit : .editableText, label: label ?? "", bounds: rect,
+                                          hitRect: rect, state: LiveScreenState(isFocused: focused ? true : nil),
+                                          value: masked ? nil : inside.map { .text($0.text) }, evidenceRect: evidence),
+                    contents + [before].compactMap { $0 })
+        }
+        return nil
+    }
+
+    private static func popup(in frame: CGRect, anchor: CGRect, contours: [Contour], text: [TextLine]) -> CGRect? {
+        let center = center(anchor)
+        let likely = contours.filter { contour in
+            let rect = contour.rect
+            return contour.shape == .rectangle && rect.width >= 44 && rect.height >= 24
+                && rect.height <= frame.height * 0.85 && rect.width <= max(340, anchor.width * 2.5)
+                && (rect.minX - 24...rect.maxX + 24).contains(center.x)
+                && (abs(rect.minY - anchor.maxY) <= 40 || abs(rect.maxY - anchor.minY) <= 40)
+                && coherentOptions(in: rect, text: text)
+        }.min { distance($0.rect, anchor) < distance($1.rect, anchor) }
+        if let likely { return likely.rect }
+        // An explicit popup surface from capture may exclude the opening control and have no internal border.
+        if !frame.contains(center), frame.width <= max(360, anchor.width * 2.5),
+           frame.height <= 460, frame.insetBy(dx: -30, dy: -40).intersects(anchor), coherentOptions(in: frame, text: text) { return frame }
+        return nil
+    }
+
+    private static func coherentOptions(in rect: CGRect, text: [TextLine]) -> Bool {
+        let rows = text.map(\.rect).filter { rect.contains(center($0)) }.sorted { $0.midY < $1.midY }
+        guard let first = rows.first, rows.count >= 2 else { return false }
+        return rows.allSatisfy { abs($0.minX - first.minX) <= 16 }
+            && zip(rows, rows.dropFirst()).allSatisfy { (10...50).contains($1.midY - $0.midY) }
+    }
+
+    private static func list(in rect: CGRect, items: [Int], text: [TextLine], pixels: LiveScreenPixels) -> Bool {
+        let rows = items.map { text[$0].rect }.sorted { $0.midY < $1.midY }
+        let separation = zip(rows, rows.dropFirst()).map { $1.midY - $0.midY }
+        return rows.allSatisfy { abs($0.minX - rows[0].minX) <= 9 }
+            && separation.allSatisfy { (12...42).contains($0) }
+            && rows.contains { pixels.highlight(in: rect, at: $0.midY, rowHeight: $0.height + 8) }
+    }
+
+    private static func collection(_ rect: CGRect, items: [Int], text: [TextLine], pixels: LiveScreenPixels?,
+                                   isMenu: Bool) -> [LiveScreenObservation] {
+        let role: Role = isMenu ? .menu : .list
+        let key = "\(role.rawValue)-\(Int(rect.minX.rounded())),\(Int(rect.minY.rounded()))"
+        let rows = items.sorted { text[$0].rect.midY < text[$1].rect.midY }
+        var result = [LiveScreenObservation(role: role, label: "", bounds: rect, key: key)]
+        var highlightedRows = 0
+        for (row, index) in rows.enumerated() {
+            let line = text[index]
+            let lower = row > 0 ? (line.rect.midY + text[rows[row - 1]].rect.midY) / 2 : rect.minY
+            let upper = row + 1 < rows.count ? (line.rect.midY + text[rows[row + 1]].rect.midY) / 2 : rect.maxY
+            let bounds = CGRect(x: rect.minX, y: max(lower, line.rect.minY - 5), width: rect.width,
+                                height: min(upper, line.rect.maxY + 5) - max(lower, line.rect.minY - 5))
+            guard bounds.height > 1, bounds.contains(center(line.rect)) else { continue }
+            let highlighted = pixels?.highlight(in: rect, at: line.rect.midY, rowHeight: bounds.height) == true
+            if highlighted { highlightedRows += 1 }
+            let state = isMenu ? LiveScreenState(isFocused: highlighted ? true : nil)
+                : LiveScreenState(isSelected: highlighted ? true : nil)
+            result.append(LiveScreenObservation(role: isMenu ? .menuItem : .listItem, label: line.text, bounds: bounds,
+                                                hitRect: line.rect, state: state, parentKey: key))
+        }
+        if !isMenu, highlightedRows >= 2 { result[0].multiSelect = true }
+        return result
+    }
+
+    private static func contourIsInsideControl(_ rect: CGRect, _ observations: [LiveScreenObservation]) -> Bool {
+        observations.contains { $0.bounds.contains(center(rect)) || $0.bounds.intersects(rect) }
+    }
+
+    private static func center(_ rect: CGRect) -> CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
+    private static func distance(_ first: CGRect, _ second: CGRect) -> CGFloat {
+        hypot(first.midX - second.midX, first.midY - second.midY)
+    }
+}

@@ -56,8 +56,10 @@ VoiceOver does better can stay VoiceOver's: Command Control Shift T.
 
 ## When something isn't read well
 
-- **Screen recognition** (Command Control Comma, then R) reads a window from the screen itself, for apps that tell the
-  Mac nothing about their windows.
+- **Screen recognition** reads the window as text with Command Control Comma, then R. Use Command Control Comma,
+  then E for live controls. With VoiceOver keys, press VO-Shift-Y twice for live controls. With NVDA or JAWS keys,
+  press TurnOver-R twice. Use your usual navigation and activation keys in the result. Use the same recognition
+  key once to leave, or set it to start automatically in the TurnOver menu, This app.
 - **Plugins** teach TurnOver an app: its names for things, its keys, what to read. Anyone can write one, as data, no
   programming needed, and share it. See [Plugins](plugins.html).
 - **Give the app to VoiceOver** with Command Control Shift T.

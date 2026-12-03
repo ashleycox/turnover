@@ -19,7 +19,8 @@ TurnOver keeps its own commands behind one key, so it never takes a shortcut awa
 | I | Describes the picture under TurnOver's cursor |
 | C | Copies the last thing TurnOver said |
 | G | Trackpad gesture control on or off (experimental) |
-| R | Screen recognition: reads a window from the screen itself |
+| R | Screen recognition: reads a window as text |
+| E | Live screen recognition: use your usual keys to read and operate controls in the window |
 | Slash | Every shortcut that works where you are, in a list; Return runs one |
 
 Any other key says the list again. Escape, or three seconds with no letter, cancels.

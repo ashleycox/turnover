@@ -179,7 +179,7 @@ extension VoiceOverKeysPlugin {
         add("describeImage", String(localized: "Describes the image or photo; anywhere else, what the window looks like (VO-Shift-L)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+shift+l"]) { _ in ImageDescriber.describeCurrent() }
         // TurnOver's own: VoiceOver has no key that reads a window's text from the screen. VO-Shift-L did it off a
         // picture until the owner chose VO-Shift-Y (2 Nov 2026: "describing an image is different to ocr").
-        add("recognizeScreen", String(localized: "Recognises the text in the window from the screen (OCR), to read with the arrows and click with Return; pressed twice, its buttons, fields and icons instead (VO-Shift-Y, TurnOver's own)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+shift+y"]) { _ in
+        add("recognizeScreen", String(localized: "Reads the window's text from the screen (OCR). Press VO-Shift-Y twice to enter live screen recognition, or once while live recognition is active to leave it.", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+shift+y"]) { _ in
             DispatchQueue.main.async { ScreenRecognition.shared.keyPressed() }
         }
     }
@@ -626,7 +626,9 @@ public enum ArrowQuickNav {
 
     /// On is on everywhere, as VoiceOver's: in a text field too the arrows are Quick Nav's until it is turned off
     /// (it stood aside in text, so Quick Nav "didn't work" in Claude's prompt, 17 Oct 2026).
-    static var isActiveHere: Bool { on && config.general.macKeys }
+    static var isActiveHere: Bool { on && config.general.macKeys && !LiveScreenNavigation.shared.isEditing }
+
+    static func updateApplicability() { applies.value = isActiveHere }
 
     /// VoiceOver's own arrow Quick Nav, as far as TurnOver knows (nil: not known). Coexisting, VoiceOver runs all the
     /// time and its Quick Nav took the arrows TurnOver passed to its apps: every list in TurnOver's apps went dead,
@@ -691,7 +693,7 @@ public enum ArrowQuickNav {
             // Kept current four times a second while on, for the keyboard thread (focus and browse mode change often).
             timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in MainActor.assumeIsolated { applies.value = isActiveHere } }
         }
-        applies.value = isActiveHere
+        updateApplicability()
         guard sound else { return }
         if !VoiceOverSounds.play(on ? "QuickNavArrowKeyOn.wav" : "QuickNavArrowKeyOff.wav") { Speech.speakMessage(on ? String(localized: "Quick Nav on", comment: "Spoken message") : String(localized: "Quick Nav off", comment: "Spoken message")) }
     }
@@ -712,6 +714,11 @@ public enum ArrowQuickNav {
     }
 
     static func run(_ key: String) {
+        let live = LiveScreenNavigation.shared
+        if live.isReading, let kind, ["upArrow", "downArrow"].contains(key),
+           let roles = BrowseModeDocument.quickNavRoles[kinds[kind]],
+           live.find(roles: roles, forward: key == "downArrow", kind: kindNames[kind]) { return }
+        if live.quickArrow(key) { return }
         if let d = API.focusTreeInterceptor, !d.passThrough {
             switch key {
             case "leftArrow": d.move(.line, -1)
@@ -738,11 +745,12 @@ public enum ArrowQuickNav {
         let page = API.focusTreeInterceptor.flatMap { $0.passThrough ? nil : $0 }
         switch pair {
         case ["upArrow", "downArrow"]:
+            if LiveScreenNavigation.shared.activate() { return }
             if let page, let enter = KeyboardGesture(identifier: "kb:enter") { page.activate(enter) } else { ObjectNavigator.shared.activate() }
         case ["rightArrow", "downArrow"]: ObjectNavigator.shared.interact()
         case ["leftArrow", "downArrow"]: ObjectNavigator.shared.stopInteracting()
         case ["rightArrow", "upArrow"], ["leftArrow", "upArrow"]:
-            guard page != nil else { Speech.speakMessage(String(localized: "no Quick Nav kinds here", comment: "Spoken message")); return }
+            guard page != nil || LiveScreenNavigation.shared.isReading else { Speech.speakMessage(String(localized: "no Quick Nav kinds here", comment: "Spoken message")); return }
             let forward = pair.contains("rightArrow")
             let n = kinds.count + 1   // and "item by item"
             let at = (kind.map { $0 + 1 } ?? 0)

@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import CoreGraphics
+import TurnOverCore
+
+func liveScreenDetectionTests() {
+    let frame = CGRect(x: -100, y: 30, width: 480, height: 360)
+    func rect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
+        CGRect(x: frame.minX + x, y: frame.minY + y, width: width, height: height)
+    }
+    typealias Text = LiveScreenDetection.TextLine
+    typealias Contour = LiveScreenDetection.Contour
+
+    func pixels(_ paint: (CGContext) -> Void) -> CGImage? {
+        guard let context = CGContext(data: nil, width: Int(frame.width), height: Int(frame.height),
+                                      bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.translateBy(x: -frame.minX, y: frame.height + frame.minY)
+        context.scaleBy(x: 1, y: -1)
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(frame)
+        paint(context)
+        return context.makeImage()
+    }
+
+    test("live screen detection: a control acts on its chrome and plain text and icon shapes stay readable") {
+        let button = rect(40, 30, 86, 26), icon = rect(180, 30, 22, 22)
+        let result = LiveScreenDetection.classify(lines: [
+            Text("Save", rect(68, 39, 30, 11)), Text("Welcome", rect(40, 80, 55, 13)),
+        ], contours: [
+            Contour(button, .rectangle), Contour(icon, .other), Contour(rect(72, 41, 4, 6), .rectangle),
+        ], pixels: nil, frame: frame)
+        expect(result.first { $0.label == "Save" }?.role, .button)
+        expect(result.first { $0.label == "Save" }?.hitRect, button)
+        expect(result.first { $0.label == "Welcome" }?.role, .staticText)
+        expect(result.first { $0.label == "Welcome" }?.hitRect, nil)
+        expect(result.filter { $0.role == .image }.map(\.bounds), [icon])
+        expect(result.first { $0.role == .image }?.hitRect, nil)
+    }
+
+    test("live screen detection: icon-only buttons require a distinct frame around the glyph") {
+        let button = rect(20, 25, 34, 32), glyph = rect(28, 33, 18, 16), decoration = rect(92, 32, 18, 16)
+        let image = pixels { context in
+            context.setStrokeColor(gray: 0.2, alpha: 1)
+            context.setLineWidth(1)
+            context.stroke(button)
+            context.setFillColor(gray: 0.2, alpha: 1)
+            context.fillEllipse(in: glyph)
+            context.fillEllipse(in: decoration)
+        }
+        let result = LiveScreenDetection.classify(lines: [], contours: [
+            Contour(button, .rectangle), Contour(glyph, .other), Contour(decoration, .other),
+        ], pixels: image, frame: frame)
+        expect(result.first { $0.role == .button }?.hitRect, button)
+        expect(result.first { $0.role == .image }?.bounds, decoration)
+        expect(result.first { $0.role == .image }?.hitRect, nil)
+    }
+
+    test("live screen detection: check and radio state comes from visible shape and marks") {
+        let checkRect = rect(26, 30, 20, 20)
+        let on = rect(26, 70, 20, 20), off = rect(26, 101, 20, 20)
+        let image = pixels { context in
+            context.setFillColor(red: 0.1, green: 0.3, blue: 0.9, alpha: 1)
+            context.fill(checkRect)
+            context.fillEllipse(in: on)
+            context.setStrokeColor(gray: 0, alpha: 1)
+            context.setLineWidth(1)
+            context.strokeEllipse(in: off.insetBy(dx: 0.5, dy: 0.5))
+            context.setStrokeColor(gray: 1, alpha: 1)
+            context.setLineWidth(2.5)
+            context.move(to: CGPoint(x: checkRect.minX + 4, y: checkRect.minY + 9))
+            context.addLine(to: CGPoint(x: checkRect.minX + 8, y: checkRect.minY + 14))
+            context.addLine(to: CGPoint(x: checkRect.minX + 16, y: checkRect.minY + 5))
+            context.strokePath()
+            context.setFillColor(gray: 1, alpha: 1)
+            context.fillEllipse(in: on.insetBy(dx: 6.5, dy: 6.5))
+        }
+        let result = LiveScreenDetection.classify(lines: [
+            Text("Remember", rect(54, 35, 68, 10)), Text("Automatic", rect(54, 75, 66, 10)),
+            Text("Manual", rect(54, 106, 49, 10)),
+        ], contours: [Contour(checkRect, .rectangle), Contour(on, .oval), Contour(off, .oval)], pixels: image, frame: frame)
+        expect(result.first { $0.label == "Remember" }?.role, .checkBox)
+        expect(result.first { $0.label == "Remember" }?.hitRect, checkRect)
+        expect(result.first { $0.label == "Remember" }?.state.isChecked, true)
+        expect(result.first { $0.label == "Automatic" }?.state.isChecked, true)
+        expect(result.first { $0.label == "Manual" }?.state.isChecked, false)
+        let group = result.first { $0.role == .groupBox }
+        check(group != nil, "aligned radio buttons form a group")
+        expect(result.first { $0.label == "Manual" }?.parentKey, group?.key)
+    }
+
+    test("live screen detection: a slider reports visible units or a track position") {
+        let track = rect(105, 64, 100, 4), thumb = rect(170, 59, 14, 14)
+        let lines = [Text("Volume", rect(52, 60, 45, 12)), Text("12 dB", rect(214, 60, 36, 12))]
+        let shapes = [Contour(track, .rectangle), Contour(thumb, .oval)]
+        let result = LiveScreenDetection.classify(lines: lines, contours: shapes, pixels: nil, frame: frame)
+        expect(result.first?.label, "Volume")
+        expect(result.first?.role, .slider)
+        expect(result.first?.value, .text("12 dB"))
+        expect(result.first?.slider?.thumb, CGPoint(x: thumb.midX, y: thumb.midY))
+        let approximate = LiveScreenDetection.classify(lines: Array(lines.prefix(1)), contours: shapes, pixels: nil, frame: frame)
+        expect(approximate.first?.value, .approximatePosition(0.72))
+        let noThumb = LiveScreenDetection.classify(lines: lines, contours: [shapes[0]], pixels: nil, frame: frame)
+        check(!noThumb.contains { $0.role == .slider }, "a thin line alone does not justify an adjustable control")
+    }
+
+    test("live screen detection: a merged slider contour recovers the rest of its track from pixels") {
+        let merged = rect(48, 50, 81, 16)
+        let image = pixels { context in
+            context.setFillColor(gray: 0.6, alpha: 1)
+            context.fill(rect(48, 56, 174, 4))
+            context.setFillColor(gray: 0.11, alpha: 1)
+            context.fillEllipse(in: rect(113, 50, 16, 16))
+        }
+        let result = LiveScreenDetection.classify(lines: [], contours: [Contour(merged, .other)], pixels: image, frame: frame)
+        let slider = result.first(where: { $0.role == .slider })?.slider
+        check(slider != nil, "track and thumb in a single contour")
+        check(abs((slider?.end.x ?? 0) - rect(221, 0, 1, 1).minX) <= 2, "track extends past the merged contour")
+        check(abs((slider?.thumb.x ?? 0) - rect(121, 0, 1, 1).minX) <= 2, "thumb comes from the wider part")
+    }
+
+    test("live screen detection: an accent focus outline verifies a text field, a plain outline leaves focus unknown") {
+        let field = rect(110, 75, 160, 24)
+        let label = rect(61, 82, 36, 11)
+        let lines = [Text("Name", label), Text("Alex", rect(118, 82, 32, 12))]
+        @MainActor func observation(focused: Bool) -> LiveScreenObservation? {
+            let picture = pixels { context in
+                if focused { context.setStrokeColor(red: 0.1, green: 0.4, blue: 0.95, alpha: 1) }
+                else { context.setStrokeColor(gray: 0.25, alpha: 1) }
+                context.setLineWidth(3)
+                context.stroke(field)
+            }
+            return LiveScreenDetection.classify(lines: lines, contours: [Contour(field, .rectangle)], pixels: picture,
+                                                frame: frame).first { $0.role == .editableText }
+        }
+        expect(observation(focused: true)?.state.isFocused, true)
+        expect(observation(focused: false)?.state.isFocused, nil)
+        check(observation(focused: true)?.evidenceRect?.contains(label) == true, "action evidence includes the label")
+    }
+
+    test("live screen detection: popup, edit and masked edit have separate roles and values") {
+        let popup = rect(110, 19, 108, 28), field = rect(110, 75, 163, 24), secret = rect(110, 126, 150, 24)
+        let result = LiveScreenDetection.classify(lines: [
+            Text("Format", rect(50, 28, 42, 11)), Text("Letter", rect(121, 28, 45, 12)),
+            Text("Name", rect(63, 83, 36, 11)), Text("Alex", rect(119, 82, 28, 12)),
+            Text("PIN", rect(75, 134, 23, 11)), Text("••••", rect(119, 134, 28, 12)),
+        ], contours: [Contour(popup, .rectangle), Contour(rect(198, 30, 9, 6), .chevron),
+                      Contour(field, .rectangle), Contour(secret, .rectangle)], pixels: nil, frame: frame)
+        expect(result.first { $0.label == "Format" }?.role, .popUpButton)
+        expect(result.first { $0.label == "Format" }?.value, .text("Letter"))
+        expect(result.first { $0.label == "Name" }?.role, .editableText)
+        expect(result.first { $0.label == "Name" }?.value, .text("Alex"))
+        expect(result.first { $0.label == "PIN" }?.role, .passwordEdit)
+        expect(result.first { $0.label == "PIN" }?.value, nil)
+    }
+
+    test("live screen detection: new popup options belong to their open surface") {
+        let panel = rect(95, 48, 140, 108), anchor = rect(101, 22, 100, 24)
+        let original = [Text("Small", rect(111, 65, 40, 11)), Text("Large", rect(111, 92, 39, 11))]
+        let added = original + [Text("Extra large", rect(111, 118, 68, 11))]
+        let options = LiveScreenDetection.classify(lines: added, contours: [], pixels: nil, frame: panel, popupAnchor: anchor)
+        let menu = options.first { $0.role == .menu }
+        let children = options.filter { $0.role == .menuItem }
+        expect(children.map(\.label), ["Small", "Large", "Extra large"])
+        expect(children.compactMap(\.parentKey), Array(repeating: menu?.key ?? "", count: 3))
+        let plain = LiveScreenDetection.classify(lines: original, contours: [], pixels: nil, frame: panel)
+        check(plain.allSatisfy { $0.hitRect == nil }, "matching text in a regular document stays read-only")
+    }
+
+    test("live screen detection: a bounded list with two visible selections allows multi-selection") {
+        let listRect = rect(45, 50, 180, 100)
+        let lines = [Text("Mercury", rect(60, 58, 48, 12)), Text("Venus", rect(60, 85, 39, 12)), Text("Earth", rect(60, 112, 32, 12))]
+        let image = pixels { context in
+            context.setFillColor(red: 0.18, green: 0.37, blue: 0.88, alpha: 1)
+            context.fill(rect(46, 53, 178, 22))
+            context.fill(rect(46, 107, 178, 22))
+        }
+        let result = LiveScreenDetection.classify(lines: lines, contours: [Contour(listRect, .rectangle)], pixels: image, frame: frame)
+        expect(result.first { $0.role == .list }?.multiSelect, true)
+        expect(result.filter { $0.state.isSelected == true }.map(\.label), ["Mercury", "Earth"])
+        expect(result.first { $0.label == "Venus" }?.state.isSelected, nil)
+    }
+
+    test("live screen detection: low-contrast button chrome can bound an OCR line") {
+        let button = rect(20, 40, 94, 28)
+        let image = pixels { context in
+            context.setFillColor(gray: 0.16, alpha: 1)
+            context.fill(frame)
+            context.setFillColor(gray: 0.24, alpha: 1)
+            context.fill(button)
+        }
+        let result = LiveScreenDetection.classify(lines: [
+            Text("Apply", rect(49, 48, 36, 12)), Text("Plain text", rect(40, 89, 65, 12)),
+        ], contours: [], pixels: image, frame: frame)
+        expect(result.first { $0.label == "Apply" }?.role, .button)
+        expect(result.first { $0.label == "Plain text" }?.hitRect, nil)
+    }
+}

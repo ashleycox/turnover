@@ -34,6 +34,7 @@ public final class ScreenRecognition {
     /// Called once when the result closes, or when recognition ends with nothing to show (MenuAnywhere hands the
     /// lead back to VoiceOver then).
     public var onClose: (() -> Void)?
+    public var liveRecognitionOwnsHandBack: Bool { LiveScreenSession.shared.hasPendingHandBack }
     private func finished() { let c = onClose; onClose = nil; c?() }
 
     // MARK: The result
@@ -60,17 +61,30 @@ public final class ScreenRecognition {
 
     // MARK: Opening
 
-    /// The recognition key (VO-Shift-Y, TurnOver R), from its commands or from inside a result: pressed twice within the
-    /// double-press time, the controls. Counted here, not by the script's repeat count: a text result opens within that
-    /// time and takes the keys, so the second press came to `handle` and was lost (a review, 2 Nov 2026). A third press
-    /// is left alone: the controls are on their way.
+    /// Press once to read text. Press twice to enter live recognition. Press again to leave the live window.
     public func keyPressed() {
         let now = Date()
         keyCount = now.timeIntervalSince(keyAt) * 1000 <= Double(config.keyboard.multiPressTimeoutMs) ? keyCount + 1 : 0
         keyAt = now
-        if keyCount < 2 { recognize(twice: keyCount == 1) }
+        if keyCount == 0 {
+            if LiveScreenSession.shared.isActive {
+                keyCount = 2
+                LiveScreenSession.shared.end()
+            } else { recognize() }
+        } else if keyCount == 1 {
+            toggleLive()
+        }
     }
     private var keyAt = Date.distantPast, keyCount = 0
+
+    public func toggleLive() {
+        pass += 1
+        working = false
+        let handBack = onClose
+        onClose = nil
+        close(silently: true)
+        LiveScreenSession.shared.toggle(onEnd: handBack)
+    }
 
     /// TurnOver+R: recognise the front window's text. While the result is open: recognise again, keeping the place.
     /// Pressed twice: the window's controls instead (2 Nov 2026: "if I do shift vo y and hit y twice"); again

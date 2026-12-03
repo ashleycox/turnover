@@ -4,6 +4,7 @@
 // each change goes to TurnOver as a patch (SettingsBridge), and TurnOver answers with the settings as they now are.
 // Through TurnOver's control channel, which only programs signed by TurnOver's developer may use (TurnOverControl).
 import SwiftUI
+import UniformTypeIdentifiers
 import AVFoundation
 import TurnOverControl
 
@@ -502,18 +503,65 @@ struct WebPagesView: View {
 
 struct RecognitionView: View {
     @EnvironmentObject var model: Model
+
+    private var bundles: [String] { model.get("recognition", "liveBundles") as? [String] ?? [] }
+    private var previousApp: (bundle: String, name: String)? {
+        guard let app = model.special("_frontApp") as? [String: String],
+              let bundle = app["bundle"], let name = app["name"] else { return nil }
+        return (bundle, name)
+    }
+
     var body: some View {
         Form {
-            Toggle("Recognise again when the screen changes, while a result is open", isOn: model.bool("recognition", "autoRefresh"))
-            Text("The window is looked at each second; when it has changed, what is new is read.").font(.caption)
-            Toggle("Read the whole result as it opens", isOn: model.bool("recognition", "autoSayAll"))
-            // macOS 26 and later only: earlier, recognition reads text alone (ScreenInterface needs Vision's newer readers).
-            if #available(macOS 26.0, *) {
-                Text("Press the screen recognition key twice (VO-Shift-Y, or TurnOver R) for the window's controls: each row is one, such as \"Save, button\", and Return clicks it. Pressed once, it reads the text.").font(.caption)
+            Section("Live screen recognition") {
+                Text("Press the screen recognition key twice (VO-Shift-Y or TurnOver-R) to navigate the window with your usual commands. Press it again to exit.")
+                    .font(.caption)
+                if let app = previousApp {
+                    Toggle("Use in \(app.name)", isOn: Binding(
+                        get: { bundles.contains(app.bundle) }, set: { setEnabled($0, for: app.bundle) }
+                    ))
+                }
+                ForEach(bundles.filter { $0 != previousApp?.bundle }.sorted(), id: \.self) { bundle in
+                    Toggle("Use in \(appName(bundle))", isOn: Binding(
+                        get: { bundles.contains(bundle) }, set: { setEnabled($0, for: bundle) }
+                    ))
+                }
+                Button("Add Application…", action: addApplication)
+                Text("TurnOver only watches the foreground window of an enabled app while it is the active reader. Screen Recording permission is required.")
+                    .font(.caption)
             }
-            Toggle("After Return clicks something, recognise again", isOn: model.bool("recognition", "refreshAfterClick"))
-            Text("The screen that follows a click is read without pressing the key again; off, the result closes after the click.").font(.caption)
+            Section("Read the screen as text") {
+                Toggle("Recognise again when the screen changes, while a result is open", isOn: model.bool("recognition", "autoRefresh"))
+                Toggle("Read the whole result as it opens", isOn: model.bool("recognition", "autoSayAll"))
+                Toggle("After Return clicks something, recognise again", isOn: Binding(
+                    get: { model.get("recognition", "recogniseAgainAfterClick") as? Bool ?? true },
+                    set: { model.set("recognition", "recogniseAgainAfterClick", $0) }
+                ))
+            }
         }.formStyle(.grouped).navigationTitle("Screen recognition")
+    }
+
+    private func setEnabled(_ enabled: Bool, for bundle: String) {
+        var updated = bundles.filter { $0 != bundle }
+        if enabled { updated.append(bundle) }
+        model.set("recognition", "liveBundles", updated)
+    }
+
+    private func appName(_ id: String) -> String {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return id }
+        return FileManager.default.displayName(atPath: url.path)
+    }
+
+    private func addApplication() {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.canChooseDirectories = false
+        panel.treatsFilePackagesAsDirectories = false
+        panel.begin { response in
+            guard response == .OK, let url = panel.url, let bundle = Bundle(url: url)?.bundleIdentifier else { return }
+            setEnabled(true, for: bundle)
+        }
     }
 }
 

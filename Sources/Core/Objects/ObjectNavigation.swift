@@ -538,6 +538,7 @@ public final class ObjectNavigator {
     public private(set) var landedByStep = false
 
     private func step(forward: Bool) {
+        if LiveScreenNavigation.shared.step(forward: forward) { return }
         guard let resolved = resolve({ window(of: $0) }, otherwise: { Speech.speakMessage(String(localized: "nothing to review", comment: "Spoken message")) }) else { return }
         let (start, root) = resolved
         var node: AXUIElement? = start.isSame(root) ? (forward ? root.elements(kAXChildrenAttribute).first : nil) : start
@@ -558,6 +559,7 @@ public final class ObjectNavigator {
     }
 
     public func parent() {
+        if LiveScreenNavigation.shared.stopInteracting() { return }
         guard let e = element, e.role != "AXWindow" else { Tones.edge(); return }
         var p = e.element(kAXParentAttribute)
         // Skip layout no one would name, as next and previous do.
@@ -569,6 +571,7 @@ public final class ObjectNavigator {
     }
 
     public func firstChild() {
+        if LiveScreenNavigation.shared.interact() { return }
         guard let e = element else { return }
         var node = e.elements(kAXChildrenAttribute).first
         var visited = 0
@@ -756,6 +759,7 @@ public final class ObjectNavigator {
 
     /// VO Right and VO Left: the next or previous item in this group; at its end, a bump, as VoiceOver.
     public func groupStep(forward: Bool) {
+        if LiveScreenNavigation.shared.step(forward: forward, grouped: true) { return }
         guard let resolved = resolve({ $0.role == "AXWindow" || $0.role == "AXSheet" ? $0 : groupContainer(of: $0) },
                                              otherwise: { Speech.speakMessage(String(localized: "nothing to review", comment: "Spoken message")) }) else { return }
         let (cur, container) = resolved
@@ -771,6 +775,7 @@ public final class ObjectNavigator {
 
     /// VO Shift Down: into a group, on its first item.
     public func interact() {
+        if LiveScreenNavigation.shared.interact() { return }
         guard let cur = element else { return }
         // A text area reached by a step: VO-Shift-Down goes into its text (the caret keys work from here).
         if landedByStep, ObjectFactory.make(cur).hasNavigableText {
@@ -788,6 +793,7 @@ public final class ObjectNavigator {
 
     /// VO Shift Up: out to the group holding this one.
     public func stopInteracting() {
+        if LiveScreenNavigation.shared.stopInteracting() { return }
         guard let resolved = resolve({ $0.role == "AXWindow" ? nil : groupContainer(of: $0) }, otherwise: { Tones.edge() }) else { return }
         let (_, container) = resolved
         // The window itself is the top level: the cursor rests on it, so VO-Left and Right then move among the window's
@@ -807,6 +813,7 @@ public final class ObjectNavigator {
 
     /// VO-Home and VO-End (and VO-Shift-Home, VO-Shift-End): the first or last item of this group.
     public func groupEdge(last: Bool) {
+        if LiveScreenNavigation.shared.edge(last: last, wholeWindow: false) { return }
         guard let resolved = resolve({ $0.role == "AXWindow" ? $0 : groupContainer(of: $0) }, otherwise: { Tones.edge() }) else { return }
         let (_, container) = resolved
         let items = Self.groupItems(container)
@@ -816,6 +823,7 @@ public final class ObjectNavigator {
 
     /// VO-Command-Home and VO-Command-End: the first or last item of the window.
     public func windowEdge(last: Bool) {
+        if LiveScreenNavigation.shared.edge(last: last, wholeWindow: true) { return }
         guard let resolved = resolve({ window(of: $0) }, otherwise: { Tones.edge() }) else { return }
         let (_, w) = resolved
         let items = Self.groupItems(w)
@@ -826,6 +834,7 @@ public final class ObjectNavigator {
     /// The next or previous element of a kind in the window, in reading order, from the cursor (VO-Command-H and
     /// friends outside a document).
     public func findInWindow(roles: Set<String>, forward: Bool, kind: String) {
+        if LiveScreenNavigation.shared.find(roles: roles, forward: forward, kind: kind) { return }
         // Take references only: even resolving the cursor's window can wait on the target application. The worker
         // retains reading-order and row-neighbour rules, with a cooperative deadline instead of thousands of main
         // thread queries. A call already in flight is not preemptible, but never blocks key resolution (28 Oct 2026).
@@ -906,6 +915,7 @@ public final class ObjectNavigator {
 
     /// VO-Shift-Escape: out to the top level of the window, on its first item.
     public func topLevel() {
+        if LiveScreenNavigation.shared.edge(last: false, wholeWindow: true) { return }
         guard let resolved = resolve({ window(of: $0) }, otherwise: { Tones.edge() }) else { return }
         guard let first = Self.groupItems(resolved.1).first else { Tones.edge(); return }
         if Tones.invented("jump") { Tones.beep(440, 30) }
@@ -915,6 +925,7 @@ public final class ObjectNavigator {
     /// VO-Up and VO-Down outside text: the item above or below in this group (a grid of icons, a toolbar over a
     /// list), the nearest by how far across it is.
     public func verticalStep(down: Bool) {
+        if LiveScreenNavigation.shared.vertical(down: down) { return }
         guard let resolved = resolve({ $0.role == "AXWindow" ? $0 : groupContainer(of: $0) }, otherwise: { Tones.edge() }) else { return }
         let (cur, container) = resolved
         guard let f = TurnOverObject.frame(cur) else { Tones.edge(); return }
@@ -1431,6 +1442,7 @@ public final class ObjectNavigator {
 
     /// VO-Return: select the item: a row in its list, or a menu item.
     public func selectItem() {
+        if LiveScreenNavigation.shared.select(extend: false) { return }
         guard let cur = element else { return }
         if cur.role == "AXRow", let list = cur.element(kAXParentAttribute) {
             let r = list.set(kAXSelectedRowsAttribute, [cur] as CFArray)
@@ -1443,6 +1455,7 @@ public final class ObjectNavigator {
 
     /// VO-Backslash: open or close the disclosure triangle (a row's, or the one in the item).
     public func toggleDisclosure() {
+        if LiveScreenNavigation.shared.toggleDisclosure() { return }
         guard let cur = element else { return }
         if let open = cur.attr("AXDisclosing") as? Bool {
             let r = cur.set("AXDisclosing", (!open) as CFBoolean)
@@ -1467,6 +1480,7 @@ public final class ObjectNavigator {
     /// VO-Shift-Space: a mouse click on the item (twice: a double click), where the item really is, the pointer put
     /// back after.
     public func click(double: Bool) {
+        if LiveScreenNavigation.shared.click(double: double) { return }
         guard let cur = element, let f = TurnOverObject.frame(cur), f.width > 1, f.height > 1 else { Speech.speakMessage(String(localized: "nothing to click", comment: "Spoken message")); return }
         let p = CGPoint(x: f.midX, y: f.midY)
         var hit: AXUIElement?
@@ -1501,6 +1515,7 @@ public final class ObjectNavigator {
 
     /// VO-Shift-W: everything in the window, read through without moving.
     public func readWindow() {
+        if LiveScreenNavigation.shared.readWindow() { return }
         guard let cur = element, let w = window(of: cur) else { return }
         let parts = Self.groupItems(w).prefix(80).map { Self.words($0) }.filter { !$0.isEmpty }
         Speech.speakText(([w.string(kAXTitleAttribute) ?? ""] + parts).filter { !$0.isEmpty }.joined(separator: ". "))
@@ -1508,6 +1523,7 @@ public final class ObjectNavigator {
 
     /// VO-Command-Space: the item's actions, to choose from.
     public func actionsMenu() {
+        if LiveScreenNavigation.shared.actionsMenu() { return }
         guard let cur = element else { return }
         var names: CFArray?
         AXUIElementCopyActionNames(cur, &names)
@@ -1573,6 +1589,7 @@ public final class ObjectNavigator {
     }
 
     public func reportCurrent() {
+        if LiveScreenNavigation.shared.reportCurrent() { return }
         guard let resolved = resolve({ Self.isCutLoose($0) ? nil : $0 }, otherwise: { Speech.speakMessage(String(localized: "nothing to review", comment: "Spoken message")) }) else { return }
         let (e, _) = resolved
         report(e)
@@ -1603,6 +1620,7 @@ public final class ObjectNavigator {
 
     /// Activate the navigator object: press it, or put the keyboard focus in it when it is for typing.
     public func activate() {
+        if LiveScreenNavigation.shared.activate() { return }
         guard let e = element else { return }
         let role = e.role
         if ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role) { moveFocusHere(); return }
@@ -1649,6 +1667,7 @@ public final class ObjectNavigator {
 
     /// NVDA: move focus to the navigator object.
     public func moveFocusHere() {
+        if LiveScreenNavigation.shared.moveFocusHere() { return }
         guard let e = element else { return }
         let r = e.set(kAXFocusedAttribute, kCFBooleanTrue)
         Log.io("review: focus to \(e.role) → \(r.rawValue)")
@@ -1658,7 +1677,12 @@ public final class ObjectNavigator {
 
     /// NVDA: move the navigator object to the focus.
     public func toFocus() {
+        if LiveScreenNavigation.shared.toFocus() { return }
         current = nil
-        reportCurrent()
+        if LiveScreenNavigation.shared.isReading {
+            if let element { report(element) } else { Tones.edge() }
+        } else {
+            reportCurrent()
+        }
     }
 }

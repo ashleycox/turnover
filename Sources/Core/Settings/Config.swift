@@ -243,18 +243,21 @@ public struct Config: Codable {
         /// hidden in 22.x (29 Oct 2026: "that's not a bug fix, it's a feature"), on for everyone from build 23
         /// (3 Nov 2026). Stored under a new name: 22.x wrote the old one as off in every settings file (a review).
         public var refreshAfterClick = true
+        public var liveBundles: [String] = []
         public init() {}
-        enum Keys: String, CodingKey { case autoRefresh, autoSayAll, refreshAfterClick = "recogniseAgainAfterClick" }
+        enum Keys: String, CodingKey { case autoRefresh, autoSayAll, liveBundles, refreshAfterClick = "recogniseAgainAfterClick" }
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Keys.self)
             autoRefresh = (try? c.decodeIfPresent(Bool.self, forKey: .autoRefresh)) ?? false
             autoSayAll = (try? c.decodeIfPresent(Bool.self, forKey: .autoSayAll)) ?? false
             refreshAfterClick = (try? c.decodeIfPresent(Bool.self, forKey: .refreshAfterClick)) ?? true
+            liveBundles = (try? c.decodeIfPresent([String].self, forKey: .liveBundles)) ?? []
         }
         public func encode(to encoder: Encoder) throws {
             var c = encoder.container(keyedBy: Keys.self)
             try c.encode(autoRefresh, forKey: .autoRefresh); try c.encode(autoSayAll, forKey: .autoSayAll)
             try c.encode(refreshAfterClick, forKey: .refreshAfterClick)
+            try c.encode(liveBundles, forKey: .liveBundles)
         }
     }
     /// The rising tide: which applications TurnOver leads in; VoiceOver has the rest (NVDA: sleep mode, inverted).

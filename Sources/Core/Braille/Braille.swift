@@ -28,6 +28,7 @@ public enum Braille {
     private enum Source {
         case text(TextInfo, lineStart: Int)   // a line of text; offsets in it map to cells one for one
         case object(TurnOverObject)
+        case recognized(UInt64)
         case message
         case item          // what TurnOver's own cursor is on (a held list, the menu, the VoiceOver cursor)
     }
@@ -287,6 +288,11 @@ public enum Braille {
         refresh()
     }
 
+    static func recognizedItemChanged() {
+        messageUntil = nil
+        refresh()
+    }
+
     /// The view's cursor went back to the app (Escape to the message box, the menu closed).
     public static func releaseItem() {
         guard heldItem != nil else { return }
@@ -360,8 +366,20 @@ public enum Braille {
             let said = Speech.lastSpoken
             let fresh = text != displayed(said)
             source = .message; text = displayed(said); cursor = nil; selection = nil
+            messagePrivate = Speech.lastSpokenIsPrivate
             layout()
             if fresh { windowStart = 0 }
+            if !windows.contains(windowStart) { windowStart = window(containing: windowStart) }
+            show()
+            return
+        }
+        if config.braille.tether != "focus", let item = LiveScreenNavigation.shared.brailleItem() {
+            let previous: UInt64? = if case .recognized(let id) = source { id } else { nil }
+            source = .recognized(item.id)
+            text = brailleText(item.words, role: item.role)
+            cursor = nil; selection = nil
+            layout()
+            if previous != item.id { windowStart = 0 }
             if !windows.contains(windowStart) { windowStart = window(containing: windowStart) }
             show()
             return
@@ -454,13 +472,19 @@ public enum Braille {
         updateBlink()
         guard window != lastWritten else { return }
         // What the display shows, for testing: the kind, and the text of this window of the line.
-        if lastLoggedText != text || lastLoggedStart != start {
-            lastLoggedText = text; lastLoggedStart = start
-            let kind: String = { switch source { case .text: return "line"; case .object: return "object"; case .message: return messageUntil != nil ? "message" : "view"; case .item: return "cursor item"; case nil: return "nothing" } }()
+        let privateText: Bool = switch source {
+        case .recognized: true
+        case .message: messagePrivate
+        default: false
+        }
+        let logText = privateText ? "" : text
+        if lastLoggedText != logText || lastLoggedStart != start {
+            lastLoggedText = logText; lastLoggedStart = start
+            let kind: String = { switch source { case .text: return "line"; case .object: return "object"; case .message: return messageUntil != nil ? "message" : "view"; case .item: return "cursor item"; case .recognized: return "recognised item"; case nil: return "nothing" } }()
             let a = start < cellMap.count ? cellMap[start] : 0
             let b = windowEnd(start) < cellMap.count ? cellMap[windowEnd(start)] : (text as NSString).length
             let shown = (text as NSString).substring(with: NSRange(location: min(a, (text as NSString).length), length: max(0, min(b, (text as NSString).length) - min(a, (text as NSString).length))))
-            if case .message = source, messagePrivate { Log.io("braille shows (\(kind)): (private, \(shown.count) cells)") }
+            if privateText { Log.io("braille shows (\(kind)): (private, \(shown.count) cells)") }
             else if Speech.logsWords { Log.io("braille shows (\(kind)\(messageUntil != nil ? ", held" : "")): \(shown)") }
             else { Log.io("braille shows (\(kind)\(messageUntil != nil ? ", held" : "")): [\(shown.count) cells]") }
         }
@@ -658,6 +682,7 @@ public enum Braille {
     /// Move the caret a line, and say it. On an item rather than
     /// text (Mail's message list, a menu), up and down move to the previous or next item, as VoiceOver's do.
     private static func line(_ direction: Int, toEnd: Bool = false) {
+        if case .recognized = source { LiveScreenNavigation.shared.step(forward: direction > 0); return }
         guard case .text(let info, _) = source else { press(direction > 0 ? "downArrow" : "upArrow"); return }
         let r = info.copy()
         r.collapse()
@@ -712,6 +737,7 @@ public enum Braille {
 
     /// The display's action key: Enter on a link or button in browse mode, else press the focused item.
     private static func activate() {
+        if case .recognized(let id) = source { _ = LiveScreenNavigation.shared.activate(expectedID: id); return }
         if let d = API.focusTreeInterceptor, !d.passThrough, let s = ScriptHandler.findScript(named: "activatePosition") {
             s.handler(KeyboardGesture(keyCode: 36, modifiers: [], characters: "\r", timestamp: 0, isRepeat: false, flags: []))
         } else if let f = API.focusObject {
@@ -738,6 +764,8 @@ public enum Braille {
             refresh()
         case .object(let obj):
             _ = AXUIElementPerformAction(obj.element, kAXPressAction as CFString)
+        case .recognized(let id):
+            _ = LiveScreenNavigation.shared.activate(expectedID: id)
         case .item:
             // TurnOver's cursor item: a routing key opens or presses it, as Return does.
             press("enter")

@@ -39,6 +39,7 @@ public final class VoiceOverKeysPlugin: GlobalPlugin {
             "FormField": ["AXTextField", "AXTextArea", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXComboBox", "AXSlider", "AXButton", "AXMenuButton", "AXSearchField"],
         ]
         func find(_ name: String, _ spoken: String, forward: Bool, _ g: KeyboardGesture) {
+            if let roles = windowRoles[name], LiveScreenNavigation.shared.find(roles: roles, forward: forward, kind: spoken) { return }
             let scriptName = (forward ? "next" : "previous") + name
             if let s = ScriptHandler.findScript(named: scriptName) { s.handler(g); return }
             // The keys were going to the page (focus mode, Claude's prompt): move to the heading, and read on from it.
@@ -69,8 +70,7 @@ public final class VoiceOverKeysPlugin: GlobalPlugin {
         add("sentence", String(localized: "Reads the sentence (VO-S)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+s"]) { g in run("reportCurrentSentence", g) }
         add("attributes", String(localized: "Reads the text attributes (VO-T)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+t"]) { g in run("reportFormatting", g) }
         add("repeatLast", String(localized: "Repeats the last thing spoken (VO-Z)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+z"]) { _ in
-            let t = Speech.lastRaw.isEmpty ? Speech.lastSpoken : Speech.lastRaw
-            if t.isEmpty { Speech.speakMessage(String(localized: "nothing spoken yet", comment: "Spoken message"), remember: false) } else { Speech.speakText(t) }
+            Speech.repeatLastSpoken()
         }
         add("copyLast", String(localized: "Copies the last thing spoken (VO-Shift-C)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+shift+c"]) { _ in Speech.copyLastSpoken() }
         add("appSummary", String(localized: "Says the application and its windows; pressed twice, the application chooser (VO-F1, VO-F1-F1)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+f1"]) { _ in
@@ -110,6 +110,7 @@ public final class VoiceOverKeysPlugin: GlobalPlugin {
             else { ArrowQuickNav.toggle("VO-Q outside a document") }   // outside a document VoiceOver's Quick Nav toggles all the same (the code review, 17 Oct 2026)
         }
         add("defaultAction", String(localized: "Activates the item under the VoiceOver cursor (VO-Space)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+space"]) { g in
+            if LiveScreenNavigation.shared.activate() { return }
             // 14 Nov 2026: this global binding wins before app scripts. Let an app's available
             // implementation of this command handle its own activation exception (Claude's menu).
             if let pid = API.focusPid,
@@ -136,6 +137,7 @@ public final class VoiceOverKeysPlugin: GlobalPlugin {
             return nil
         }
         add("next", String(localized: "Next item (VO-Right)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+rightArrow"]) { g in
+            if LiveScreenNavigation.shared.step(forward: true, grouped: config.general.navigateByGroups) { return }
             if let s = tableScript("table_nextColumn") { s.handler(g); return }   // Word: the next cell in the row
             if let d = API.focusTreeInterceptor, (!d.passThrough || (config.virtualBuffers.autoPassThroughOnCaretMove && !d.disableAutoPassThrough)), ObjectNavigator.shared.isWithin(d.webArea), let s = d.script(named: "moveByItem_forward") { s.handler(g); return }
             // At the end of the text, VO-Right leaves the field for the next item, as VoiceOver's cursor does (it bumped
@@ -147,6 +149,7 @@ public final class VoiceOverKeysPlugin: GlobalPlugin {
             if config.general.navigateByGroups { ObjectNavigator.shared.groupStep(forward: true) } else { ObjectNavigator.shared.next() }
         }
         add("previous", String(localized: "Previous item (VO-Left)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+leftArrow"]) { g in
+            if LiveScreenNavigation.shared.step(forward: false, grouped: config.general.navigateByGroups) { return }
             if let s = tableScript("table_previousColumn") { s.handler(g); return }
             if let d = API.focusTreeInterceptor, (!d.passThrough || (config.virtualBuffers.autoPassThroughOnCaretMove && !d.disableAutoPassThrough)), ObjectNavigator.shared.isWithin(d.webArea), let s = d.script(named: "moveByItem_back") { s.handler(g); return }
             if Self.inTextArea(), let f = API.focusObject, let s = f.script(named: "caret_moveByCharacter") {
@@ -161,10 +164,12 @@ public final class VoiceOverKeysPlugin: GlobalPlugin {
             return s
         }
         add("interact", String(localized: "Into the item: its first part (VO-Shift-Down)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+shift+downArrow"]) { g in
+            if LiveScreenNavigation.shared.interact() { return }
             if let s = appInteract("app_interact") { s.handler(g); return }
             if config.general.navigateByGroups { ObjectNavigator.shared.interact() } else { ObjectNavigator.shared.firstChild() }
         }
         add("stopInteracting", String(localized: "Out of the item: what holds it (VO-Shift-Up)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+shift+upArrow"]) { g in
+            if LiveScreenNavigation.shared.stopInteracting() { return }
             if let s = appInteract("app_stopInteracting") { s.handler(g); return }
             if config.general.navigateByGroups { ObjectNavigator.shared.stopInteracting() } else { ObjectNavigator.shared.parent() }
         }
@@ -172,6 +177,7 @@ public final class VoiceOverKeysPlugin: GlobalPlugin {
         for (name, down) in [("up", false), ("down", true)] {
             add(name, down ? String(localized: "Next line in text; elsewhere the item below (VO-Down)", comment: "A command, as the key list and keyboard help say it")
                            : String(localized: "Previous line in text; elsewhere the item above (VO-Up)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+\(name)Arrow"]) { g in
+                if LiveScreenNavigation.shared.vertical(down: down) { return }
                 // Word: the cell below or above, as VO-Right goes to the next cell (VO-Down left the table, 7 Oct 2026).
                 if let s = tableScript(down ? "table_nextRow" : "table_previousRow") { s.handler(g); return }
                 // Terminal: the lines of output, as VoiceOver reads the screen (VO-Up landed on the window, 8 Oct 2026).
@@ -192,6 +198,7 @@ public final class VoiceOverKeysPlugin: GlobalPlugin {
                         : (last ? String(localized: "In text, the end of the text; elsewhere the last item in the group (VO-End)", comment: "A command, as the key list and keyboard help say it")
                                 : String(localized: "In text, the start of the text; elsewhere the first item in the group (VO-Home)", comment: "A command, as the key list and keyboard help say it")),
                 ["kb:turnover+\(key)"]) { g in
+                if LiveScreenNavigation.shared.edge(last: last, wholeWindow: false) { return }
                 if let d = API.focusTreeInterceptor, !d.passThrough, ObjectNavigator.shared.isWithin(d.webArea),
                    let s = d.script(named: last ? "bottomOfDocument" : "topOfDocument") { s.handler(g); return }
                 if Self.inTextArea() || (API.focusObject?.hasNavigableText ?? false), let f = API.focusObject, ObjectNavigator.shared.isWithin(f.element) {
@@ -205,6 +212,7 @@ public final class VoiceOverKeysPlugin: GlobalPlugin {
         add("topLevel", String(localized: "Out to the top level of the window (VO-Shift-Escape)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+shift+escape"]) { _ in ObjectNavigator.shared.topLevel() }
         add("jumpLinked", String(localized: "Jump to the linked item; jumps to the linked item, such as from the message list to the message (VO-J)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+j"]) { _ in ObjectNavigator.shared.jumpLinked() }
         add("selectItem", String(localized: "In a text field, starts or stops selecting text; elsewhere selects the list or menu item (VO-Return)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+enter"]) { _ in
+            if LiveScreenNavigation.shared.select(extend: false) { return }
             if let f = API.focusObject, f.hasNavigableText, ObjectNavigator.shared.isWithin(f.element) { Self.textSelection(f); return }
             ObjectNavigator.shared.selectItem()
         }

@@ -31,6 +31,9 @@ Speech.mode = .off
 Speech.sink = { _ in }
 
 pureTests()
+liveScreenDetectionTests()
+liveScreenNavigationTests()
+liveScreenModelTests()
 finderQuickLookTests()
 finderSortTests()
 listReloadTests()

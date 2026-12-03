@@ -4968,6 +4968,9 @@
         }
       }
     },
+    "Activate" : {
+      "comment" : "Performs a control's usual action"
+    },
     "Activates Claude's focused menu item" : {
       "comment" : "A command, as the key list and keyboard help say it"
     },
@@ -5038,6 +5041,9 @@
           }
         }
       }
+    },
+    "Add Application…" : {
+
     },
     "Add to or remove from the selection; adds the item to the selection, or takes it out, keeping the others (VO-Command-Return)" : {
       "comment" : "A command, as the key list and keyboard help say it",
@@ -5634,6 +5640,9 @@
     },
     "Automatic focus mode for caret movement" : {
 
+    },
+    "Automatic screen recognition off for this app" : {
+      "comment" : "Spoken message"
     },
     "Automatic%@" : {
       "localizations" : {
@@ -6531,6 +6540,9 @@
           }
         }
       }
+    },
+    "Change selection" : {
+      "comment" : "Toggles an item in a multi-selection"
     },
     "Change the item I'm on" : {
       "localizations" : {
@@ -7526,6 +7538,12 @@
         }
       }
     },
+    "Could not capture this window for live screen recognition." : {
+      "comment" : "Spoken message"
+    },
+    "Could not confirm a change to this control." : {
+      "comment" : "Spoken message"
+    },
     "Could not force quit %@" : {
       "comment" : "An app not force quit: its name",
       "localizations" : {
@@ -7790,6 +7808,9 @@
         }
       }
     },
+    "Could not verify focus in this text field." : {
+      "comment" : "Spoken message"
+    },
     "Credited as %@." : {
       "comment" : "Said after the credit name is kept; the placeholder is the name"
     },
@@ -7944,6 +7965,9 @@
           }
         }
       }
+    },
+    "Decrease" : {
+      "comment" : "Decreases a slider's value"
     },
     "Deleted text" : {
 
@@ -8831,8 +8855,12 @@
         }
       }
     },
+    "E live screen recognition" : {
+      "comment" : "A letter's command, as the TurnOver layer lists them"
+    },
     "E screen interface" : {
       "comment" : "A letter's command, as the TurnOver layer lists them",
+      "extractionState" : "stale",
       "localizations" : {
         "ru" : {
           "stringUnit" : {
@@ -8899,6 +8927,9 @@
           }
         }
       }
+    },
+    "Edit" : {
+      "comment" : "Focuses a text field for editing"
     },
     "Elements" : {
       "localizations" : {
@@ -11269,6 +11300,9 @@
     "In this app a plugin can only read and speak. It cannot ask you to type here." : {
       "comment" : "Said to a plugin author when a script asks for typed text in a closed app such as a password manager"
     },
+    "Increase" : {
+      "comment" : "Increases a slider's value"
+    },
     "Input Monitoring is on. TurnOver is ready." : {
       "comment" : "Spoken message",
       "localizations" : {
@@ -12582,6 +12616,21 @@
           }
         }
       }
+    },
+    "Live screen recognition" : {
+
+    },
+    "Live screen recognition in this app, off" : {
+
+    },
+    "Live screen recognition in this app, on" : {
+
+    },
+    "Live screen recognition off" : {
+      "comment" : "Spoken message"
+    },
+    "Live screen recognition on" : {
+      "comment" : "Spoken message"
     },
     "Locks or unlocks the VO keys: every key is a VO key until unlocked (VO-Semicolon)" : {
       "comment" : "A command, as the key list and keyboard help say it",
@@ -15775,6 +15824,9 @@
         }
       }
     },
+    "No window available for live screen recognition." : {
+      "comment" : "Spoken message"
+    },
     "No, leave %@ with VoiceOver" : {
       "localizations" : {
         "ru" : {
@@ -17728,7 +17780,11 @@
         }
       }
     },
+    "Press the screen recognition key twice (VO-Shift-Y or TurnOver-R) to navigate the window with your usual commands. Press it again to exit." : {
+
+    },
     "Press the screen recognition key twice (VO-Shift-Y, or TurnOver R) for the window's controls: each row is one, such as \"Save, button\", and Return clicks it. Pressed once, it reads the text." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ru" : {
           "stringUnit" : {
@@ -18753,6 +18809,9 @@
         }
       }
     },
+    "Read the screen as text" : {
+
+    },
     "Read the whole result as it opens" : {
       "localizations" : {
         "ru" : {
@@ -19492,6 +19551,12 @@
         }
       }
     },
+    "Reads the window's text from the screen (OCR). Press VO-Shift-Y twice to enter live screen recognition, or once while live recognition is active to leave it." : {
+      "comment" : "A command, as the key list and keyboard help say it"
+    },
+    "Reads the window's text from the screen (OCR). Press twice to enter live screen recognition, or once while live recognition is active to leave it." : {
+      "comment" : "A command, as the key list and keyboard help say it"
+    },
     "Reads the word; twice, spells it; three times, spells it phonetically (VO-W)" : {
       "comment" : "A command, as the key list and keyboard help say it",
       "localizations" : {
@@ -19587,6 +19652,7 @@
     },
     "Recognises the text in the window from the screen (OCR), to read with the arrows and click with Return. Pressed again in the result, recognises again. Pressed twice, its buttons, fields and icons instead" : {
       "comment" : "A command, as the key list and keyboard help say it",
+      "extractionState" : "stale",
       "localizations" : {
         "ru" : {
           "stringUnit" : {
@@ -19604,6 +19670,7 @@
     },
     "Recognises the text in the window from the screen (OCR), to read with the arrows and click with Return; pressed twice, its buttons, fields and icons instead (VO-Shift-Y, TurnOver's own)" : {
       "comment" : "A command, as the key list and keyboard help say it",
+      "extractionState" : "stale",
       "localizations" : {
         "ru" : {
           "stringUnit" : {
@@ -21829,6 +21896,9 @@
           }
         }
       }
+    },
+    "Select" : {
+      "comment" : "Selects an item"
     },
     "Selecting" : {
       "comment" : "A group of commands in the key list",
@@ -24941,6 +25011,9 @@
         }
       }
     },
+    "The control is no longer available for this action." : {
+      "comment" : "Spoken message"
+    },
     "The conversion finished but wrote nothing. Nothing was changed." : {
       "comment" : "A conversion wrote no files"
     },
@@ -25987,6 +26060,7 @@
       }
     },
     "The screen that follows a click is read without pressing the key again; off, the result closes after the click." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ru" : {
           "stringUnit" : {
@@ -26281,6 +26355,7 @@
       }
     },
     "The window is looked at each second; when it has changed, what is new is read." : {
+      "extractionState" : "stale",
       "localizations" : {
         "ru" : {
           "stringUnit" : {
@@ -27726,6 +27801,9 @@
         }
       }
     },
+    "TurnOver only watches the foreground window of an enabled app while it is the active reader. Screen Recording permission is required." : {
+
+    },
     "TurnOver quitting" : {
       "comment" : "TurnOver is about to quit",
       "localizations" : {
@@ -28615,6 +28693,9 @@
           }
         }
       }
+    },
+    "Use in %@" : {
+
     },
     "Use it whenever %@ is in front" : {
       "localizations" : {
@@ -30330,6 +30411,9 @@
         }
       }
     },
+    "about %@" : {
+      "comment" : "An estimated value read from the position of a recognised slider"
+    },
     "account" : {
       "comment" : "Spoken message",
       "localizations" : {
@@ -30363,6 +30447,9 @@
           }
         }
       }
+    },
+    "adjusting slider" : {
+      "comment" : "Arrows now change the recognised slider"
     },
     "after the words, as VoiceOver" : {
       "comment" : "A choice in the TurnOver menu",
@@ -33494,6 +33581,9 @@
         }
       }
     },
+    "editing" : {
+      "comment" : "Recognised text field is ready to type into"
+    },
     "elements" : {
       "comment" : "Spoken message",
       "localizations" : {
@@ -34718,6 +34808,9 @@
           }
         }
       }
+    },
+    "item" : {
+      "comment" : "Recognised item with no readable name or role"
     },
     "item chooser" : {
       "comment" : "A braille chord's command, as braille help says it",
@@ -36659,6 +36752,9 @@
         }
       }
     },
+    "live screen recognition" : {
+      "comment" : "A letter's command in the TurnOver layer (Command Control Comma)"
+    },
     "loading page" : {
       "comment" : "Spoken message",
       "localizations" : {
@@ -37490,7 +37586,7 @@
       }
     },
     "no actions" : {
-      "comment" : "Spoken message",
+      "comment" : "No actions for this item\nSpoken message",
       "localizations" : {
         "ru" : {
           "stringUnit" : {
@@ -38069,6 +38165,9 @@
           }
         }
       }
+    },
+    "no more %@" : {
+      "comment" : "No more recognised items of this role in the window"
     },
     "no more text after the %@" : {
       "comment" : "Moving past an element with no text after it: %@ is its role",
@@ -41691,6 +41790,7 @@
     },
     "screen interface: the window's controls from its pixels (experimental)" : {
       "comment" : "A letter's command in the TurnOver layer (Command Control Comma)",
+      "extractionState" : "stale",
       "localizations" : {
         "ru" : {
           "stringUnit" : {
@@ -42822,6 +42922,9 @@
           }
         }
       }
+    },
+    "state unknown" : {
+      "comment" : "A recognised control's state could not be read from the screen"
     },
     "status bar" : {
       "comment" : "A role, spoken after an item's name",

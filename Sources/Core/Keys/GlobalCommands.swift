@@ -154,7 +154,7 @@ public final class GlobalCommands: ScriptableObject {
             KeyboardGesture(identifier: "kb:command+w")?.send()
         }.isAvailable = windowsOn
         // NVDA+R: the front window's text, read from the screen, as a result to move through and click in.
-        script("recognizeScreen", String(localized: "Recognises the text in the window from the screen (OCR), to read with the arrows and click with Return. Pressed again in the result, recognises again. Pressed twice, its buttons, fields and icons instead", comment: "A command, as the key list and keyboard help say it"), gestures: ["kb:turnover+r"], category: sys) { _ in
+        script("recognizeScreen", String(localized: "Reads the window's text from the screen (OCR). Press twice to enter live screen recognition, or once while live recognition is active to leave it.", comment: "A command, as the key list and keyboard help say it"), gestures: ["kb:turnover+r"], category: sys) { _ in
             DispatchQueue.main.async { ScreenRecognition.shared.keyPressed() }
         }
         // Command Control M, one key for the menu in every style, as NVDA N is (21 Oct 2026); Command Control Comma
@@ -386,8 +386,7 @@ public final class GlobalCommands: ScriptableObject {
             Speech.copyLastSpoken()
         }
         script("repeatLastSpoken", String(localized: "Repeats the last thing spoken", comment: "A command, as the key list and keyboard help say it"), gestures: ["kb:turnover+shift+z"], category: speechCat) { _ in
-            let t = Speech.lastRaw.isEmpty ? Speech.lastSpoken : Speech.lastRaw
-            if t.isEmpty { Speech.speakMessage(String(localized: "nothing spoken yet", comment: "Copying the last phrase when there is none"), remember: false) } else { Speech.speakText(t) }
+            Speech.repeatLastSpoken()
         }
         script("quit", String(localized: "Quits TurnOver", comment: "A command, as the key list and keyboard help say it"), gestures: ["kb:turnover+q"], category: sys) { _ in
             Speech.speakMessage(String(localized: "TurnOver quitting", comment: "TurnOver is about to quit"))

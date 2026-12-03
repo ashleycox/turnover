@@ -498,6 +498,27 @@ public final class TurnOverMenu {
         announce()
     }
 
+    private func liveRecognitionItem(bundle: String) -> MenuItem {
+        let enabled = config.recognition.liveBundles.contains(bundle)
+        let title: LocalizedStringResource = enabled
+            ? "Live screen recognition in this app, on"
+            : "Live screen recognition in this app, off"
+        return MenuItem(title, .action {
+            if enabled {
+                config.recognition.liveBundles.removeAll { $0 == bundle }
+            } else {
+                guard ScreenCapturePermission.ensure() else { return }
+                config.recognition.liveBundles.append(bundle)
+            }
+            config.save()
+            SettingsBridge.sendState()
+            LiveScreenSession.shared.checkWindow()
+            if enabled {
+                Speech.speakMessage(String(localized: "Automatic screen recognition off for this app", comment: "Spoken message"))
+            }
+        })
+    }
+
     private func thisAppItem() -> MenuItem? {
         guard let pid = API.focusPid, let app = NSRunningApplication(processIdentifier: pid), let bundle = app.bundleIdentifier,
               bundle != Bundle.main.bundleIdentifier else { return nil }
@@ -513,6 +534,7 @@ public final class TurnOverMenu {
                                   hint: "Return gives it to \(other), and remembers"))
             items += own
             items.append(self.readingOrderItem(bundle: bundle, name: name))
+            items.append(self.liveRecognitionItem(bundle: bundle))
             items.append(MenuItem("Describe the image at the cursor", .action { GlobalCommands.shared.script(named: "describeImage")?.handler(KeyboardGesture(keyCode: 0, modifiers: [], characters: "", timestamp: 0, isRepeat: false, flags: [])) },
                                   hint: "What the picture shows and any text in it"))
             if Edition.includesPlugins {

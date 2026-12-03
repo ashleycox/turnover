@@ -9,7 +9,9 @@ permissions. This page says what each is for, what never leaves your Mac, and ho
   needs it.
 - **Input Monitoring:** to hear TurnOver's keys (VO keys, the TurnOver layer, quick navigation). TurnOver looks at a
   key to see whether it is one of its commands; anything else goes straight on to the app.
-- **Screen Recording:** only for screen recognition and describing a picture, when you ask. Both run on your Mac.
+- **Screen Recording:** for screen recognition and describing pictures. Live screen recognition runs on demand
+  or in apps you enable individually. It watches the foreground window while TurnOver leads and stops on
+  handover, lock or app switch.
 - **Automation (asked once, for one app at a time):** for example Keynote, to read a slide while a show plays.
 - **Audio (CoExist, experimental and off unless you turn it on):** to keep VoiceOver's sound quiet while TurnOver reads. A small separate program,
   voiceover-quiet, mutes VoiceOver's sound and throws it away: nothing is recorded, saved or sent, and no other
@@ -33,7 +35,8 @@ TurnOver connects to these places by itself:
 Everything else happens on your Mac:
 
 - Speech, including the natural voices, is made on your Mac.
-- Screen recognition and picture descriptions use Apple's on-device recognition and model.
+- Screen recognition and picture descriptions run on your Mac. Live screen recognition keeps window images
+  in memory and excludes recognised words from routine logs.
 - Game speech listens only on this Mac (it accepts nothing from the network), and never speaks over Apple's apps or a
   browser. Reading Steam's Big Picture is off until you turn it on, because it makes Steam open a debugging port on
   this Mac while it runs; turning it off, or uninstalling TurnOver, removes that again.
