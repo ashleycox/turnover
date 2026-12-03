@@ -97,11 +97,34 @@ The comparison preserves all existing Vision results for the additive alternativ
 | Vision plus glyph suggestions at 0.25 | 5 | 1 | 2 | 4 | 3 | 4 | 0 |
 | Vision plus 160-pixel glyph crops | 4 | 1 | 2 | 4 | 3 | 4 | 0 |
 | Vision plus independent local contours | 6 | 1 | 2 | 4 | 3 | 4 | 0 |
+| Vision plus contrast-adjusted local contours | 8 | 1 | 2 | 4 | 3 | 4 | 0 |
 
 Requiring agreement discarded an otherwise correct checkbox, three sliders, and all four text fields. The local contour experiment added two light-appearance magnifier hints in the controlled sample. The 148 Vision glyph crops on the public desktop fixtures added zero matches against the 17 annotated toolbar buttons. Whole-frame glyph corroboration also added zero. Local contours added one unverified proposal at a symbol resembling Qt Creator's right-sidebar toggle. Even using the annotated button locations as advance information gave zero desktop matches with 96-, 160-, or 256-pixel crops. On the controlled fixtures those same crop sizes recovered zero, zero and four of the eight buttons, respectively. [Qt Creator sidebar controls](https://doc.qt.io/qtcreator/creator-how-to-show-and-hide-sidebars.html)
+
+The 20/28 result for Vision plus local contours consists of 18 controls with a Vision hit region and two read-only icon hints. The remaining eight are three checkboxes, two radio buttons, the light AppKit slider, and both dark-appearance magnifiers. The profile reports the two forms of coverage separately. A hit region by itself does not establish that an action succeeds.
+
+Add `--details` to `--compare-live` or `--evaluate-fusion` to print missed targets and nearby proposals. The fusion details describe the contrast-adjusted local contour combination. For example, the light AppKit slider has a model box around its thumb, and the AppKit checkbox labels appear in OCR while the model proposes radio buttons at their glyphs. The report shows positions and roles. The live trial measures interaction and feedback.
+
+The contrast-adjusted pass retries a missed model proposal's existing crop at neutral Vision contrast, then lifts the shadows in a grayscale copy. It recovered both dark magnifiers as read-only hints. That gives 22/28 on the original images, with 18 Vision hit regions and four hints. The UI-Vision result was still 0/17.
+
+The decoration variation adds a pixel-identical copy of the magnifier in each panel. The original local contour pass proposed two of the four decorations as read-only hints. The contrast-adjusted pass proposed all four while retaining the 22 target matches. The shape supports a glyph description. Enabling activation requires additional evidence of an interactive control.
+
+```sh
+swift Tools/screen-recognition/fixtures.swift "$study/decorations" --decoration
+"$build/release/turnover-coretest" --live-screen-fixtures "$study/decorations" > "$study/decoration-results.jsonl"
+"$study/profile" --evaluate-fusion "$study/ScreenParser.mlmodelc" "$study/decorations" "$study/decoration-results.jsonl"
+```
 
 Keep the app's current Vision and AX evidence for interaction. A future detector could provide read-only icon descriptions where native-scale geometry independently corroborates the proposal, with its confidence and effect measured against held-out desktop data. The improvement on two controlled images is too narrow to justify the reference checkpoint in the app.
 
 The release-built offline probe repeated the 18/28 controlled result with three warm passes at 54–61 ms. A separate replay of the four desktop screenshots took 0.53–4.05 seconds per full image while a build was running. The offline probe uses the source image size. The live stream caps frames, coalesces changes and can reread a focused region, so these timings do not measure command response or capture-to-speech latency.
 
 The optional Apple Foundation Models icon labeler named a synthetic 96 × 96 magnifying glass correctly in three local requests. The first took 14.21 seconds and the next two took 2.46 and 6.01 seconds. This is a one-icon smoke test. The labeler works asynchronously and leaves control geometry and actions to the deterministic detector.
+
+## Control recovery prototype
+
+On the original four images, an offline trial recovered five more checkbox or radio controls and one slider. The checkbox and radio pass looked for control chrome beside an otherwise unused OCR label and read the mark from the pixels. It required an aligned marked neighbour for weak empty chrome. The slider pass found two aligned sections of rail, then checked the pixels above and below the rail for the wider thumb. Neither pass added or removed a typed proposal on the four desktop images.
+
+Combining the two passes with contrast-adjusted local contours matched 28 of 28 targets in the original images. Twenty-four had proposed hit regions and four were read-only magnifier hints. The trial scored role and location. The proposed hit regions still need a live input trial. The checkbox and radio pass found all eight at the original 2× scale and at a simulated 1.5×. It found six at a simulated 1×, where OCR missed both labels on the dark canvas. A separate challenge sheet with quiet controls and decorations improved from three to eight of ten checkbox and radio targets. It retained five erroneous proposals from the baseline.
+
+Before enabling the prototype, verify that a checkbox remains in place after its mark disappears and that a weak rail still yields a usable drag point. For borderless buttons, use native Accessibility or observed focus, hover or tooltip behaviour to corroborate an action. Evaluate those changes on held-out desktop toolbars and guest displays at native scale, including decorative icons and text that looks like a control.

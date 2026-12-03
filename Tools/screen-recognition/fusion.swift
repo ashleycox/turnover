@@ -1,33 +1,49 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CoreGraphics
+import CoreImage
 import CoreML
 import Foundation
 import Vision
 
 /// This evaluation reads only recorded, public fixtures and never offers a click target.
-func evaluateFusion(modelURL: URL, fixtureFolder: URL, liveResults: [LiveResult]) async throws {
+func evaluateFusion(modelURL: URL, fixtureFolder: URL, liveResults: [LiveResult], showDetails: Bool) async throws {
     let configuration = MLModelConfiguration()
     configuration.computeUnits = .all
     let detector = try ScreenParser(modelURL, configuration: configuration)
+    let imageContext = CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!])
     let fixtures = try loadFixtures(fixtureFolder)
     guard !fixtures.isEmpty, fixtures.count == liveResults.count else { throw ProfileError.badImage }
     var comparisons: [FusionMethod: [MatchResult]] = [:]
+    var evidence: [EvidenceReport] = []
+    var adjustedEvidence: [EvidenceReport] = []
     for fixture in fixtures {
         guard let live = liveResults.first(where: { $0.fixture == fixture.name }) else { throw ProfileError.badImage }
         let image = try image(at: fixtureFolder.appendingPathComponent(fixture.name + ".png"))
         let bounds = CGRect(origin: .zero, size: fixture.points)
         let full = try await detector.detect([Tile(image: image, source: bounds, interior: bounds)]).findings
-        let vision = live.observations.map { Finding(role: modelRole($0.role), rect: $0.rect, score: 1) }
-        let actionable = zip(live.observations, vision).compactMap { $0.0.hasHitRect == true ? $0.1 : nil }
+        let vision = live.findings()
+        let actionable = live.findings(withHitRegion: true)
+        let readOnly = live.findings(withHitRegion: false)
         let typed = vision.filter { interactiveRoles.contains($0.role) }
         let icons = vision.filter { $0.role == "image" }
         let agree = actionable.filter { item in full.contains { $0.role == item.role && corroborates($0.rect, item.rect) } }
         let suggestions = corroboratedButtons(full, icons: icons, typed: typed, minimumConfidence: 0.5)
         let lessCertainSuggestions = corroboratedButtons(full, icons: icons, typed: typed, minimumConfidence: 0.25)
-        let contourSuggestions = full.filter { candidate in
-            candidate.role == "button" && !typed.contains(where: { $0.rect.contains(center(candidate.rect)) })
-                && hasLocalGlyph(candidate.rect, image: image, frame: bounds)
+        var contourSuggestions: [Finding] = []
+        var adjustedSuggestions: [Finding] = []
+        for candidate in full where candidate.role == "button" && !typed.contains(where: { $0.rect.contains(center(candidate.rect)) }) {
+            guard let crop = localGlyphCrop(candidate.rect, image: image, frame: bounds) else { continue }
+            if hasLocalGlyph(candidate.rect, crop: crop, image: crop.image) {
+                contourSuggestions.append(candidate)
+            } else if hasAdjustedLocalGlyph(candidate.rect, crop: crop, using: imageContext) {
+                adjustedSuggestions.append(candidate)
+            }
         }
+        let report = EvidenceReport(fixture: fixture, actionable: actionable, hints: readOnly + contourSuggestions)
+        evidence.append(report)
+        let allContourSuggestions = contourSuggestions + adjustedSuggestions
+        let adjustedReport = EvidenceReport(fixture: fixture, actionable: actionable, hints: readOnly + allContourSuggestions)
+        adjustedEvidence.append(adjustedReport)
 
         // Real crops use the independent Visual detector's untyped glyph geometry. Ground-truth crops are an
         // explicitly labelled upper bound that answers whether scale alone can rescue a missed toolbar icon.
@@ -43,21 +59,29 @@ func evaluateFusion(modelURL: URL, fixtureFolder: URL, liveResults: [LiveResult]
         for finding in contourSuggestions {
             print("  model and local contour at x \(Int(finding.rect.midX)), y \(Int(finding.rect.midY))")
         }
+        for finding in adjustedSuggestions {
+            print("  model and contrast-adjusted local contour at x \(Int(finding.rect.midX)), y \(Int(finding.rect.midY))")
+        }
         let candidates: [FusionMethod: [Finding]] = [
             .vision: vision, .model: full, .agreement: agree,
             .wholeSuggestion: typed + suggestions, .lessCertain: typed + lessCertainSuggestions,
             .localContour: typed + contourSuggestions, .cropSuggestion: typed + glyphSuggestions,
+            .adjustedContour: typed + allContourSuggestions,
             .oracle96: oracle96, .oracle160: oracle160, .oracle256: oracle256,
         ]
         for method in FusionMethod.allCases {
             let targets = method.isOracle ? buttons : fixture.controls
-            let scoring = Fixture(name: fixture.name, width: fixture.width, height: fixture.height,
-                                  controls: targets, sparse: fixture.sparse)
+            let scoring = fixture.withTargets(targets)
             let found = candidates[method] ?? []
             comparisons[method, default: []].append(scoreMatches(found, fixture: scoring))
             print("  \(method.rawValue): \(score(found, fixture: scoring))")
         }
+        if showDetails {
+            adjustedReport.printTargets(vision: vision, model: full)
+        }
     }
+    printCoverage("Vision and local contour coverage", evidence: evidence)
+    printCoverage("Vision and contrast-adjusted local contour coverage", evidence: adjustedEvidence)
     let sparse = fixtures.contains { $0.sparse == true }
     for method in FusionMethod.allCases {
         let evaluated = comparisons[method] ?? []
@@ -80,6 +104,7 @@ private enum FusionMethod: String, CaseIterable {
     case wholeSuggestion = "Vision plus read-only whole-frame icon suggestions at 0.50"
     case lessCertain = "Vision plus read-only whole-frame icon suggestions at 0.25"
     case localContour = "Vision plus read-only model buttons with local contour evidence"
+    case adjustedContour = "Vision plus read-only model buttons with contrast-adjusted local contour evidence"
     case cropSuggestion = "Vision plus read-only glyph crop suggestions"
     case oracle96 = "Annotated button crop 96 px"
     case oracle160 = "Annotated button crop 160 px"
@@ -106,15 +131,37 @@ private func corroboratedButtons(_ found: [Finding], icons: [Finding], typed: [F
     }
 }
 
-private func hasLocalGlyph(_ rect: CGRect, image: CGImage, frame: CGRect) -> Bool {
+private func printCoverage(_ description: String, evidence: [EvidenceReport]) {
+    let actionable = evidence.reduce(0) { $0 + $1.actionable.matched.count }
+    let hints = evidence.reduce(0) { $0 + $1.readOnly.matched.count }
+    let misses = evidence.reduce(0) { $0 + $1.readOnly.missed.count }
+    print("\(description): \(actionable) with hit regions, \(hints) read-only, \(misses) missed")
+}
+
+private func localGlyphCrop(_ rect: CGRect, image: CGImage, frame: CGRect) -> Tile? {
     let size = min(rect.width, rect.height)
     guard size >= 10, max(rect.width, rect.height) <= size * 1.8,
-          max(rect.width, rect.height) <= 90,
-          let crop = nativeCrop(image, frame: frame, center: center(rect), side: 240) else { return false }
-    let handler = VNImageRequestHandler(cgImage: crop.image)
+          max(rect.width, rect.height) <= 90 else { return nil }
+    return nativeCrop(image, frame: frame, center: center(rect), side: 240)
+}
+
+private func hasAdjustedLocalGlyph(_ rect: CGRect, crop: Tile, using context: CIContext) -> Bool {
+    if hasLocalGlyph(rect, crop: crop, image: crop.image, contrast: 1) { return true }
+    // Check for low-contrast shadow detail only around the model proposal.
+    let adjusted = CIImage(cgImage: crop.image)
+        .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0])
+        .applyingFilter("CIGammaAdjust", parameters: ["inputPower": 0.35])
+    guard let image = context.createCGImage(adjusted, from: adjusted.extent) else { return false }
+    return hasLocalGlyph(rect, crop: crop, image: image, contrast: 1)
+}
+
+private func hasLocalGlyph(_ rect: CGRect, crop: Tile, image: CGImage, contrast: Float? = nil) -> Bool {
+    let size = min(rect.width, rect.height)
+    let handler = VNImageRequestHandler(cgImage: image)
     for polarity in [true, false] {
         let request = VNDetectContoursRequest()
         request.detectsDarkOnLight = polarity
+        if let contrast { request.contrastAdjustment = contrast }
         guard (try? handler.perform([request])) != nil, let observation = request.results?.first else { continue }
         // The broad crop keeps the glyph away from the image border. A local native-pixel contour only corroborates
         // that a compact mark exists. The mark may still be decorative.

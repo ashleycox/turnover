@@ -120,7 +120,31 @@ final class FixtureView: NSView {
     }
 }
 
+private enum FixtureError: Error { case decorationRenderFailed }
+
+private func addingPrintedGlyph(to bitmap: NSBitmapImageRep) throws -> NSBitmapImageRep {
+    guard let image = bitmap.cgImage, let color = CGColorSpace(name: CGColorSpace.sRGB) else {
+        throw FixtureError.decorationRenderFailed
+    }
+    let sx = CGFloat(image.width) / width, sy = CGFloat(image.height) / height
+    let source = CGRect(x: 497 * sx, y: 77.5 * sy, width: 37 * sx, height: 36.5 * sy).integral
+    let destination = CGRect(x: (310 * sx).rounded(), y: CGFloat(image.height) - source.maxY,
+                             width: source.width, height: source.height)
+    guard let glyph = image.cropping(to: source),
+          let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: color, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+        throw FixtureError.decorationRenderFailed
+    }
+    context.interpolationQuality = .none
+    context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    // Repeat the same pixels as a decoration and leave the actionable target annotations unchanged.
+    context.draw(glyph, in: destination)
+    guard let decorated = context.makeImage() else { throw FixtureError.decorationRenderFailed }
+    return NSBitmapImageRep(cgImage: decorated)
+}
+
 let destination = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+let showDecoration = CommandLine.arguments.dropFirst(2).contains("--decoration")
 try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
 NSApplication.shared.setActivationPolicy(.prohibited)
 var fixtures: [Fixture] = []
@@ -133,7 +157,8 @@ for native in [true, false] {
         window.contentView = view
         let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
         view.cacheDisplay(in: view.bounds, to: bitmap)
-        try bitmap.representation(using: .png, properties: [:])!.write(to: destination.appendingPathComponent(name + ".png"))
+        let output = showDecoration ? try addingPrintedGlyph(to: bitmap) : bitmap
+        try output.representation(using: .png, properties: [:])!.write(to: destination.appendingPathComponent(name + ".png"))
         fixtures.append(Fixture(name: name, width: width, height: height, controls: view.controls))
     }
 }

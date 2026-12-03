@@ -28,12 +28,23 @@ struct Fixture: Codable {
     let sparse: Bool?
 
     var points: CGSize { CGSize(width: width, height: height) }
+
+    func withTargets(_ targets: [Control]) -> Fixture {
+        Fixture(name: name, width: width, height: height, controls: targets, sparse: sparse)
+    }
 }
 
 struct LiveResult: Decodable {
     let fixture: String
     let observations: [Control]
     let milliseconds: Double
+
+    func findings(withHitRegion: Bool? = nil) -> [Finding] {
+        observations.compactMap { observation in
+            if let withHitRegion, (observation.hasHitRect == true) != withHitRegion { return nil }
+            return Finding(role: modelRole(observation.role), rect: observation.rect, score: 1)
+        }
+    }
 }
 
 struct Finding {
@@ -242,6 +253,41 @@ func score(_ found: [Finding], fixture: Fixture) -> String {
     return "\(matched)/\(fixture.controls.count) matched, \(wrong.count) false, missed [\(result.missed.map(\.role).joined(separator: ", "))], false [\(wrong.joined(separator: "; "))]"
 }
 
+struct EvidenceReport {
+    let actionable: MatchResult
+    let readOnly: MatchResult
+
+    init(fixture: Fixture, actionable: [Finding], hints: [Finding]) {
+        self.actionable = scoreMatches(actionable, fixture: fixture)
+        readOnly = scoreMatches(hints, fixture: fixture.withTargets(self.actionable.missed))
+    }
+
+    func printTargets(vision: [Finding], model: [Finding] = []) {
+        for target in readOnly.matched {
+            print("  read-only match: \(describe(target.role, target.rect))")
+        }
+        for target in readOnly.missed {
+            print("  missed: \(describe(target.role, target.rect))")
+            printNearby(vision, from: "Vision", to: target.rect)
+            printNearby(model, from: "ScreenParser", to: target.rect)
+        }
+    }
+
+    private func printNearby(_ found: [Finding], from source: String, to target: CGRect) {
+        let margin = max(8, min(target.width, target.height) / 2)
+        let neighbourhood = target.insetBy(dx: -margin, dy: -margin)
+        let nearby = found.filter { neighbourhood.intersects($0.rect) }
+            .sorted { overlap($0.rect, target) > overlap($1.rect, target) }
+            .prefix(3)
+        guard !nearby.isEmpty else { return }
+        print("    \(source): \(nearby.map { describe($0.role, $0.rect) }.joined(separator: ", "))")
+    }
+
+    private func describe(_ role: String, _ rect: CGRect) -> String {
+        "\(role) at \(Int(rect.minX.rounded())),\(Int(rect.minY.rounded())) \(Int(rect.width.rounded()))×\(Int(rect.height.rounded()))"
+    }
+}
+
 private func milliseconds(_ start: CFAbsoluteTime) -> Double { (CFAbsoluteTimeGetCurrent() - start) * 1_000 }
 
 private func timing(_ measured: [Double]) -> String {
@@ -300,6 +346,8 @@ private struct Profile {
     static func main() async throws {
         var args = CommandLine.arguments
         var side: Int?
+        let showDetails = args.contains("--details")
+        args.removeAll { $0 == "--details" }
         if let option = args.firstIndex(of: "--tile") {
             guard args.indices.contains(option + 1), let pixels = Int(args[option + 1]), (320...1600).contains(pixels) else {
                 throw ProfileError.usage
@@ -313,21 +361,28 @@ private struct Profile {
             let results = try loadLiveResults(args[3])
             for result in results {
                 guard let fixture = fixtures.first(where: { $0.name == result.fixture }) else { throw ProfileError.badImage }
-                let typed = result.observations.map { Finding(role: modelRole($0.role), rect: $0.rect, score: 1) }
-                print("Live Vision \(fixture.name): \(score(typed, fixture: fixture)), \(Int(result.milliseconds)) ms")
+                let vision = result.findings()
+                let report = EvidenceReport(fixture: fixture, actionable: result.findings(withHitRegion: true),
+                                            hints: result.findings(withHitRegion: false))
+                print("Live Vision \(fixture.name): \(score(vision, fixture: fixture)), \(Int(result.milliseconds)) ms")
+                print("  \(report.actionable.matched.count) with hit regions, \(report.readOnly.matched.count) read-only")
+                if showDetails {
+                    report.printTargets(vision: vision)
+                }
             }
             return
         }
         if args.count == 5, args[1] == "--evaluate-fusion" {
             let modelURL = URL(fileURLWithPath: args[2])
             let folder = URL(fileURLWithPath: args[3], isDirectory: true)
-            try await evaluateFusion(modelURL: modelURL, fixtureFolder: folder, liveResults: loadLiveResults(args[4]))
+            try await evaluateFusion(modelURL: modelURL, fixtureFolder: folder, liveResults: loadLiveResults(args[4]),
+                                     showDetails: showDetails)
             return
         }
-        guard args.count == 4 || args.count == 5, let repeats = Int(args[3]), repeats > 0 else {
+        guard !showDetails, args.count == 4 || args.count == 5, let repeats = Int(args[3]), repeats > 0 else {
             print("usage: profile ScreenParser.mlmodelc fixture-directory iterations [all|cpu|cpu+ane|cpu+gpu|vision] [--tile pixels]")
-            print("       profile --compare-live fixture-directory live-results.jsonl")
-            print("       profile --evaluate-fusion ScreenParser.mlmodelc fixture-directory live-results.jsonl")
+            print("       profile --compare-live fixture-directory live-results.jsonl [--details]")
+            print("       profile --evaluate-fusion ScreenParser.mlmodelc fixture-directory live-results.jsonl [--details]")
             throw ProfileError.usage
         }
         let modelURL = URL(fileURLWithPath: args[1])
