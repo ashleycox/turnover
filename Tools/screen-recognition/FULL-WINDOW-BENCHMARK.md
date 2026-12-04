@@ -79,6 +79,20 @@ requires live action evidence for an enclosed unlabelled glyph, and the separate
 The one matched OrcaSlicer toolbar route in the benchmark reads the Arrange glyph as “00”. Geometry and semantic
 naming need separate verification even where the detector assigns the correct role.
 
+## Calibrated model and independent visual checks
+
+The integrated replay with the calibrated model found 43 of 118 reviewed regions in the measured full desktop
+windows, up from 39 with the calibrated model and the previous visual code. Matching reading hints rose from
+23 to 29. Blender's viewport contributes four of these hints at both captured and reduced backing densities.
+The previously counted direct hit at OrcaSlicer's Arrange glyph became an unnamed reading hint. There were
+no direct hits on the 103 reviewed pointer targets in these three full windows. Two reviewed decorations
+produced reading hints. Neither supplied a hit region.
+
+The independent WinMerge Options capture had seven checkboxes with ground truth from Win32. The integrated
+full and cropped scans each published four correct checkbox states with tightly bounded hit regions, up from
+zero on the prior replay. Some captions remained incomplete or garbled. The checkbox audit matches the hit
+to the visible square, then checks its centre against the separately annotated clickable row.
+
 ## Apple research applied here
 
 Apple’s VoiceOver study used an on-device detector, OCR, separate evidence for clickability, and spatial grouping to reduce the number of steps through a screen. TurnOver uses alignment of similarly sized marks to propose detailed crops for both horizontal and vertical toolbars. Marks still need independent evidence for an action. This follows the distinction between locating elements, organising them and deciding whether users can operate them. [Screen Recognition paper](https://docs-assets.developer.apple.com/ml-research/papers/screen-recognition-chi-2021.pdf) · [Screen Parsing](https://machinelearning.apple.com/research/screen-parsing)
@@ -89,3 +103,8 @@ Apple’s Ferret-UI 2 reports gains from retaining resolution in local regions. 
 
 The contextual ranking experiment borrowed the separate visual prediction of icon interactivity. On an independent
 GTK4 sample, the bundled confidence ranked reviewed buttons better. [Contextual ranking results](ICON-RANKING.md)
+
+On 4 December 2026, the available Apple on-device image model described six further held-out Blender, OrcaSlicer
+and WinMerge icons. Adding a marked toolbar crop helped it identify a magnifier, but it also called WinMerge's
+Last Difference arrow a folder. A second attachment kept the original glyph at full resolution and still did
+not yield reliable control names. TurnOver uses these responses for optional shape descriptions.

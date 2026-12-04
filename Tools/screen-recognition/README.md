@@ -134,3 +134,6 @@ Before enabling the prototype, verify that a checkbox remains in place after its
 The production scan incorporates the toggle and rail checks. On the original Retina images it matches 24 of 28 controls with hit regions. The four borderless magnifiers still require independent action evidence. On simulated 1× images, the first scan matches 18 of 28 and the live detail pass matches 19 of 28, including seven of eight toggles. An offline accurate OCR pass raises those counts to 21 of 28 and eight of eight. The scorer checks geometry and roles, while the interactive fixture checks input and focus.
 
 Add `--with-detail` to the fixture replay command to run the live detector's native-crop and resampling passes. Add `--with-accurate-detail` to measure Vision's accurate OCR as well. On macOS 27.2.1, a concurrent accurate request held the internal Vision queue used by fast OCR during cold model loading. The live session uses fast OCR for both passes, publishes the first scan independently, and verifies the crop against a current frame before applying its results.
+
+The [native-resolution training and profiling study](RETINA-CONTROLS.md) covers the bundled detector's
+fine-tuning, independent desktop and guest coverage, and Core ML placement on Apple Silicon.
