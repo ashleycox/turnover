@@ -25,6 +25,8 @@ public struct MenuItem {
     /// Which thing a list's item stands for, when the list may be filled in after it opens (the Item Chooser): the
     /// cursor stays on the item with the same tag. Nil for every menu and list that is made once.
     public var tag: Int?
+    /// A recognised screen caption stays outside the speech history and plugin observers.
+    var isPrivate = false
     /// TurnOver's own words, translated (Resources/Localizable.xcstrings): a literal title or hint is listed for
     /// translation as it is written. A number goes in as text ("\(String(n))"), so English reads as it did.
     public init(_ title: LocalizedStringResource, _ kind: Kind, hint: LocalizedStringResource? = nil) {
@@ -166,7 +168,9 @@ public final class TurnOverMenu {
         var parts = [item.title]
         if let v = item.valueText { parts.append(v) }
         if !countPending { parts.append(Phrases.position(top.index + 1, of: top.items.count)) }
-        Speech.speakItem(Speech.joined(parts))
+        let words = Speech.joined(parts)
+        if item.isPrivate { Speech.asPrivate { Speech.speakItem(words) } }
+        else { Speech.speakItem(words) }
     }
 
     /// A list that narrows as you type (VoiceOver's Item Chooser): every item whose title contains the text.
@@ -282,7 +286,13 @@ public final class TurnOverMenu {
             text += ch
         }
         let matches = text.isEmpty ? source : source.filter { $0.title.lowercased().contains(text.lowercased()) }
-        guard !matches.isEmpty else { Tones.edge(); Speech.speakMessage(String(localized: "no match for \(text)", comment: "Typing to filter a list found nothing: %@ is what was typed")); return true }
+        guard !matches.isEmpty else {
+            Tones.edge()
+            let message = String(localized: "no match for \(text)", comment: "Typing to filter a list found nothing: %@ is what was typed")
+            if source.first?.isPrivate == true { Speech.asPrivate { Speech.speakMessage(message) } }
+            else { Speech.speakMessage(message) }
+            return true
+        }
         filter = text
         stack[0] = (stack[0].title, matches, 0)
         Speech.cancel()

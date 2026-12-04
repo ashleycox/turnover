@@ -63,21 +63,40 @@ public final class ScreenRecognition {
 
     /// Press once to read text. Press twice to enter live recognition. Press again to leave the live window.
     public func keyPressed() {
-        let now = Date()
-        keyCount = now.timeIntervalSince(keyAt) * 1000 <= Double(config.keyboard.multiPressTimeoutMs) ? keyCount + 1 : 0
+        let now = ContinuousClock.now
+        let interval = Duration.milliseconds(max(0, config.keyboard.multiPressTimeoutMs))
+        keyCount = keyAt.map { $0.duration(to: now) <= interval } == true ? keyCount + 1 : 0
         keyAt = now
         if keyCount == 0 {
             if LiveScreenSession.shared.isActive {
                 keyCount = 2
                 LiveScreenSession.shared.end()
-            } else { recognize() }
+            } else {
+                // Let the second press choose live recognition before legacy accurate OCR enters Vision.
+                // During the desktop trial on macOS 27.2.1, the overtaken OCR calls occupied Vision for 62 seconds.
+                let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                let frame = pid.flatMap(Self.shownWindowFrame(pid:))
+                keyRead?.cancel()
+                keyRead = Task { [weak self] in
+                    try? await Task.sleep(until: now + interval, clock: .continuous)
+                    guard !Task.isCancelled, let self else { return }
+                    self.keyRead = nil
+                    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                          pid.flatMap(Self.shownWindowFrame(pid:)) == frame else { return }
+                    self.recognize()
+                }
+            }
         } else if keyCount == 1 {
             toggleLive()
         }
     }
-    private var keyAt = Date.distantPast, keyCount = 0
+    private var keyAt: ContinuousClock.Instant?
+    private var keyCount = 0
+    private var keyRead: Task<Void, Never>?
 
     public func toggleLive() {
+        keyRead?.cancel()
+        keyRead = nil
         pass += 1
         working = false
         let handBack = onClose
@@ -90,6 +109,8 @@ public final class ScreenRecognition {
     /// Pressed twice: the window's controls instead (2 Nov 2026: "if I do shift vo y and hit y twice"); again
     /// in a result of controls, its controls again. On macOS 26 and later, which their recognition needs.
     public func recognize(twice: Bool = false) {
+        keyRead?.cancel()
+        keyRead = nil
         if #available(macOS 26.0, *), twice || (isOpen && showingInterface) {
             if twice { pass += 1; working = false }   // the first press's text is not shown
             recognizeInterface(fresh: twice)
@@ -241,6 +262,8 @@ public final class ScreenRecognition {
     }
 
     public func close(silently: Bool = false) {
+        keyRead?.cancel()
+        keyRead = nil
         guard isOpen else { return }
         isOpen = false
         refreshTimer?.invalidate(); refreshTimer = nil

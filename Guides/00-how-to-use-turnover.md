@@ -60,6 +60,10 @@ VoiceOver does better can stay VoiceOver's: Command Control Shift T.
   then E for live controls. With VoiceOver keys, press VO-Shift-Y twice for live controls. With NVDA or JAWS keys,
   press TurnOver-R twice. Use your usual navigation and activation keys in the result. Use the same recognition
   key once to leave, or set it to start automatically in the TurnOver menu, This app.
+  With VoiceOver keys, use VO-I to find a recognised item by name and VO-U to find one by kind. Selecting an
+  item there moves the reading cursor. VO-Space requests its default action, and VO-Shift-Space can click a
+  visible control at the reading cursor. TurnOver groups controls into toolbars and panes when it can see the
+  divisions between them.
   When TurnOver recognises a keyboard-only menu, Up and Down move the application's highlight. Press Return
   on the highlighted choice to activate it.
   If an app or a virtual machine has its own keyboard navigation, choose **Use application keyboard
@@ -71,7 +75,8 @@ VoiceOver does better can stay VoiceOver's: Command Control Shift T.
   name, recognised role, value, state and available actions without changing it. To assign another shortcut,
   open the TurnOver menu, then Keys, My own keys, Give a key to a command.
   Choose **Find nearby controls** from Actions to scan more closely around your current item while keeping your
-  place. For a small graphical control, **Read tooltip** briefly moves the pointer to read any caption drawn by
+  place. When you pause on a small unlabelled control, TurnOver can briefly hover to get the app’s tooltip.
+  **Read tooltip** also lets you request the caption drawn by
   the app, then restores the pointer. On Macs with Apple's on-device image model available, **Describe icon**
   can offer a possible description of an unlabelled icon.
 - **Plugins** teach TurnOver an app: its names for things, its keys, what to read. Anyone can write one, as data, no

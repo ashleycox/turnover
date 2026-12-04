@@ -37,7 +37,7 @@ func liveScreenMenuBandTests() {
         return context.makeImage()
     }
 
-    test("live screen menu band: chrome and the independent icon row corroborate read-only menu buttons") {
+    test("live screen menu band: chrome and an independent icon row locate each caption for activation") {
         for scale: CGFloat in [1, 2] {
             guard let capture = image(at: scale, hasEdge: true, labels: captions) else {
                 return check(false, "render the menu strip")
@@ -47,8 +47,9 @@ func liveScreenMenuBandTests() {
             expect(items.dropFirst().map(\.label), names)
             check(items.dropFirst().allSatisfy { $0.role == .menuButton && $0.parentKey == items.first?.key },
                   "the observed captions form one menu bar")
-            check(items.allSatisfy { $0.hitRect == nil && !$0.allowsVisualVerification },
-                  "menu layouts do not provide input targets")
+            expect(items.first?.hitRect, nil)
+            expect(items.dropFirst().compactMap(\.hitRect), names.indices.map(captionBounds))
+            check(items.allSatisfy { !$0.allowsVisualVerification }, "caption targets never fall back to guessing icon actions")
         }
     }
 

@@ -6634,6 +6634,9 @@
         }
       }
     },
+    "Check boxes and radio buttons" : {
+      "comment" : "A rotor kind"
+    },
     "Check for updates" : {
       "localizations" : {
         "ru" : {
@@ -6780,6 +6783,9 @@
           }
         }
       }
+    },
+    "Click the visible item" : {
+      "comment" : "Posts a mouse click at the current recognised item's visible target"
     },
     "Clicks the item with the mouse; pressed twice, a double click (VO-Shift-Space, VO-Shift-Space-Space)" : {
       "comment" : "A command, as the key list and keyboard help say it",
@@ -12406,6 +12412,9 @@
         }
       }
     },
+    "Left" : {
+      "comment" : "Name of a recognised pane on the left"
+    },
     "Left (joystick left)" : {
       "comment" : "A braille display key, as VoiceOver names it",
       "localizations" : {
@@ -12613,6 +12622,9 @@
           }
         }
       }
+    },
+    "Lists and tables" : {
+      "comment" : "A rotor kind"
     },
     "Lists the apps that are running; the Mac's own window is silent while TurnOver reads" : {
       "localizations" : {
@@ -13200,6 +13212,9 @@
           }
         }
       }
+    },
+    "Menu bars" : {
+      "comment" : "A rotor kind"
     },
     "Menus" : {
       "comment" : "A group of commands in the key list",
@@ -17704,6 +17719,9 @@
         }
       }
     },
+    "Pop-up menus" : {
+      "comment" : "A rotor kind"
+    },
     "Port 8080 is in use by something that is not Steam." : {
       "comment" : "The Steam program's status",
       "localizations" : {
@@ -21096,6 +21114,9 @@
         }
       }
     },
+    "Right" : {
+      "comment" : "Name of a recognised pane on the right"
+    },
     "Right (joystick right)" : {
       "comment" : "A braille display key, as VoiceOver names it",
       "localizations" : {
@@ -22905,7 +22926,7 @@
       }
     },
     "Sliders" : {
-      "comment" : "A group of commands in the key list",
+      "comment" : "A group of commands in the key list\nA rotor kind",
       "localizations" : {
         "ru" : {
           "stringUnit" : {
@@ -24292,7 +24313,7 @@
       }
     },
     "Tabs" : {
-      "comment" : "A group of commands in the key list",
+      "comment" : "A group of commands in the key list\nA rotor kind",
       "localizations" : {
         "ru" : {
           "stringUnit" : {
@@ -24381,6 +24402,12 @@
           }
         }
       }
+    },
+    "Text" : {
+      "comment" : "A rotor kind"
+    },
+    "Text fields" : {
+      "comment" : "A rotor kind"
     },
     "Text marked as another language is read in that language's voice, when language switching is on." : {
       "localizations" : {
@@ -26888,6 +26915,9 @@
           }
         }
       }
+    },
+    "Toolbars" : {
+      "comment" : "A rotor kind"
     },
     "Tools" : {
       "localizations" : {

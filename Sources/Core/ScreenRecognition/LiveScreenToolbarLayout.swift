@@ -133,5 +133,24 @@ nonisolated package enum LiveScreenToolbarLayout {
             for index in members { observations[index].parentKey = key }
             observations.append(.init(role: .toolBar, label: "", bounds: bounds, key: key, allowsVisualVerification: false))
         }
+        // The small arrow of a split button is a separate control. It does not occupy
+        // a regular toolbar cell, but should stay in the same navigation group as its neighbour.
+        let rows = observations.indices.filter { observations[$0].key?.hasPrefix(keyPrefix + "h-") == true }
+        for index in observations.indices {
+            let item = observations[index]
+            guard item.parentKey == nil, item.role == .popUpButton, let glyph = item.glyphBounds,
+                  max(glyph.width, glyph.height) <= 20 else { continue }
+            let matches = rows.filter { row in
+                let toolbar = observations[row]
+                guard toolbar.bounds.insetBy(dx: -20, dy: -3).contains(CGPoint(x: glyph.midX, y: glyph.midY)) else { return false }
+                return observations.contains { peer in
+                    peer.parentKey == toolbar.key && peer.role != .popUpButton &&
+                        abs(peer.bounds.midY - glyph.midY) <= 8 && abs(peer.bounds.midX - glyph.midX) <= 30
+                }
+            }
+            guard matches.count == 1, let row = matches.first else { continue }
+            observations[index].parentKey = observations[row].key
+            observations[row].bounds = observations[row].bounds.union(item.bounds)
+        }
     }
 }

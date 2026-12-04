@@ -74,7 +74,12 @@ nonisolated package enum LiveScreenDetection {
                                                               existing: observations, previousToggles: [])
             observations = recognizingMenu(in: LiveScreenDetail.merge(observations, adding: guided), image: image, frame: frame)
         }
-        return (observations, result.timings)
+        var candidates = observations.map { LiveScreenTree.Candidate(observation: $0, surface: 0) }
+        if popupAnchor == nil {
+            let panes = LiveScreenPaneLayout.division(in: image, frame: frame, observations: observations)
+            LiveScreenPaneLayout.group(&candidates, by: panes, surface: 0)
+        }
+        return (LiveScreenPaneLayout.ordered(candidates).map(\.observation), result.timings)
     }
 
     @concurrent package static func predictControls(_ image: CGImage, frame: CGRect, detector: LiveScreenControlDetector,

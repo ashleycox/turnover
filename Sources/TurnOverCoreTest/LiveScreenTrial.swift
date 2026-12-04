@@ -120,7 +120,7 @@ final class LiveScreenTrial {
 
         let mode = try ledger().mode
         let checks = mode == "glyphs" ? ["glyph-toolbar"] :
-            ["checkbox"] + (mode == "canvas" ? [] : ["native"]) +
+            ["checkbox", "chooser"] + (mode == "canvas" ? [] : ["native"]) +
             (mode == "native" ? [] : ["popup", "list", "radio", "volume", "balance", "inspection", "editing", "keyboard", "resize"]) + ["window"]
         if let selected, !checks.contains(selected) {
             throw Failure("Available checks in \(mode): \(checks.joined(separator: ", ")).")
@@ -135,6 +135,7 @@ final class LiveScreenTrial {
         for check in checks where selected == nil || check == selected {
             switch check {
             case "checkbox": try await checkCheckbox()
+            case "chooser": try await checkRecognizedChooser()
             case "native": try await checkNativeButton()
             case "popup": try await checkPopup()
             case "list": try await checkList()
@@ -225,26 +226,53 @@ final class LiveScreenTrial {
             throw Failure("TurnOver clicked the decoration or moved the reading cursor.")
         }
         print("PASS toolbar and isolated glyphs each verified one click, and decoration stayed read-only.")
+        try await until("The isolated glyph returned for an explicit mouse click") { candidate("Isolated Search") != nil }
+        guard let target = candidate("Isolated Search") else { throw Failure("The isolated glyph disappeared after the decoration trial.") }
+        try focus(target)
+        let beforeClick = try ledger().events.last?.sequence ?? 0
+        let pointer = CGEvent(source: nil)?.location
+        guard navigation.click(double: false) else { throw Failure("The recognised mouse-click command was not handled.") }
+        try await until("The explicit click reached the isolated glyph") {
+            try self.ledger().events.contains { $0.sequence > beforeClick && $0.kind == "activate" && $0.value == "Isolated Search" }
+        }
+        try await Task.sleep(for: .milliseconds(180))
+        let directed = try ledger().events.filter { $0.sequence > beforeClick && $0.window == "primary" }
+        guard directed.filter({ $0.kind == "pointerDown" }).count == 1,
+              directed.filter({ $0.kind == "pointerUp" }).count == 1,
+              navigation.currentID == target.id, CGEvent(source: nil)?.location == pointer else {
+            throw Failure("The explicit click did not retain the reading cursor and mouse position.")
+        }
+        print("PASS explicit mouse click used the visible mark and retained both cursor positions.")
     }
 
     private func checkGlyphTooltip(_ name: String, at item: LiveScreenNode) async throws {
-        try focus(item)
         let before = try ledger().events.last?.sequence ?? 0
-        let label = await session.tooltip(for: item.id)
-        guard label?.localizedCaseInsensitiveCompare(name) == .orderedSame else {
-            throw Failure("The app's \(name) tooltip was not read. Observed \(label ?? "no tooltip").")
+        let pointer = CGEvent(source: nil)?.location
+        _ = navigation.edge(last: true, wholeWindow: true)
+        try focus(item)
+        _ = navigation.reportCurrent()
+        try await until("Reading the \(name) icon discovers its name and button role") {
+            guard self.navigation.currentID == item.id, let presentation = self.navigation.brailleItem() else { return false }
+            return presentation.role == .button && presentation.words.contains {
+                $0.localizedCaseInsensitiveCompare(name) == .orderedSame
+            }
         }
         _ = navigation.edge(last: false, wholeWindow: true)
         try focus(item)
-        guard navigation.brailleItem()?.words.contains(label ?? "") == true else {
+        guard let presentation = navigation.brailleItem(), presentation.role == .button,
+              presentation.words.contains(where: { $0.localizedCaseInsensitiveCompare(name) == .orderedSame }) else {
             throw Failure("The verified tooltip name did not survive rereading the glyph.")
+        }
+        if let pointer, let current = CGEvent(source: nil)?.location,
+           hypot(pointer.x - current.x, pointer.y - current.y) > 3 {
+            throw Failure("Naming the glyph left the pointer at the hover target.")
         }
         let events = try ledger().events.filter { $0.sequence > before }
         guard events.contains(where: { $0.kind == "hover" && $0.value == name }),
               !events.contains(where: { ["pointerDown", "pointerUp", "activate"].contains($0.kind) }) else {
             throw Failure("Reading the tooltip did not stay within a pointer hover.")
         }
-        print("PASS the tooltip named the same glyph on revisit without a click.")
+        print("PASS navigation named the verified toolbar button, kept its name on revisit, and restored the pointer without a click.")
     }
 
     private func checkGlyphPress(_ name: String, at control: LiveScreenNode) async throws {
@@ -472,6 +500,64 @@ final class LiveScreenTrial {
         try await command("focusOther", window: "primary")
         try await until("Reader left editing when focus moved") { !self.navigation.isEditing }
         print("PASS focus was verified and retired, typing reached only its field.")
+    }
+
+    private func checkRecognizedChooser() async throws {
+        guard let preview = node("Preview", .checkBox), let other = session.nodes.first(where: { $0.id != preview.id }),
+              let down = KeyboardGesture(identifier: "kb:downArrow"),
+              let right = KeyboardGesture(identifier: "kb:rightArrow"),
+              let enter = KeyboardGesture(identifier: "kb:enter") else {
+            throw Failure("The chooser fixture needs Preview, another item and menu keys.")
+        }
+        let menu = TurnOverMenu.shared
+        defer { if menu.isOpen { menu.close() } }
+        let before = try primaryState()
+        let receipt = try ledger().events.last?.sequence ?? 0
+
+        func selectPreview() throws {
+            let speechStart = spoken.count
+            for character in "preview" {
+                guard let key = KeyboardGesture(identifier: "kb:\(character)") else { throw Failure("Could not form a filter key.") }
+                menu.handle(key)
+            }
+            guard let count = menu.debugPosition?.count else { throw Failure("The recognised list did not open.") }
+            for _ in 0..<count {
+                if let title = menu.debugPosition?.title, title.localizedCaseInsensitiveContains("Preview"),
+                   title.localizedCaseInsensitiveContains(Role.checkBox.displayString) {
+                    guard spoken.dropFirst(speechStart).contains(where: {
+                        $0.isPrivate && $0.text.localizedCaseInsensitiveContains("Preview")
+                    }) else { throw Failure("The list did not speak the recognised name privately.") }
+                    menu.handle(enter)
+                    guard !menu.isOpen, navigation.currentID == preview.id else {
+                        throw Failure("Selecting a recognised list item did not move the reading cursor.")
+                    }
+                    return
+                }
+                menu.handle(down)
+            }
+            throw Failure("Preview was missing from the recognised list.")
+        }
+
+        try focus(other)
+        ItemChooser.open(live: navigation)
+        try selectPreview()
+
+        try focus(other)
+        guard ItemChooser.openRecognizedRotor(live: navigation) else { throw Failure("The recognised rotor did not open.") }
+        for _ in 0..<16 {
+            if menu.debugOutline().components(separatedBy: "\n").contains(where: {
+                $0.localizedCaseInsensitiveContains("Preview") && $0.localizedCaseInsensitiveContains(Role.checkBox.displayString)
+            }) { break }
+            menu.handle(right)
+        }
+        try selectPreview()
+
+        let after = try primaryState()
+        let posted = try ledger().events.contains { $0.sequence > receipt && ["pointerDown", "pointerUp", "tab"].contains($0.kind) }
+        guard !posted, after.preview == before.preview, after.focus == before.focus else {
+            throw Failure("The recognised chooser sent input or moved the app's focus.")
+        }
+        print("PASS the item chooser and rotor filtered to Preview, moved only the reading cursor and kept its speech private.")
     }
 
     private func checkApplicationKeyboard() async throws {

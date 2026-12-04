@@ -42,6 +42,7 @@ enum RealWindowKeys {
             case .next: try press(124, flags: voiceOver)
             case .previous: try press(123, flags: voiceOver)
             case .activate: try press(49, flags: voiceOver)
+            case .click: try press(49, flags: voiceOver.union(.maskShift))
             case .interact: try press(125, flags: voiceOver.union(.maskShift))
             case .stopInteraction: try press(126, flags: voiceOver.union(.maskShift))
             case .tab: try press(48, flags: [])
@@ -90,7 +91,7 @@ enum RealWindowKeys {
     }
 
     private enum Command: String {
-        case recognize, inspect, next, previous, activate, interact
+        case recognize, inspect, next, previous, activate, click, interact
         case stopInteraction = "stop-interaction"
         case tab, up, down, left, right, space
         case previousTab = "previous-tab"
@@ -102,7 +103,7 @@ enum RealWindowKeys {
         var errorDescription: String? {
             switch self {
             case .usage: "Use real-window-keys --list PID, or real-window-keys PID WINDOW COMMAND ... "
-                + "(recognize, inspect, next, previous, activate, interact, stop-interaction, "
+                + "(recognize, inspect, next, previous, activate, click, interact, stop-interaction, "
                 + "tab, previous-tab, up, down, left, right, space)."
             case .permission: "Permission to post keyboard events is unavailable."
             case .foreground: "The scoped process and window are no longer in the foreground."

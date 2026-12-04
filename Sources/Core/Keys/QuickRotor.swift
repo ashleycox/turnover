@@ -35,11 +35,12 @@ public enum QuickRotor {
 
     /// VO-Command-Left and Right: the previous or next kind of those available here.
     public static func step(_ by: Int) {
-        let a = available()
-        guard !a.isEmpty else { Speech.speakMessage(String(localized: "nothing to move by here", comment: "Spoken message")); return }
-        let here = a.firstIndex { $0.spoken == chosen } ?? (by > 0 ? -1 : 0)
-        let i = ((here + by) % a.count + a.count) % a.count
-        chosen = a[i].spoken
+        let live = LiveScreenNavigation.shared
+        let names = live.isReading ? recognizedKinds(live).map(\.title) : available().map(\.spoken)
+        guard !names.isEmpty else { Speech.speakMessage(String(localized: "nothing to move by here", comment: "Spoken message")); return }
+        let here = names.firstIndex(of: chosen) ?? (by > 0 ? -1 : 0)
+        let i = ((here + by) % names.count + names.count) % names.count
+        chosen = names[i]
         Log.io("rotor: \(chosen)")
         Tones.rotorMoved(forward: by > 0)
         Speech.speakMessage(chosen)
@@ -47,6 +48,16 @@ public enum QuickRotor {
 
     /// VO-Command-Up and Down: the previous or next item of the chosen kind.
     public static func move(forward: Bool, gesture: KeyboardGesture) {
+        let live = LiveScreenNavigation.shared
+        if live.isReading {
+            let kinds = recognizedKinds(live)
+            guard let kind = kinds.first(where: { $0.title == chosen }) ?? kinds.first else {
+                Speech.speakMessage(String(localized: "nothing to move by here", comment: "Spoken message")); return
+            }
+            chosen = kind.title
+            _ = live.find(recognizedRoles: kind.roles, forward: forward, kind: kind.title)
+            return
+        }
         let a = available()
         guard !a.isEmpty else { Speech.speakMessage(String(localized: "nothing to move by here", comment: "Spoken message")); return }
         let kind = a.first { $0.spoken == chosen } ?? a[0]
@@ -55,5 +66,10 @@ public enum QuickRotor {
             if let s = ScriptHandler.findScript(named: name) { s.handler(gesture); return }
         }
         Speech.speakMessage(String(localized: "no \(kind.spoken) here", comment: "The rotor found none of a kind: %@ is the kind (headings)"))
+    }
+
+    private static func recognizedKinds(_ live: LiveScreenNavigation) -> [ItemChooser.RecognizedRotorKind] {
+        let roles = live.chooserRoles
+        return ItemChooser.recognizedRotorKinds.filter { !$0.roles.isDisjoint(with: roles) }
     }
 }

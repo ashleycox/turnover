@@ -54,8 +54,8 @@ nonisolated enum LiveScreenToolbarInk {
             if lane.horizontal && !lane.sparse {
                 for box in splitChevrons(beside: marks + Array(anchorBoxes), in: area, on: lane, pixels: pixels)
                 where accepts(box) && !result.contains(where: { $0.bounds.intersects(box) }) {
-                    result.append(.init(role: .image, label: "", bounds: box, evidenceRect: box,
-                                        visualCandidateRole: .popUpButton, glyphBounds: box, allowsVisualVerification: false))
+                    result.append(.init(role: .popUpButton, label: "", bounds: box, hitRect: box, evidenceRect: box,
+                                        glyphBounds: box, allowsVisualVerification: false, clickWithoutHover: true))
                     if result.count == 40 { return result }
                 }
             }

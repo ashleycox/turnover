@@ -11,6 +11,14 @@ public enum ItemChooser {
     private static let walkQueue = DispatchQueue(label: "turnover.itemchooser", qos: .userInitiated)
 
     public static func open() {
+        open(live: .shared)
+    }
+
+    package static func open(live: LiveScreenNavigation) {
+        if let entries = live.chooserEntries() {
+            TurnOverMenu.shared.openChooser("Items", items: entries.map(\.item))
+            return
+        }
         if let d = API.focusTreeInterceptor, !d.passThrough { d.openItemChooser(); return }
         var generation = 0
         collect { found, isFill, partial in
@@ -43,6 +51,40 @@ public enum ItemChooser {
             TurnOverMenu.shared.openRotor(groups, partial: partial)
             generation = TurnOverMenu.shared.listGeneration
         }
+    }
+
+    struct RecognizedRotorKind {
+        let title: String
+        let roles: Set<Role>
+    }
+
+    static let recognizedRotorKinds: [RecognizedRotorKind] = [
+        .init(title: String(localized: "Buttons", comment: "A rotor kind"),
+              roles: [.button, .menuButton, .toggleButton, .disclosureTriangle]),
+        .init(title: String(localized: "Text fields", comment: "A rotor kind"),
+              roles: [.editableText, .searchField, .comboBox]),
+        .init(title: String(localized: "Check boxes and radio buttons", comment: "A rotor kind"),
+              roles: [.checkBox, .radioButton, .switchControl]),
+        .init(title: String(localized: "Tabs", comment: "A rotor kind"), roles: [.tab]),
+        .init(title: String(localized: "Pop-up menus", comment: "A rotor kind"), roles: [.popUpButton, .dropDownList]),
+        .init(title: String(localized: "Sliders", comment: "A rotor kind"), roles: [.slider]),
+        .init(title: String(localized: "Toolbars", comment: "A rotor kind"), roles: [.toolBar]),
+        .init(title: String(localized: "Menu bars", comment: "A rotor kind"), roles: [.menuBar]),
+        .init(title: String(localized: "Lists and tables", comment: "A rotor kind"),
+              roles: [.list, .outline, .table, .grid, .browser]),
+        .init(title: String(localized: "Links", comment: "A rotor kind"), roles: [.link]),
+        .init(title: String(localized: "Headings", comment: "A rotor kind"), roles: [.heading]),
+        .init(title: String(localized: "Images", comment: "A rotor kind"), roles: [.image, .graphic]),
+        .init(title: String(localized: "Text", comment: "A rotor kind"), roles: [.staticText, .label]),
+    ]
+
+    @discardableResult
+    package static func openRecognizedRotor(live: LiveScreenNavigation = .shared) -> Bool {
+        guard let entries = live.chooserEntries() else { return false }
+        TurnOverMenu.shared.openRotor(recognizedRotorKinds.map { kind in
+            (name: kind.title, items: entries.filter { kind.roles.contains($0.role) }.map(\.item))
+        })
+        return true
     }
 
     nonisolated package struct Found: Sendable {

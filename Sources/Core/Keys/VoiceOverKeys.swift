@@ -100,6 +100,7 @@ public final class VoiceOverKeysPlugin: GlobalPlugin {
             Speech.speakMessage(f.string(from: Date()))
         }
         add("rotor", String(localized: "The rotor: headings, links, form controls, landmarks… Left and Right change kind (VO-U)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+u"]) { g in
+            if ItemChooser.openRecognizedRotor() { return }
             if let s = ScriptHandler.findScript(named: "elementsList") { s.handler(g) } else { ItemChooser.openRotor() }
         }
         add("itemChooser", String(localized: "Everything in the window or page, narrowed as you type; Enter goes there (VO-I)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+i"]) { _ in

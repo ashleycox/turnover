@@ -45,6 +45,12 @@ nonisolated package enum LiveScreenPointerEvidence {
         target.insetBy(dx: -min(20, max(7, target.width * 0.82)), dy: -min(20, max(7, target.height * 0.82)))
     }
 
+    package static func comparisonCrop(in bounds: CGRect, around target: CGRect) -> CGRect? {
+        // Window-edge toolbars can lose part of the outer background without losing the button's margin.
+        guard bounds.contains(target.insetBy(dx: -5, dy: -5)) else { return nil }
+        return comparisonBounds(around: target).insetBy(dx: -1, dy: -1).intersection(bounds)
+    }
+
     private struct Comparison {
         let before: [LiveScreenPixels.Colour]
         let hovered: [LiveScreenPixels.Colour]
@@ -134,7 +140,8 @@ nonisolated package enum LiveScreenPointerEvidence {
     }
 
     static func sample(_ frame: LiveScreenFrame, around target: CGRect) -> Sample? {
-        guard let crop = frame.cropWithBounds(comparisonBounds(around: target).insetBy(dx: -1, dy: -1)) else { return nil }
+        guard let region = comparisonCrop(in: frame.imageBounds, around: target),
+              let crop = frame.cropWithBounds(region) else { return nil }
         return Sample(image: crop.image, bounds: crop.bounds)
     }
 

@@ -6,7 +6,8 @@ import Vision
 /// A compact strip of captions on a common backing can describe a menu bar when
 /// a separate icon toolbar corroborates the window chrome immediately below it.
 nonisolated package enum LiveScreenMenuBand {
-    /// Returns a menu bar and its OCR-backed children. No observation supplies an input target.
+    /// Returns a menu bar and its OCR-backed children. An individual caption is the strongest
+    /// measured hit because the gap around it borders another menu's independent target.
     package static func read(in observations: [LiveScreenObservation], lines: [LiveScreenDetection.TextLine],
                              image: CGImage, frame: CGRect) -> [LiveScreenObservation] {
         guard frame.width >= 240, frame.height >= 100, !Task.isCancelled else { return [] }
@@ -93,8 +94,9 @@ nonisolated package enum LiveScreenMenuBand {
             let parent = LiveScreenObservation(role: .menuBar, label: "", bounds: strip, key: key,
                                                allowsVisualVerification: false)
             let children = items.sorted { $0.rect.minX < $1.rect.minX }.map { line in
-                LiveScreenObservation(role: .menuButton, label: line.text, bounds: line.rect, parentKey: key,
-                                      evidenceRect: line.rect, allowsVisualVerification: false)
+                LiveScreenObservation(role: .menuButton, label: line.text, bounds: line.rect, hitRect: line.rect,
+                                      parentKey: key, evidenceRect: line.rect, allowsVisualVerification: false,
+                                      clickWithoutHover: true)
             }
             return [parent] + children
         }

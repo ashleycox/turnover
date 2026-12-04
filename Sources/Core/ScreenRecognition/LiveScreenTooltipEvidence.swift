@@ -10,14 +10,17 @@ nonisolated package enum LiveScreenTooltipEvidence {
     package struct Reading: Sendable {
         package let text: String
         package let bounds: CGRect
+        /// An application-supplied shortcut line. This describes the tooltip only.
+        package let shortcut: String?
     }
 
     private static let step: CGFloat = 3
 
     static func canRead(_ item: LiveScreenObservation) -> Bool {
         let region = item.glyphBounds ?? item.bounds
+        let minimum: CGFloat = item.visualCandidateRole == .popUpButton ? 5 : 8
         return [.image, .button].contains(item.role) &&
-            (8...70).contains(region.width) && (8...70).contains(region.height)
+            (minimum...70).contains(region.width) && (minimum...70).contains(region.height)
     }
 
     package static func panel(before: Sample, hovered: Sample, target: CGRect) -> CGRect? {
@@ -86,10 +89,33 @@ nonisolated package enum LiveScreenTooltipEvidence {
 
     package static func read(before: Sample, hovered: Sample, target: CGRect) -> Reading? {
         guard let bounds = panel(before: before, hovered: hovered, target: target),
-              let new = crop(hovered, to: bounds), let old = crop(before, to: bounds),
-              let label = lines(in: new.image).first,
+              let new = crop(hovered, to: bounds), let old = crop(before, to: bounds) else { return nil }
+        let text = lines(in: new.image)
+        guard let label = text.first, shortcut(in: label) == nil,
               (2...120).contains(label.count), !lines(in: old.image).contains(label) else { return nil }
-        return Reading(text: label, bounds: bounds)
+        let shortcuts = text.dropFirst().compactMap(shortcut(in:))
+        return Reading(text: label, bounds: bounds, shortcut: shortcuts.count == 1 ? shortcuts[0] : nil)
+    }
+
+    private static func shortcut(in line: String) -> String? {
+        let parts = line.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces).lowercased() == "shortcut" else { return nil }
+        let value = parts[1].trimmingCharacters(in: .whitespaces)
+        return value.isEmpty || value.count > 40 ? nil : value
+    }
+
+    /// Use the early pointer-on frames, before a later tooltip can cover the cell's margin.
+    package static func verifiesButton(before: Sample, hovered: Sample, departed: Sample, reentered: Sample,
+                                        target: CGRect, allowsInk: Bool) -> Bool {
+        switch LiveScreenPointerEvidence.assess(before: before, hovered: hovered, target: target) {
+        case .verified(.rectangle):
+            return LiveScreenPointerEvidence.assess(before: departed, hovered: reentered, target: target) == .verified(.rectangle)
+        case .needsReversal(let response):
+            guard response != .ink || allowsInk else { return false }
+            return LiveScreenPointerEvidence.repeats(before: before, hovered: hovered, departed: departed,
+                                                     reentered: reentered, target: target, response: response) == .verified(response)
+        default: return false
+        }
     }
 
     private static func nearTip(_ tip: CGRect, target: CGRect) -> Bool {

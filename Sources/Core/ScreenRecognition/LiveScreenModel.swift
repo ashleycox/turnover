@@ -124,6 +124,23 @@ nonisolated package struct LiveScreenNode: Sendable {
     package var bounds: CGRect { observation.bounds }
     package var multiSelect: Bool? { observation.multiSelect }
     var isKeyboardChoice: Bool { observation.keyboardChoiceIndex != nil && parentID != nil }
+    var isVisualButtonMark: Bool {
+        role == .image && observation.visualCandidateRole == .button && pointerClickRect != nil
+    }
+
+    /// VO-Shift-Space asks for a mouse click. A visible mark can locate it even while
+    /// the reader still lacks the evidence to offer a default action.
+    var pointerClickRect: CGRect? {
+        guard state.isEnabled != false, role != .passwordEdit else { return nil }
+        if let hit = observation.hitRect { return hit }
+        if let proposed = observation.visualCandidateRole, [.button, .popUpButton].contains(proposed),
+           let glyph = observation.glyphBounds,
+           bounds.insetBy(dx: -2, dy: -2).contains(glyph),
+           (4...64).contains(glyph.width), (4...64).contains(glyph.height) { return glyph }
+        if LiveScreenDetail.isNumericReading(observation) { return bounds }
+        return nil
+    }
+
     package var canActivate: Bool {
         state.isEnabled != false && (native?.actionable == true || observation.hitRect != nil || isKeyboardChoice)
     }

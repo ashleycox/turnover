@@ -154,7 +154,7 @@ func liveScreenControlFusionTests() {
         }
     }
 
-    test("live recognition: repeated split arrows are separate read-only pop-up hints") {
+    test("live recognition: repeated split arrows locate individual pop-up buttons") {
         let frame = CGRect(x: -20, y: 14, width: 180, height: 90)
         let row = (0..<3).map { CGRect(x: 12 + 35 * $0, y: 33, width: 15, height: 14) }
         let anchors = row.map { ink in
@@ -182,12 +182,12 @@ func liveScreenControlFusionTests() {
                 }
                 guard let image = context.makeImage() else { return check(false, "draw the toolbar arrows") }
                 let result = LiveScreenGlyphCandidates.read([], image: image, frame: frame, existing: anchors)
-                    .filter { $0.visualCandidateRole == .popUpButton }
+                    .filter { $0.role == .popUpButton }
                 expect(result.count, index == 2 ? 3 : 0)
                 check(result.allSatisfy { item in
-                    item.role == .image && item.hitRect == nil && !item.allowsVisualVerification &&
+                    item.hitRect == item.bounds && !item.allowsVisualVerification &&
                         centers.contains { item.bounds.contains($0) }
-                }, "each separate chevron provides only reading evidence")
+                }, "each hit stays inside its own measured chevron")
             }
         }
     }

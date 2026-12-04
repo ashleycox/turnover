@@ -8,7 +8,10 @@ package final class LiveScreenNavigation {
 
     package private(set) var currentID: UInt64? {
         didSet {
-            if oldValue != currentID { cancelInspection() }
+            if oldValue != currentID {
+                cancelInspection()
+                session.cancelTooltipProbe()
+            }
         }
     }
     private var popupID: UInt64?
@@ -201,6 +204,14 @@ package final class LiveScreenNavigation {
         if adjustingID != item.id { adjustingID = nil }
         currentID = item.id
         report(item)
+        if !usesApplicationKeyboard { session.scheduleTooltip(for: item.id) }
+    }
+
+    func didResolveTooltip(id: UInt64) {
+        guard isReading, let current, current.id == id, inspection == nil,
+              session.knownTooltipName(for: current) != nil else { return }
+        report(current)
+        Braille.refreshSoon()
     }
 
     package func useApplicationKeyboard(_ enabled: Bool) {
@@ -215,6 +226,7 @@ package final class LiveScreenNavigation {
     func setApplicationKeyboard(_ enabled: Bool) {
         usesApplicationKeyboard = enabled
         adjustingID = nil
+        if enabled { session.cancelTooltipProbe() }
         if !enabled { session.cancelApplicationFocus() }
     }
 
@@ -225,6 +237,38 @@ package final class LiveScreenNavigation {
     }
 
     private var activeItems: [LiveScreenNode] { Self.descendants(in: nodes, of: popupID) }
+
+    struct ChooserEntry {
+        let role: Role
+        let item: MenuItem
+    }
+
+    var chooserRoles: Set<Role> {
+        Set(activeItems.map { $0.observation.visualCandidateRole ?? $0.role })
+    }
+
+    func chooserEntries() -> [ChooserEntry]? {
+        guard isReading else { return nil }
+        let generation = sessionGeneration, popup = popupID
+        let byID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
+        return activeItems.compactMap { node in
+            let item = withReadName(node)
+            let name = Speech.withoutIconGlyphs(item.label)
+            let kind = item.role == .staticText && !name.isEmpty ? "" : Self.roleDescription(for: item)
+            guard !name.isEmpty || !kind.isEmpty else { return nil }
+            let context = item.parentID.flatMap { byID[$0] }.map { Speech.withoutIconGlyphs($0.label) } ?? ""
+            let details = Self.details(of: item)
+            let title = Speech.joined([name, kind, details.value ?? ""] + details.states + [context == name ? "" : context])
+            let id = item.id
+            var entry = MenuItem(verbatim: title, .action { [weak self] in
+                guard let self, self.isReading, self.sessionGeneration == generation, self.popupID == popup,
+                      let target = self.activeItems.first(where: { $0.id == id }) else { Tones.edge(); return }
+                self.focus(target)
+            })
+            entry.isPrivate = true
+            return ChooserEntry(role: item.observation.visualCandidateRole ?? item.role, item: entry)
+        }
+    }
 
     private func siblings() -> [LiveScreenNode] {
         let active = activeItems
@@ -301,13 +345,16 @@ package final class LiveScreenNavigation {
     }
 
     package func find(roles: Set<String>, forward: Bool, kind: String) -> Bool {
-        guard isReading else { return false }
         var wanted = Set(roles.map { Role.from(axRole: $0, subrole: nil) }).subtracting([.unknown])
         if roles.contains("AXCheckBox") { wanted.formUnion([.switchControl, .toggleButton]) }
         if roles.contains("AXPopUpButton") { wanted.insert(.dropDownList) }
         if roles.contains("AXImage") { wanted.insert(.image) }
         if !roles.isDisjoint(with: ["AXTextField", "AXSearchField"]) { wanted.insert(.searchField) }
-        guard !wanted.isEmpty else { return false }
+        return find(recognizedRoles: wanted, forward: forward, kind: kind)
+    }
+
+    func find(recognizedRoles wanted: Set<Role>, forward: Bool, kind: String) -> Bool {
+        guard isReading, !wanted.isEmpty else { return false }
         let available = activeItems
         let at = available.firstIndex { $0.id == currentID }
         let candidates = forward ? Array(available.dropFirst((at ?? -1) + 1)) : Array(available.prefix(at ?? available.count).reversed())
@@ -351,6 +398,7 @@ package final class LiveScreenNavigation {
     package func reportCurrent() -> Bool {
         guard isReading, let current else { return false }
         report(current)
+        if !usesApplicationKeyboard { session.scheduleTooltip(for: current.id) }
         return true
     }
 
@@ -367,8 +415,11 @@ package final class LiveScreenNavigation {
             guard !Task.isCancelled, let self else { return }
             self.inspection = nil
             guard self.sessionGeneration == generation, self.isReading, let item = self.current, item.id == id else { return }
-            let actions = self.actions(for: item).map(\.title)
-            self.speak(Self.inspectionWords(for: self.withReadName(item), observed: observation, actions: actions))
+            var actions = self.actions(for: item).map(\.title)
+            if item.pointerClickRect != nil { actions.append(Self.pointerClickTitle) }
+            let displayed = self.withReadName(item)
+            self.speak(Self.inspectionWords(for: displayed, observed: displayed.observation == item.observation ? observation : nil,
+                                            actions: actions))
             Braille.refreshSoon()
         }
         return true
@@ -400,6 +451,7 @@ package final class LiveScreenNavigation {
 
     private func readTooltip(expectedID id: UInt64) {
         guard isReading, currentID == id else { return }
+        session.cancelTooltipProbe()
         cancelInspection()
         let generation = sessionGeneration
         let session = self.session
@@ -432,7 +484,7 @@ package final class LiveScreenNavigation {
             speak([String(localized: "Scanning near current item", comment: "Started a local screen recognition scan")])
             return true
         }
-        guard Self.isTabStop(current) else {
+        guard Self.isTabStop(current) || current.isVisualButtonMark else {
             if Self.isReadOnlyControl(current) {
                 speak([String(localized: "no actions", comment: "No actions for this item")])
             } else { Tones.edge() }
@@ -483,6 +535,10 @@ package final class LiveScreenNavigation {
     package func click(double: Bool) -> Bool {
         guard isReading else { return false }
         if double { Tones.edge(); return true }
+        if let current, current.pointerClickRect != nil {
+            session.click(on: current.id)
+            return true
+        }
         return activate()
     }
 
@@ -494,6 +550,7 @@ package final class LiveScreenNavigation {
 
     package func actionsMenu() -> Bool {
         guard isReading else { return false }
+        session.cancelTooltipProbe()
         guard let current else {
             Speech.speakMessage(String(localized: "no actions", comment: "No actions for this item"))
             return true
@@ -522,6 +579,7 @@ package final class LiveScreenNavigation {
                 self.useApplicationKeyboard(!self.usesApplicationKeyboard)
             })
         var tools = [inspect, keyboard]
+        if current.pointerClickRect != nil { tools.append(pointerClickItem(id)) }
         if popupID == nil, current.role != .passwordEdit, !current.isKeyboardChoice { tools.append(scan) }
         if popupID == nil, LiveScreenTooltipEvidence.canRead(current.observation) {
             tools.append(MenuItem(verbatim: String(localized: "Read tooltip", comment: "Reveal and read the app's visible tooltip"),
@@ -537,6 +595,17 @@ package final class LiveScreenNavigation {
 
     private func actions(for item: LiveScreenNode) -> [(title: String, action: LiveScreenAction)] {
         Self.actionOptions(for: item, inPopup: popupID != nil, selection: extensionSupport(for: item))
+    }
+
+    private func pointerClickItem(_ id: UInt64) -> MenuItem {
+        MenuItem(verbatim: Self.pointerClickTitle, .action { [weak self] in
+            guard let self, self.isReading, self.currentID == id else { return }
+            self.session.click(on: id)
+        })
+    }
+
+    private static var pointerClickTitle: String {
+        String(localized: "Click the visible item", comment: "Posts a mouse click at the current recognised item's visible target")
     }
 
     package static func actionOptions(for item: LiveScreenNode, inPopup: Bool = false,
@@ -716,7 +785,7 @@ package final class LiveScreenNavigation {
     }
 
     private var tabStops: [LiveScreenNode] {
-        activeItems.filter { Self.isTabStop($0) && (popupID == nil || Self.isPopupItem($0)) }
+        activeItems.filter { (Self.isTabStop($0) || session.canProbeButton($0)) && (popupID == nil || Self.isPopupItem($0)) }
     }
 
     private var radioGroup: [LiveScreenNode] {
@@ -731,7 +800,7 @@ package final class LiveScreenNavigation {
     }
 
     package static func handlesActivationKey(for item: LiveScreenNode) -> Bool {
-        isTabStop(item) || item.state.isEnabled == false || isReadOnlyControl(item)
+        isTabStop(item) || item.isVisualButtonMark || item.state.isEnabled == false || isReadOnlyControl(item)
     }
 
     private static func isReadOnlyControl(_ item: LiveScreenNode) -> Bool {
@@ -746,7 +815,8 @@ package final class LiveScreenNavigation {
 
     package func brailleItem() -> (id: UInt64, words: [String], role: Role)? {
         guard isReading, let current else { return nil }
-        return (current.id, Self.words(for: withReadName(current)), current.role)
+        let displayed = withReadName(current)
+        return (current.id, Self.words(for: displayed), displayed.role)
     }
 
     private func speak(_ words: [String]) {
@@ -760,9 +830,11 @@ package final class LiveScreenNavigation {
     }
 
     private func withReadName(_ item: LiveScreenNode) -> LiveScreenNode {
-        guard let name = session.knownTooltipName(for: item) else { return item }
+        guard let tooltip = session.tooltipPresentation(for: item) else { return item }
         var observation = item.observation
-        observation.label = name
+        observation.label = tooltip.name
+        if tooltip.button { observation.role = .button }
+        if observation.role == .image || tooltip.button { observation.visualCandidateRole = nil }
         return .init(id: item.id, parentID: item.parentID, observation: observation, native: item.native, surface: item.surface)
     }
 

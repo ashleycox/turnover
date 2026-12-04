@@ -51,6 +51,12 @@ func liveScreenPointerEvidenceTests() {
         let target = CGRect(x: 17, y: 32, width: 24, height: 21)
         let cell = target.insetBy(dx: -8, dy: -7)
         let highlight = CGPath(roundedRect: cell, cornerWidth: 10, cornerHeight: 10, transform: nil)
+        guard let area = LiveScreenPointerEvidence.comparisonCrop(in: frame, around: target) else {
+            check(false, "a complete button margin is still visible beside the window edge")
+            return
+        }
+        expect(area.minX, frame.minX)
+        expect(LiveScreenPointerEvidence.comparisonCrop(in: frame, around: target.offsetBy(dx: -14, dy: 0)), nil)
         for density in [1, 2] {
             guard let before = pointerImage(frame: frame, target: target, density: density),
                   let hovered = pointerImage(frame: frame, target: target, density: density, highlight: highlight),
@@ -58,18 +64,24 @@ func liveScreenPointerEvidenceTests() {
                   let obscured = pointerImage(frame: frame, target: target, density: density,
                                               changesBackground: true, highlight: highlight)
             else { check(false, "the fixture renders"); continue }
-            let off = LiveScreenPointerEvidence.Sample(image: before, bounds: frame)
-            let on = LiveScreenPointerEvidence.Sample(image: hovered, bounds: frame)
+            let scale = CGFloat(density)
+            let pixels = area.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
+            let points = pixels.applying(CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+            let samples = [before, hovered, moved, obscured].compactMap { image in
+                image.cropping(to: pixels).map { LiveScreenPointerEvidence.Sample(image: $0, bounds: points) }
+            }
+            guard samples.count == 4 else { check(false, "the clipped region can be captured"); continue }
+            let off = samples[0], on = samples[1]
             expect(LiveScreenPointerEvidence.assess(before: off, hovered: on, target: target),
                    .needsReversal(.highlight))
             expect(LiveScreenPointerEvidence.repeats(before: off, hovered: on, departed: off, reentered: on,
                                                       target: target, response: .highlight), .verified(.highlight))
             expect(LiveScreenPointerEvidence.repeats(before: off, hovered: on, departed: on, reentered: on,
                                                       target: target, response: .highlight), .refused(.didNotRepeat))
-            let replaced = LiveScreenPointerEvidence.Sample(image: moved, bounds: frame)
+            let replaced = samples[2]
             expect(LiveScreenPointerEvidence.assess(before: off, hovered: replaced, target: target),
                    .refused(.unsupportedResponse))
-            let unrelated = LiveScreenPointerEvidence.Sample(image: obscured, bounds: frame)
+            let unrelated = samples[3]
             expect(LiveScreenPointerEvidence.assess(before: off, hovered: unrelated, target: target),
                    .refused(.surroundingChange))
         }
