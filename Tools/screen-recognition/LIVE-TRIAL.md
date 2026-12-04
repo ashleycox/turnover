@@ -78,10 +78,17 @@ returned to the initial entry with its original reading ID, and Return opened th
 Independent window snapshots verified the moving menu highlight. The guest framebuffer showed the language
 screen after activation. A later contrast reread of the same highlighted row recovered “English” from “En”
 while preserving the list’s 36 entries and the highlight. Some boot menu labels still read with split glyphs.
+In a second guest, application keyboard navigation sent Return on the highlighted language and the framebuffer
+advanced to **Select your location**. The live window could still report the shorter “En” spelling.
 
 On a FreeDOS QEMU Cocoa window, the scanner recovered all 11 checkbox marks at 360 × 232 points. The first
 live pointer request reached QEMU and activated its normal mouse capture. A checkbox change through that host
 pointer route remains unverified.
+
+The isolated Wine WinMerge Options dialog held foreground through 17 live frames. TurnOver's reading tree
+did not supply the reviewed checkbox at its measured location. An independent query confirmed all seven
+WinMerge checkbox states stayed unchanged. The disposable Blender scene also stayed in Perspective mode
+through the guarded attempt to operate its Projection glyph.
 
 ## Inspect the drawing without opening a live window
 

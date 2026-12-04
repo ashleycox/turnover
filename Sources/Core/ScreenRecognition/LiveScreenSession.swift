@@ -585,6 +585,7 @@ package final class LiveScreenSession {
         let cycle = generation
         let existing = detailed
         let previousNative = lastNative
+        let nativeRevision = self.nativeRevision
         analysis = Task { [weak self] in
             let (confirmed, native) = await Self.verifyDetail(found, previous: existing, native: previousNative, in: current)
             guard let self, !Task.isCancelled, cycle == self.generation else { return }
@@ -596,10 +597,12 @@ package final class LiveScreenSession {
                let previous = self.previousVisual[current.window.id] {
                 self.detailed = Detail(frame: current, observations: confirmed)
                 let visual = LiveScreenDetail.merge(previous, adding: confirmed)
-                if visual != previous || native.count != self.lastNative.count {
-                    self.lastNative = native
+                // An application key can publish newer native focus while pixel checks are in flight.
+                let refreshedNative = self.nativeRevision == nativeRevision ? native : self.lastNative
+                if visual != previous || refreshedNative.count != self.lastNative.count {
+                    self.lastNative = refreshedNative
                     self.previousVisual[current.window.id] = visual
-                    self.recognized[current.window.id] = LiveScreenNative.merge(visual, with: native,
+                    self.recognized[current.window.id] = LiveScreenNative.merge(visual, with: refreshedNative,
                                                                                surface: current.window.id)
                     self.publish()
                 }
