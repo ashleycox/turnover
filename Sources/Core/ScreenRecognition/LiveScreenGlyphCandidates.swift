@@ -165,12 +165,15 @@ nonisolated package enum LiveScreenGlyphCandidates {
                         }
                     }
                     guard row.count >= 3 else { continue }
+                    // Four marks on the same measured backing can supply a peer during an explicit
+                    // hover check. The backing by itself supplies no hit region.
+                    let canProbe = row.count >= 4
                     return row.compactMap { mark in
                         guard !existing.contains(where: {
                             $0.visualCandidateRole != nil && $0.bounds.contains(center(mark.ink))
                         }) else { return nil }
                         return .init(role: .image, label: "", bounds: mark.bounds, evidenceRect: mark.ink,
-                                     visualCandidateRole: .button, glyphBounds: mark.ink, allowsVisualVerification: false)
+                                     visualCandidateRole: .button, glyphBounds: mark.ink, allowsVisualVerification: canProbe)
                     }
                 }
             }

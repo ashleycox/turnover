@@ -29,6 +29,7 @@ nonisolated enum LiveScreenTextChoices {
         let highlighted: Int
         let menu: Bool
         let extent: CGRect
+        var band: Band? = nil
     }
 
     private struct Band {
@@ -55,7 +56,13 @@ nonisolated enum LiveScreenTextChoices {
         let item: Role = best.menu ? .menuItem : .listItem
         let bounds = best.rows.reduce(best.extent) { $0.union($1.rect) }
         let key = "text-choices-\(Int(bounds.minX / 8))-\(Int(bounds.minY / 8))"
-        let complete = best.rows.map { completeLabel(for: $0, labels: labels, segments: lines, in: bounds) }
+        var complete = best.rows.map { completeLabel(for: $0, labels: labels, segments: lines, in: bounds) }
+        let active = complete[best.highlighted]
+        if !labels.isEmpty, let band = best.band,
+           let label = LiveScreenSelectedLabel.reread(active.text, bounds: active.rect, band: band.bounds,
+                                                     background: band.inside, pixels: pixels, frame: frame) {
+            complete[best.highlighted].text = label
+        }
         let observations = complete.enumerated().map { index, row in
             let selected = index == best.highlighted
             return LiveScreenObservation(role: item, label: choiceLabel(row.text), bounds: row.rect,
@@ -271,7 +278,7 @@ nonisolated enum LiveScreenTextChoices {
         let prefix = group.count == 2 && group.allSatisfy { hasPrefixInk($0, background: $0.indices == active.indices ? selection : above, pixels: pixels) }
         guard group.count >= 3 || (terminalPanel && prefix && extent.width >= active.rect.width * 1.50) else { return nil }
         guard compatibleGlyphWidths(group) else { return nil }
-        return Selection(rows: group, highlighted: selected, menu: terminalPanel, extent: extent)
+        return Selection(rows: group, highlighted: selected, menu: terminalPanel, extent: extent, band: band)
     }
 
     private static func selectionBand(around row: Row, in frame: CGRect, pixels: LiveScreenPixels) -> Band? {

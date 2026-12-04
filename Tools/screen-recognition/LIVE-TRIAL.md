@@ -68,12 +68,16 @@ requests sent one click apiece to the toolbar control and isolated magnifier. Th
 
 The canvas `--check keyboard` trial on macOS 27.2.1 published its first tree in 426 ms. One Tab reached the
 app and moved its focus and TurnOver’s reading cursor from Comment to Name. The fixture counted one Tab.
+The full light canvas trial took 107 ms from the fixture changing the checkbox state to speech submission.
+It also exercised the dynamic popup, observed list and radio selection, two slider value types, text editing,
+inspection, resizing and restoration of the reading cursor after switching between two windows.
 
 An ARM64 Debian installer ran in a disposable QEMU Cocoa window with no disk or network. A probe linked to the
 production session used normal recognition navigation. Down selected the graphical installer entry, Up
 returned to the initial entry with its original reading ID, and Return opened the text-mode language screen.
 Independent window snapshots verified the moving menu highlight. The guest framebuffer showed the language
-screen after activation. OCR split some boot menu labels and read the highlighted English row as “En”.
+screen after activation. A later contrast reread of the same highlighted row recovered “English” from “En”
+while preserving the list’s 36 entries and the highlight. Some boot menu labels still read with split glyphs.
 
 On a FreeDOS QEMU Cocoa window, the scanner recovered all 11 checkbox marks at 360 × 232 points. The first
 live pointer request reached QEMU and activated its normal mouse capture. A checkbox change through that host

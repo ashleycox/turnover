@@ -203,8 +203,8 @@ func liveScreenControlFusionTests() {
                 guard let image = context.makeImage() else { return check(false, "draw aligned marks") }
                 let found = LiveScreenGlyphCandidates.read([], image: image, frame: frame, existing: [contour])
                 expect(found.count, hasBacking ? 4 : 0)
-                check(found.allSatisfy { $0.glyphBounds != nil && $0.hitRect == nil && !$0.allowsVisualVerification },
-                      "even a quiet rail provides reading evidence only")
+                check(found.allSatisfy { $0.glyphBounds != nil && $0.hitRect == nil && $0.allowsVisualVerification },
+                      "a measured rail can request verification while every control still has no hit region")
             }
         }
     }

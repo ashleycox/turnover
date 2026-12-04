@@ -47,6 +47,17 @@ func liveScreenTextChoiceTests() {
         check(after.contains { $0.role == .staticText && $0.label == "A status footer" }, "the footer remains readable text")
     }
 
+    test("live screen text choices: a short selected caption needs extra ink before it is reread") {
+        var captions = lines
+        captions[1] = .init("On", CGRect(x: 32, y: 52, width: 12, height: 12))
+        let recognized = LiveScreenDetection.classify(lines: captions, contours: [], pixels: try fixture(selected: 1),
+                                                      frame: frame, originalText: captions)
+        let active = recognized.filter { $0.state.isFocused == true }
+        expect(active.map(\.label), ["On"])
+        expect(active.first?.keyboardChoiceIndex, 1)
+        expect(active.first?.hitRect, nil)
+    }
+
     test("live screen text choices: a bright desktop selection highlight alone gives no keyboard menu") {
         let result = LiveScreenDetection.classify(lines: lines, contours: [],
                                                    pixels: try fixture(selected: 2, brightBackground: true), frame: frame)
