@@ -5,11 +5,20 @@ import Vision
 /// Repeated, similarly sized marks can be a toolbar even when their cells have no visible borders.
 /// A run is a reason to look more closely. It supplies neither labels nor hit targets.
 nonisolated package enum LiveScreenControlRows {
+    struct PeripheralLayout {
+        var regions: [CGRect] = []
+        var marks: [CGRect] = []
+    }
+
     static func peripheralRegions(in image: CGImage, frame: CGRect) -> [CGRect] {
+        peripheralLayout(in: image, frame: frame).regions
+    }
+
+    static func peripheralLayout(in image: CGImage, frame: CGRect) -> PeripheralLayout {
         guard frame.width >= 640, frame.height >= 420,
               let transform = LiveScreenPixelTransform(
                 pixels: CGRect(x: 0, y: 0, width: image.width, height: image.height), points: frame
-              ) else { return [] }
+              ) else { return .init() }
         // A coarse contour pass over a busy viewport can reduce the whole window to 384 pixels.
         // Keep the top and side strips at useful detail without tracing the viewport itself again.
         let strips = [
@@ -17,7 +26,7 @@ nonisolated package enum LiveScreenControlRows {
             CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: 116),
             CGRect(x: frame.maxX - 100, y: frame.minY + 105, width: 100, height: frame.height - 105),
         ]
-        var result: [CGRect] = []
+        var result = PeripheralLayout()
         for strip in strips {
             guard !Task.isCancelled, let pixels = transform.pixelCrop(forScreenRect: strip),
                   let crop = image.cropping(to: pixels) else { continue }
@@ -41,7 +50,9 @@ nonisolated package enum LiveScreenControlRows {
                     if marks.count == 92 { break }
                 }
             }
-            if let area = regions(for: marks, in: frame).first { result.append(area) }
+            guard let area = regions(for: marks, in: frame).first else { continue }
+            result.regions.append(area)
+            result.marks.append(contentsOf: marks.lazy.filter { area.contains($0) }.prefix(32))
         }
         return result
     }

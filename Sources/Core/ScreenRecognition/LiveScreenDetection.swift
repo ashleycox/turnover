@@ -8,7 +8,12 @@ nonisolated package enum LiveScreenDetection {
     package struct TextLine: Sendable {
         let text: String
         let rect: CGRect
-        package init(_ text: String, _ rect: CGRect) { self.text = text; self.rect = rect }
+        let initialWords: [CGRect]
+        package init(_ text: String, _ rect: CGRect, initialWords: [CGRect] = []) {
+            self.text = text
+            self.rect = rect
+            self.initialWords = initialWords
+        }
     }
 
     package struct Contour: Sendable {
@@ -155,20 +160,23 @@ nonisolated package enum LiveScreenDetection {
         }
         var lines: [TextLine] = []
         var start = first.0.startIndex, end = first.0.endIndex, rect = first.1
+        var initialWords = [first.1]
         for (word, box) in words.dropFirst() {
             // Vision occasionally describes everything on a horizontal line as one observation.
             if box.minX - rect.maxX > max(8, min(rect.height, box.height) * 0.72) {
                 let label = readable(String(source[start..<end]))
-                if !label.isEmpty { lines.append(TextLine(label, rect)) }
+                if !label.isEmpty { lines.append(TextLine(label, rect, initialWords: initialWords)) }
                 start = word.startIndex
                 rect = box
+                initialWords = [box]
             } else {
                 rect = rect.union(box)
+                if initialWords.count < 3 { initialWords.append(box) }
             }
             end = word.endIndex
         }
         let label = readable(String(source[start..<end]))
-        if !label.isEmpty { lines.append(TextLine(label, lines.isEmpty ? bounds : rect)) }
+        if !label.isEmpty { lines.append(TextLine(label, lines.isEmpty ? bounds : rect, initialWords: initialWords)) }
         return lines
     }
 
@@ -366,8 +374,14 @@ nonisolated package enum LiveScreenDetection {
                 continue
             }
             guard rect.height <= 44, contents.count <= 1 else { continue }
-            if let (control, consumed) = enclosedControl(rect, contents: contents, contours: contours, text: text, pixels: pixels,
-                                                         excluding: usedText) {
+            if let label = contents.first, let pixels,
+               LiveScreenGlyphCandidates.isIconFragment(text[label], inside: rect, pixels: pixels) {
+                result.append(.init(role: .image, label: "", bounds: rect, evidenceRect: rect, visualCandidateRole: .button,
+                                    hasIndependentShapeEvidence: true, glyphBounds: rect))
+                usedText.insert(label)
+                usedShapes.insert(index)
+            } else if let (control, consumed) = enclosedControl(rect, contents: contents, contours: contours, text: text, pixels: pixels,
+                                                                excluding: usedText) {
                 result.append(control)
                 usedText.formUnion(consumed)
                 usedShapes.insert(index)
@@ -375,7 +389,8 @@ nonisolated package enum LiveScreenDetection {
                       let glyph = contours.indices.first(where: { containedGlyph(contours[$0], in: rect, pixels: pixels) }) {
                 // A decorative logo on a 3D surface can have the same enclosed silhouette as a button.
                 result.append(LiveScreenObservation(role: .image, label: "", bounds: rect, evidenceRect: rect,
-                                                    visualCandidateRole: .button, hasIndependentShapeEvidence: true))
+                                                    visualCandidateRole: .button, hasIndependentShapeEvidence: true,
+                                                    glyphBounds: contours[glyph].rect))
                 usedShapes.formUnion([index, glyph])
             }
         }
@@ -426,13 +441,21 @@ nonisolated package enum LiveScreenDetection {
             return LiveScreenObservation(role: glyph.round ? .radioButton : .checkBox, label: label, bounds: bounds,
                                          hitRect: glyph.rect, state: .init(isChecked: glyph.isChecked), evidenceRect: bounds)
         }
+        var squareRereads = 0
         let candidates = text.indices.compactMap { index -> (index: Int, glyph: LiveScreenChoiceGlyphs.Glyph,
                                                               item: LiveScreenObservation, merged: Bool)? in
             let line = text[index]
             guard !Task.isCancelled, !used.contains(index) else { return nil }
             let merged = LiveScreenChoiceGlyphs.atLeadingToken(of: line.text, rect: line.rect, in: pixels)
-            guard let glyph = merged?.glyph ?? LiveScreenChoiceGlyphs.beside(line.rect, in: pixels),
+                ?? LiveScreenChoiceGlyphs.atLeadingSquare(of: line, in: pixels)
+            guard var glyph = merged?.glyph ?? LiveScreenChoiceGlyphs.beside(line.rect, in: pixels),
                   !text.indices.contains(where: { $0 != index && text[$0].rect.intersects(glyph.rect) }) else { return nil }
+            if !glyph.round, glyph.isChecked == nil, let image, let caption = merged?.rect, squareRereads < 2 {
+                squareRereads += 1
+                if let detailed = LiveScreenChoiceGlyphs.rereadSquare(glyph, beside: caption, image: image, frame: frame) {
+                    glyph = detailed
+                }
+            }
             let item = observation(for: glyph, label: merged?.label ?? line.text, rect: merged?.rect ?? line.rect)
             return (index, glyph, item, merged != nil)
         }

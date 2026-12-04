@@ -119,4 +119,94 @@ func liveScreenControlFusionTests() {
         }
     }
 
+    test("live recognition: two independent icons anchor a read-only toolbar neighbour") {
+        let frame = CGRect(x: -25, y: 12, width: 140, height: 96)
+        let marks = (0..<4).map { CGRect(x: -8 + 24 * $0, y: 29, width: 12, height: 12) }
+        let away = CGRect(x: 37, y: 72, width: 12, height: 12)
+        let witnessed = marks.map { ink in
+            LiveScreenObservation(role: .image, label: "", bounds: ink.insetBy(dx: -5, dy: -5),
+                                  visualCandidateRole: .button, glyphBounds: ink)
+        }
+        let anchors = Array(witnessed.prefix(2))
+        let label = LiveScreenObservation(role: .staticText, label: "Caption", bounds: marks[3])
+        for backing: CGFloat in [1, 2] {
+            guard let context = CGContext(data: nil, width: Int(frame.width * backing), height: Int(frame.height * backing),
+                                          bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                return check(false, "create image at backing scale")
+            }
+            context.translateBy(x: -frame.minX * backing, y: frame.maxY * backing)
+            context.scaleBy(x: backing, y: -backing)
+            context.setFillColor(gray: 0.90, alpha: 1)
+            context.fill(frame)
+            context.setFillColor(gray: 0.13, alpha: 1)
+            for ink in marks + [away] { context.fillEllipse(in: ink) }
+            guard let image = context.makeImage() else { return check(false, "draw toolbar at backing scale") }
+
+            let found = LiveScreenGlyphCandidates.read([], image: image, frame: frame,
+                                                       existing: anchors + [label], observedMarks: marks + [away])
+            expect(found.count, 1)
+            if let item = found.first, let ink = item.glyphBounds {
+                check(ink.intersects(marks[2]), "contrasting pixels identify the third mark")
+                check(item.bounds.contains(ink), "the estimated toolbar cell contains the measured glyph")
+                expect(item.evidenceRect, ink)
+                expect(item.hitRect, nil)
+                check(!item.allowsVisualVerification, "layout supplies reading evidence only")
+            }
+            var result = anchors + found + [label]
+            LiveScreenToolbarLayout.group(&result)
+            let toolbar = result.first { $0.role == .toolBar }
+            check(toolbar != nil, "the repeated items have a toolbar container")
+            expect(result.filter { $0.parentKey != nil }.count, 3)
+            expect(result.first { $0.role == .staticText }?.parentKey, nil)
+            let key = toolbar?.key
+            LiveScreenToolbarLayout.group(&result)
+            expect(result.filter { $0.role == .toolBar }.map(\.key), [key])
+
+            let oneAnchor = LiveScreenGlyphCandidates.read([], image: image, frame: frame,
+                                                           existing: Array(anchors.prefix(1)), observedMarks: marks)
+            check(oneAnchor.isEmpty, "shapes with one witness cannot establish toolbar items")
+
+            let neighbours = anchors + [witnessed[3]]
+            let gap = LiveScreenGlyphCandidates.read([], image: image, frame: frame, existing: neighbours)
+            expect(gap.count, 1)
+            check(gap.first?.glyphBounds?.intersects(marks[2]) == true, "the intervening cell needs visible ink")
+            check(gap.first?.allowsVisualVerification == false, "the measured mark cannot start a pointer check")
+            let labelledGap = LiveScreenObservation(role: .staticText, label: "Caption", bounds: marks[2])
+            check(LiveScreenGlyphCandidates.read([], image: image, frame: frame, existing: neighbours + [labelledGap]).isEmpty,
+                  "an observed caption takes precedence in an expected cell")
+        }
+    }
+
+    test("live recognition: a measured interior rail does not promote chart marks into controls") {
+        let frame = CGRect(x: 0, y: 0, width: 800, height: 500)
+        let marks = (0..<4).map { CGRect(x: 531, y: 185 + 26 * $0, width: 14, height: 14) }
+        let contour = LiveScreenObservation(role: .image, label: "", bounds: marks[1])
+        for scale: CGFloat in [1, 2] {
+            for hasBacking in [true, false] {
+                let width = Int(frame.width * scale), height = Int(frame.height * scale)
+                guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                    return check(false, "create image at backing scale")
+                }
+                context.translateBy(x: 0, y: CGFloat(height))
+                context.scaleBy(x: scale, y: -scale)
+                context.setFillColor(gray: 0.48, alpha: 1)
+                context.fill(frame)
+                if hasBacking {
+                    context.setFillColor(gray: 0.30, alpha: 1)
+                    context.fill(CGRect(x: 523, y: 182, width: 30, height: 112))
+                }
+                context.setFillColor(gray: 0.81, alpha: 1)
+                for mark in marks { context.fillEllipse(in: mark) }
+                guard let image = context.makeImage() else { return check(false, "draw aligned marks") }
+                let found = LiveScreenGlyphCandidates.read([], image: image, frame: frame, existing: [contour])
+                expect(found.count, hasBacking ? 4 : 0)
+                check(found.allSatisfy { $0.glyphBounds != nil && $0.hitRect == nil && !$0.allowsVisualVerification },
+                      "even a quiet rail provides reading evidence only")
+            }
+        }
+    }
+
 }

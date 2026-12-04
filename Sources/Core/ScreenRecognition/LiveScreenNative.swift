@@ -46,6 +46,37 @@ nonisolated enum LiveScreenNative {
         app.element(kAXFocusedWindowAttribute) ?? app.element(kAXMainWindowAttribute)
     }
 
+    static func focusedLeaf(pid: pid_t, in frame: CGRect) -> Element? {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              !IsSecureEventInputEnabled(), !Task.isCancelled else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.08)
+        guard let window = window(app), let windowBounds = TurnOverObject.frame(window),
+              LiveScreenGeometry.near(windowBounds, frame, within: 18),
+              let focused = app.element(kAXFocusedUIElementAttribute), focused.pid == pid,
+              let owner = focused.element(kAXWindowAttribute) ?? focused.element(kAXTopLevelUIElementAttribute),
+              CFEqual(owner, window), let bounds = TurnOverObject.frame(focused), frame.intersects(bounds),
+              bounds.width > 1, bounds.height > 1 else { return nil }
+        let subrole = focused.string(kAXSubroleAttribute)
+        let role = Role.from(axRole: focused.role, subrole: subrole)
+        guard leafRoles.contains(role), role != .staticText, role != .heading, role != .passwordEdit else { return nil }
+        return describe(focused, window: ElementKey(window), role: role, subrole: subrole, rect: bounds)
+    }
+
+    static func markFocused(_ focused: Element, among elements: [Element]) -> [Element] {
+        let ordered = elements.contains { $0.identity == focused.identity }
+            ? elements : elements + [focused]
+        return ordered.map { old in
+            let selected = old.identity == focused.identity
+            // Preserve the container link from the tree walk. The exact focused query has fresher state.
+            var observation = selected ? focused.observation : old.observation
+            observation.state.isFocused = selected
+            observation.parentKey = old.observation.parentKey
+            return Element(identity: old.identity, window: old.window, actions: selected ? focused.actions : old.actions,
+                           observation: observation)
+        }
+    }
+
     static func read(pid: pid_t, in frame: CGRect) -> [Element] {
         guard !IsSecureEventInputEnabled() else { return [] }
         let app = AXUIElementCreateApplication(pid)
@@ -214,14 +245,14 @@ nonisolated enum LiveScreenNative {
                       surface: CGWindowID) -> [LiveScreenTree.Candidate] {
         var remaining = visual
         var output: [LiveScreenTree.Candidate] = []
+        var matchedToolbars: [String: String] = [:]
         for element in native {
             var observation = element.observation
             let matching = remaining.indices.filter { index in
                 let candidate = remaining[index]
-                let roleMatches = candidate.role == observation.role ||
-                    (candidate.role == .button && [.button, .menuButton, .popUpButton].contains(observation.role)) ||
-                    (candidate.visualCandidateRole != nil && ![.staticText, .heading].contains(observation.role)
-                     && element.actionable && matchingHint(candidate.bounds, observation.bounds))
+                let roleMatches = candidate.role == observation.role || rolesAgree(candidate.role, observation.role)
+                    || (candidate.visualCandidateRole.map { rolesAgree($0, observation.role) } == true
+                        && element.actionable && matchingHint(candidate.bounds, observation.bounds))
                 let overlap = candidate.bounds.intersection(observation.bounds)
                 guard !overlap.isNull else { return false }
                 let area = overlap.width * overlap.height
@@ -232,6 +263,14 @@ nonisolated enum LiveScreenNative {
             if matching.count == 1 {
                 let visual = remaining.remove(at: matching[0])
                 if observation.label.isEmpty, observation.role != .passwordEdit { observation.label = visual.label }
+                if let ink = visual.glyphBounds, observation.bounds.contains(ink) {
+                    observation.glyphBounds = ink
+                }
+                if observation.role == .toolBar, let visualKey = visual.key, let nativeKey = observation.key {
+                    matchedToolbars[visualKey] = nativeKey
+                } else if observation.parentKey == nil && visual.visualCandidateRole == .button {
+                    observation.parentKey = visual.parentKey
+                }
                 observation.state.isChecked = observation.state.isChecked ?? visual.state.isChecked
                 observation.state.isSelected = observation.state.isSelected ?? visual.state.isSelected
                 observation.state.isExpanded = observation.state.isExpanded ?? visual.state.isExpanded
@@ -247,6 +286,15 @@ nonisolated enum LiveScreenNative {
             output.append(.init(observation: observation, native: element, surface: surface))
         }
         output += remaining.map { .init(observation: $0, surface: surface) }
+        for index in output.indices {
+            if let parent = output[index].observation.parentKey, let nativeParent = matchedToolbars[parent] {
+                output[index].observation.parentKey = nativeParent
+            }
+        }
         return output
+    }
+
+    private static func rolesAgree(_ visualRole: Role, _ nativeRole: Role) -> Bool {
+        visualRole == .button && [.button, .menuButton, .popUpButton].contains(nativeRole)
     }
 }

@@ -114,6 +114,7 @@ nonisolated enum LiveScreenDetail {
             if item.role == .radioButton { addedRadio = true }
         }
         if addedRadio { LiveScreenDetection.addRadioGroups(to: &result) }
+        LiveScreenToolbarLayout.group(&result)
         return result
     }
 
@@ -126,10 +127,14 @@ nonisolated enum LiveScreenDetail {
                       && region.contains(center(bounds))
               }) else { return }
         if let index = result.firstIndex(where: { $0.role == .image && sameControl($0.bounds, bounds) }) {
+            let original = result[index]
+            if original.visualCandidateRole != nil && original.allowsVisualVerification && !glyph.allowsVisualVerification {
+                return
+            }
             var updated = glyph
-            if !result[index].label.isEmpty { updated.label = result[index].label }
-            if LiveScreenGeometry.near(result[index].bounds, bounds, within: 4) {
-                updated.hasIndependentShapeEvidence = glyph.hasIndependentShapeEvidence || result[index].hasIndependentShapeEvidence
+            if !original.label.isEmpty { updated.label = original.label }
+            if glyph.allowsVisualVerification && LiveScreenGeometry.near(original.bounds, bounds, within: 4) {
+                updated.hasIndependentShapeEvidence = glyph.hasIndependentShapeEvidence || original.hasIndependentShapeEvidence
             }
             result[index] = updated
         } else {

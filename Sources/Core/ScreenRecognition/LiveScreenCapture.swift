@@ -20,16 +20,16 @@ nonisolated package struct LiveScreenWindow: Equatable, Sendable {
     let pid: pid_t
     let bounds: CGRect
     let layer: Int
-    let isDockContainer: Bool
+    let isDisplayContainer: Bool
     let isCursorSurface: Bool
 
     package init(id: CGWindowID, pid: pid_t, bounds: CGRect, layer: Int,
-                 isDockContainer: Bool = false, isCursorSurface: Bool = false) {
+                 isDisplayContainer: Bool = false, isCursorSurface: Bool = false) {
         self.id = id
         self.pid = pid
         self.bounds = bounds
         self.layer = layer
-        self.isDockContainer = isDockContainer
+        self.isDisplayContainer = isDisplayContainer
         self.isCursorSurface = isCursorSurface
     }
 
@@ -44,25 +44,33 @@ nonisolated package struct LiveScreenWindow: Equatable, Sendable {
                   let bounds = CGRect(dictionaryRepresentation: dictionary), !bounds.isEmpty,
                   ((entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0.05 else { return nil }
             let name = entry[kCGWindowName as String] as? String
-            let dockContainer: Bool
-            if layer == CGWindowLevelForKey(.dockWindow), name == "Dock",
+            let displayContainer: Bool
+            if let name, let owner = displayContainerOwner(name: name, layer: layer),
                let bytes = (entry[kCGWindowMemoryUsage as String] as? NSNumber)?.intValue, bytes <= 16_384,
-               isSystemDock(pid) {
+               let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier == owner.bundle,
+               app.bundleURL?.resolvingSymlinksInPath().path == owner.path {
                 var display = CGDirectDisplayID.zero
                 var count: UInt32 = 0
-                dockContainer = CGGetDisplaysWithRect(bounds, 1, &display, &count) == .success &&
+                displayContainer = CGGetDisplaysWithRect(bounds, 1, &display, &count) == .success &&
                     count == 1 && LiveScreenGeometry.near(bounds, CGDisplayBounds(display), within: 1)
-            } else { dockContainer = false }
+            } else { displayContainer = false }
             let cursorSurface = describesCursor(name: name, layer: layer, bounds: bounds, pointer: pointer)
                 && isWindowServer(pid)
-            return Self(id: id, pid: pid, bounds: bounds, layer: layer, isDockContainer: dockContainer,
+            return Self(id: id, pid: pid, bounds: bounds, layer: layer, isDisplayContainer: displayContainer,
                         isCursorSurface: cursorSurface)
         }
     }
 
-    private static func isSystemDock(_ pid: pid_t) -> Bool {
-        guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
-        return app.bundleIdentifier == "com.apple.dock" && app.bundleURL?.path == "/System/Library/CoreServices/Dock.app"
+    private static func displayContainerOwner(name: String, layer: Int) -> (bundle: String, path: String)? {
+        if name == "Dock", layer == CGWindowLevelForKey(.dockWindow) {
+            return ("com.apple.dock", "/System/Library/CoreServices/Dock.app")
+        }
+        // macOS 27.2.1, 4 Dec 2026: the 2,432-byte Notification Center surface filled a display at
+        // layer 23 during a QEMU capture. A system-wide AX hit at the point returned QEMU's window.
+        if name == "Notification Center", layer == 23 {
+            return ("com.apple.notificationcenterui", "/System/Library/CoreServices/NotificationCenter.app")
+        }
+        return nil
     }
 
     package static func describesCursor(name: String?, layer: Int, bounds: CGRect, pointer: CGPoint?) -> Bool {
@@ -90,11 +98,11 @@ nonisolated package struct LiveScreenWindow: Equatable, Sendable {
 
     /// A desktop-independent capture can see underneath other windows. Only send a point to its visible surface.
     /// On macOS 27.2.1 (3 Dec 2026) Dock reported a display-sized 2,432-byte container above the fixture, even
-    /// though the point belonged to the fixture. The Dock's actual windows and panels still block their own points.
+    /// though the point belonged to the fixture. These system apps' panels still block their own points.
     /// The same release listed WindowServer's pointer as a topmost Cursor surface. It moves with the pointer and
     /// a stationary cursor must not prevent clicking an otherwise visible control beneath it.
     package static func receives(_ point: CGPoint, window id: CGWindowID, in windows: [Self]) -> Bool {
-        windows.first { !$0.isDockContainer && !$0.isCursorSurface && $0.bounds.contains(point) }?.id == id
+        windows.first { !$0.isDisplayContainer && !$0.isCursorSurface && $0.bounds.contains(point) }?.id == id
     }
 }
 

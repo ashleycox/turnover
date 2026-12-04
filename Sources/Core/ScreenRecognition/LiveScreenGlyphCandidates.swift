@@ -12,12 +12,13 @@ nonisolated package enum LiveScreenGlyphCandidates {
     }
 
     package static func read(_ proposals: [LiveScreenControlDetector.Proposal], image: CGImage, frame: CGRect,
-                     existing: [LiveScreenObservation]) -> [LiveScreenObservation] {
+                     existing: [LiveScreenObservation], observedMarks: [CGRect] = []) -> [LiveScreenObservation] {
         let buttons = proposals.lazy.filter {
             $0.role == .button && $0.confidence >= 0.30 && frame.contains($0.bounds)
         }
         let contours = existing.filter { $0.role == .image && $0.visualCandidateRole == nil }
-        guard !buttons.isEmpty || !contours.isEmpty,
+        let knownGlyph = existing.contains { $0.visualCandidateRole == .button && $0.glyphBounds != nil }
+        guard !buttons.isEmpty || !contours.isEmpty || !observedMarks.isEmpty || knownGlyph,
               let pixels = LiveScreenPixels(image: image, frame: frame) else { return [] }
         let terminalChoices = Dictionary(grouping: existing.filter { $0.keyboardChoiceUsesSpace && $0.parentKey != nil },
                                          by: \.parentKey)
@@ -36,7 +37,7 @@ nonisolated package enum LiveScreenGlyphCandidates {
             symbols.append(.init(role: .image,
                                  label: String(localized: "magnifier", comment: "The visible shape of an unlabelled icon"),
                                  bounds: mark.bounds, evidenceRect: mark.bounds, visualCandidateRole: .button,
-                                 hasIndependentShapeEvidence: true))
+                                 hasIndependentShapeEvidence: true, glyphBounds: mark.ink))
         }
         for proposal in buttons.prefix(80) {
             guard !Task.isCancelled else { return [] }
@@ -46,7 +47,7 @@ nonisolated package enum LiveScreenGlyphCandidates {
                   !existing.contains(where: { obscures(glyph.ink, observation: $0) }) else { continue }
             glyphs.append(glyph)
         }
-        return symbols + glyphs.enumerated().compactMap { index, item in
+        let supported: [LiveScreenObservation] = glyphs.enumerated().compactMap { index, item in
             // Named symbols still corroborate the toolbar's layout. Omit only their duplicate reading item.
             guard !symbols.contains(where: { $0.bounds.contains(center(item.ink)) }) else { return nil }
             let independentContour = existing.contains { observation in
@@ -55,8 +56,171 @@ nonisolated package enum LiveScreenGlyphCandidates {
             }
             guard independentContour || hasAlignedGroup(around: index, in: glyphs) else { return nil }
             return .init(role: .image, label: "", bounds: item.bounds,
-                         evidenceRect: item.bounds, visualCandidateRole: .button)
+                         evidenceRect: item.bounds, visualCandidateRole: .button, glyphBounds: item.ink)
         }
+        let recognized = symbols + supported
+        let marks = observedMarks + contours.prefix(40).map(\.bounds)
+        let related = relatedMarks(marks, in: pixels, frame: frame, grid: grid,
+                                   obscuredAreas: textAreas, existing: existing, recognized: recognized)
+        let rail = readRail(from: contours, pixels: pixels, frame: frame, grid: grid,
+                            existing: existing + recognized + related)
+        return recognized + related + rail
+    }
+
+    private static func relatedMarks(_ marks: [CGRect], in pixels: LiveScreenPixels, frame: CGRect, grid: TextGrid?,
+                                     obscuredAreas: [CGRect], existing: [LiveScreenObservation],
+                                     recognized: [LiveScreenObservation]) -> [LiveScreenObservation] {
+        let existingGlyphs = existing.lazy.filter { $0.visualCandidateRole == .button && $0.allowsVisualVerification }
+        func overlapsMark(_ a: CGRect, _ b: CGRect) -> Bool {
+            a.insetBy(dx: -2, dy: -2).contains(center(b)) && b.insetBy(dx: -2, dy: -2).contains(center(a))
+        }
+        var anchors: [CGRect] = []
+        for box in (recognized + Array(existingGlyphs)).compactMap(\.glyphBounds) {
+            if !anchors.contains(where: { overlapsMark($0, box) }) { anchors.append(box) }
+            if anchors.count >= 70 { break }
+        }
+        guard anchors.count >= 2 else { return [] }
+        var ink = anchors
+        let cells = LiveScreenToolbarLayout.unoccupiedCells(between: anchors)
+        for mark in marks.map({ $0.insetBy(dx: -3, dy: -3) }) + cells {
+            guard !Task.isCancelled else { return [] }
+            guard frame.contains(mark), !ink.contains(where: { overlapsMark($0, mark) }),
+                  let shape = glyph(in: mark, pixels: pixels),
+                  !existing.contains(where: { obscures(shape.ink, observation: $0) }),
+                  grid?.contains(bounds: shape.bounds, ink: shape.ink) != true,
+                  !obscuredAreas.contains(where: { $0.contains(center(shape.ink)) }),
+                  !ink.contains(where: { overlapsMark($0, shape.ink) }) else { continue }
+            ink.append(shape.ink)
+            if ink.count >= anchors.count + 60 { break }
+        }
+        var output: [LiveScreenObservation] = []
+        for row in LiveScreenToolbarLayout.runs(for: ink) {
+            guard row.members.lazy.filter({ $0 < anchors.count }).prefix(2).count == 2 else { continue }
+            for index in row.members where index >= anchors.count {
+                let bounds = row.cell(around: ink[index], in: frame)
+                output.append(.init(role: .image, label: "", bounds: bounds, evidenceRect: ink[index],
+                                    visualCandidateRole: .button, glyphBounds: ink[index], allowsVisualVerification: false))
+            }
+        }
+        return output
+    }
+
+    /// A rail inside a viewport may be far from the window's toolbars. Start at an
+    /// independently observed contour and measure each neighbouring mark and its backing.
+    private static func readRail(from contours: [LiveScreenObservation], pixels: LiveScreenPixels, frame: CGRect,
+                                 grid: TextGrid?, existing: [LiveScreenObservation]) -> [LiveScreenObservation] {
+        let interior = frame.insetBy(dx: min(100, frame.width * 0.18), dy: min(95, frame.height * 0.18))
+        guard let contour = contours.first(where: { item in
+            let rect = item.bounds
+            return interior.contains(rect) && (11...28).contains(min(rect.width, rect.height))
+                && max(rect.width, rect.height) <= min(rect.width, rect.height) * 1.38
+                && grid?.contains(bounds: rect, ink: rect) != true
+        }), let first = glyph(in: contour.bounds.insetBy(dx: -3.5, dy: -3.5), pixels: pixels) else { return [] }
+
+        let size = max(first.ink.width, first.ink.height)
+        let origin = center(first.ink)
+        for horizontal in [true, false] {
+            func offset(_ point: CGPoint, along amount: CGFloat, across side: CGFloat = 0) -> CGPoint {
+                CGPoint(x: point.x + (horizontal ? amount : side), y: point.y + (horizontal ? side : amount))
+            }
+            func measure(_ point: CGPoint) -> Glyph? {
+                let radius = (size + 7) / 2
+                let area = CGRect(x: point.x - radius, y: point.y - radius, width: 2 * radius, height: 2 * radius)
+                guard frame.contains(area), let mark = glyph(in: area, pixels: pixels),
+                      first.background.distance(to: mark.background) <= 0.11,
+                      !existing.contains(where: { obscures(mark.ink, observation: $0) }) else { return nil }
+                let midpoint = center(mark.ink)
+                let across = horizontal ? midpoint.y - point.y : midpoint.x - point.x
+                let extent = max(mark.ink.width, mark.ink.height)
+                return abs(across) <= 3 && (size * 0.70...size * 1.35).contains(extent) ? mark : nil
+            }
+            func sameBacking(_ a: Glyph, _ b: Glyph) -> Bool {
+                let midpoint = CGPoint(x: (a.ink.midX + b.ink.midX) / 2, y: (a.ink.midY + b.ink.midY) / 2)
+                func contrast(side: CGFloat) -> Double? {
+                    guard let inner = pixels.colour(at: offset(midpoint, along: 0, across: size * 0.67 * side)),
+                          let outer = pixels.colour(at: offset(midpoint, along: 0, across: size * 1.20 * side)),
+                          inner.distance(to: first.background) <= 0.10 else { return nil }
+                    return ((outer.r + outer.g + outer.b) - (inner.r + inner.g + inner.b)) / 3
+                }
+                guard let left = contrast(side: -1), let right = contrast(side: 1) else { return false }
+                return abs(left) >= 0.023 && abs(right) >= 0.023 && left.sign == right.sign
+            }
+            let pitches = stride(from: max(15, size * 1.48), through: min(48, size * 2.54), by: 2)
+            for direction: CGFloat in [-1, 1] {
+                for distance in pitches {
+                    guard !Task.isCancelled else { return [] }
+                    guard let second = measure(offset(origin, along: distance * direction)),
+                          sameBacking(first, second) else { continue }
+                    let next = center(second.ink)
+                    let pitch = horizontal ? next.x - origin.x : next.y - origin.y
+                    guard (size * 1.38...size * 2.65).contains(abs(pitch)) else { continue }
+                    var row = [first, second]
+                    for (seed, step) in [(first, -pitch), (second, pitch)] {
+                        var previous = seed
+                        for index in 1...2 {
+                            guard let mark = measure(offset(center(seed.ink), along: step * CGFloat(index))),
+                                  sameBacking(previous, mark) else { break }
+                            row.append(mark)
+                            previous = mark
+                        }
+                    }
+                    guard row.count >= 3 else { continue }
+                    return row.compactMap { mark in
+                        guard !existing.contains(where: {
+                            $0.visualCandidateRole != nil && $0.bounds.contains(center(mark.ink))
+                        }) else { return nil }
+                        return .init(role: .image, label: "", bounds: mark.bounds, evidenceRect: mark.ink,
+                                     visualCandidateRole: .button, glyphBounds: mark.ink, allowsVisualVerification: false)
+                    }
+                }
+            }
+        }
+        return []
+    }
+
+    /// A small fragment of a diagram can read as zeroes or little O's. A real numeric
+    /// caption can sit inside a border, but that border is excluded from this comparison.
+    static func isIconFragment(_ line: LiveScreenDetection.TextLine, inside cell: CGRect, pixels: LiveScreenPixels) -> Bool {
+        let token = line.text.filter { !$0.isWhitespace }
+        guard (1...3).contains(token.count), token.allSatisfy({ "0Oo".contains($0) }),
+              (17...44).contains(cell.width), (16...44).contains(cell.height),
+              (0.70...1.45).contains(cell.width / cell.height),
+              line.rect.width <= cell.width * 0.63, line.rect.height <= cell.height * 0.55 else { return false }
+        let inset = max(2.2, min(cell.width, cell.height) * 0.115)
+        let inside = cell.insetBy(dx: inset, dy: inset)
+        guard inside.intersects(line.rect) else { return false }
+        let caption = line.rect.insetBy(dx: -0.5, dy: -0.5)
+        let count = 16
+        let dx = inside.width / CGFloat(count), dy = inside.height / CGFloat(count)
+        var samples: [(point: CGPoint, color: LiveScreenPixels.Colour)] = []
+        for row in 2..<(count - 2) {
+            let y = inside.minY + (CGFloat(row) + 0.5) * dy
+            for column in 2..<(count - 2) {
+                let x = inside.minX + (CGFloat(column) + 0.5) * dx
+                let point = CGPoint(x: x, y: y)
+                if let color = pixels.colour(at: point) { samples.append((point, color)) }
+            }
+        }
+        guard samples.count == (count - 4) * (count - 4) else { return false }
+        // The modal field colour is more reliable than a corner, which may fall on a diagram line.
+        let surrounding = samples.filter { !caption.contains($0.point) }
+        let palette = surrounding.enumerated().compactMap { $0.offset.isMultiple(of: 4) ? $0.element.color : nil }
+        guard let base = palette.first(where: { color in
+            surrounding.lazy.filter { $0.color.distance(to: color) <= 0.065 }.prefix(surrounding.count / 2 + 1).count
+                > surrounding.count / 2
+        }) else { return false }
+        let ink = surrounding.filter { $0.color.distance(to: base) >= 0.18 }.map(\.point)
+        func spans(_ samples: [CGPoint], along axis: (CGPoint) -> CGFloat, length: CGFloat) -> Bool {
+            guard samples.count >= 4 else { return false }
+            let positions = samples.map(axis)
+            guard let first = positions.min(), let last = positions.max() else { return false }
+            return last - first >= length
+        }
+        let above = ink.filter { $0.y < caption.minY }, below = ink.filter { $0.y > caption.maxY }
+        let beside = ink.filter { $0.x < caption.minX || $0.x > caption.maxX }
+        return spans(above, along: \.x, length: inside.width * 0.42)
+            && spans(below, along: \.x, length: inside.width * 0.42)
+            && spans(beside, along: \.y, length: inside.height * 0.46)
     }
 
     private static func center(_ rect: CGRect) -> CGPoint { CGPoint(x: rect.midX, y: rect.midY) }

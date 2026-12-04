@@ -64,6 +64,21 @@ The final light canvas trial measured 117 ms from the checkbox state changing to
 verified that **Find nearby controls** kept the cursor and sent no input. On the final glyph trial, repeated
 requests sent one click apiece to the toolbar control and isolated magnifier. The decoration received no input.
 
+## Application keyboard and installer trials
+
+The canvas `--check keyboard` trial on macOS 27.2.1 published its first tree in 426 ms. One Tab reached the
+app and moved its focus and TurnOver’s reading cursor from Comment to Name. The fixture counted one Tab.
+
+An ARM64 Debian installer ran in a disposable QEMU Cocoa window with no disk or network. A probe linked to the
+production session used normal recognition navigation. Down selected the graphical installer entry, Up
+returned to the initial entry with its original reading ID, and Return opened the text-mode language screen.
+Independent window snapshots verified the moving menu highlight. The guest framebuffer showed the language
+screen after activation. OCR split some boot menu labels and read the highlighted English row as “En”.
+
+On a FreeDOS QEMU Cocoa window, the scanner recovered all 11 checkbox marks at 360 × 232 points. The first
+live pointer request reached QEMU and activated its normal mouse capture. A checkbox change through that host
+pointer route remains unverified.
+
 ## Inspect the drawing without opening a live window
 
 The fixture can also render its own view offscreen. Pass the resulting directory to the offline detector for role and geometry diagnostics.
@@ -79,4 +94,30 @@ app=$(Tools/screen-recognition/build-live-fixture.sh "$scratch")
 
 The second command runs the bounded live detail pass and reports its combined time with the initial scan. The last command adds the accurate OCR experiment used for offline comparison. In the live session the first tree is available while fast OCR rereads selected regions in the background.
 
-The offscreen frames include a letterboxed guest surface in each appearance. The offline command has no popup context, so the open-menu frames show what ordinary detection can find before the live session supplies the opener. The live trial checks capture, navigation and control actions. The hardware keyboard tap, braille display and VoiceOver handover still need an installed-app trial.
+The offscreen frames include a letterboxed guest surface in each appearance. The offline command has no popup context, so the open-menu frames show what ordinary detection can find before the live session supplies the opener. The live fixture checks capture, navigation and control actions.
+
+## Exercise the signed reader in a real window
+
+Use the separate signed TurnOver Developer app with its macOS permissions and VoiceOver keyboard style. Open a
+public sample in a disposable copy or profile of the app you are testing. Save the original reader and foreground
+state. Capture the target window before the trial and record its PID, window ID and visible state.
+
+```sh
+trial=$(mktemp -d "${TMPDIR%/}/turnover-real-window.XXXXXXXX")
+xcrun swiftc -parse-as-library -swift-version 6 Tools/screen-recognition/RealWindowKeys.swift \
+  -o "$trial/real-window-keys"
+"$trial/real-window-keys" --list "$pid"
+"$trial/real-window-keys" "$pid" "$window" recognize
+```
+
+The helper posts the same Command-Control-Comma, E keys a user presses. Wait for the live recognition announcement
+before using `next`, `previous` or `inspect`. Inspect uses Command-Control-Comma, O. Use `activate` after confirming the
+reading cursor is on the intended control and that the sample action is reversible. For a slider, `interact`
+starts adjustment, `left` or `right` changes its value, and `stop-interaction` returns to reading. In a text-mode
+checklist, `up` and `down` move a recognised highlight, and `space` toggles the focused choice. The helper checks the
+foreground PID and front window for every command. Close recognition with `recognize` again and restore the
+original foreground and reader.
+
+Keep the TurnOver log alongside independent before and after captures or an app state receipt. The log can
+confirm the normal command path while keeping visually recognised item speech private. A recognised glyph,
+hover response, or successful key dispatch alone cannot establish that the app changed state.

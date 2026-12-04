@@ -121,7 +121,7 @@ final class LiveScreenTrial {
         let mode = try ledger().mode
         let checks = mode == "glyphs" ? ["glyph-toolbar"] :
             ["checkbox"] + (mode == "canvas" ? [] : ["native"]) +
-            (mode == "native" ? [] : ["popup", "list", "radio", "volume", "balance", "inspection", "editing", "resize"]) + ["window"]
+            (mode == "native" ? [] : ["popup", "list", "radio", "volume", "balance", "inspection", "editing", "keyboard", "resize"]) + ["window"]
         if let selected, !checks.contains(selected) {
             throw Failure("Available checks in \(mode): \(checks.joined(separator: ", ")).")
         }
@@ -129,6 +129,9 @@ final class LiveScreenTrial {
         session.toggle()
         try await until("Initial recognition") { self.navigation.isReading }
         timing("Initial live tree available", since: started)
+        if mode != "glyphs" {
+            try await until("The first checkbox is available") { self.node("Preview", .checkBox) != nil }
+        }
         for check in checks where selected == nil || check == selected {
             switch check {
             case "checkbox": try await checkCheckbox()
@@ -140,6 +143,7 @@ final class LiveScreenTrial {
             case "balance": try await checkSlider("Balance", value: nil)
             case "inspection": try await checkInspection()
             case "editing": try await checkEditing()
+            case "keyboard": try await checkApplicationKeyboard()
             case "resize": try await checkResize()
             case "window": try await checkWindowSwitch()
             case "glyph-toolbar": try await checkGlyphToolbar()
@@ -445,6 +449,38 @@ final class LiveScreenTrial {
         print("PASS focus was verified and retired, typing reached only its field.")
     }
 
+    private func checkApplicationKeyboard() async throws {
+        try await command("focusOther", window: "primary")
+        guard let tab = KeyboardGesture(identifier: "kb:tab") else { throw Failure("Could not create Tab.") }
+        let before = try ledger().events.last?.sequence ?? 0
+        let oldPoster = KeyboardGesture.poster
+        let pid = self.pid
+        KeyboardGesture.poster = { key in
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+            for down in [true, false] {
+                guard let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(key.keyCode), keyDown: down) else { continue }
+                event.flags = key.flags
+                event.postToPid(pid)
+            }
+        }
+        defer {
+            navigation.useApplicationKeyboard(false)
+            KeyboardGesture.poster = oldPoster
+        }
+        let origin = try focus("Comment", .editableText)
+        navigation.useApplicationKeyboard(true)
+        guard navigation.currentID == origin.id, navigation.queuePlainKey(tab) else {
+            throw Failure("TurnOver did not take Tab in application keyboard navigation.")
+        }
+        try await until("The application handled Tab and the reader followed its visual focus") {
+            guard let name = self.node("Name", .editableText) else { return false }
+            return try self.primaryState().focus == "name" && self.navigation.currentID == name.id
+        }
+        let keys = try ledger().events.filter { $0.sequence > before && $0.window == "primary" && $0.kind == "tab" }
+        guard keys.count == 1 else { throw Failure("The fixture did not receive exactly one Tab.") }
+        print("PASS one application Tab moved both the app focus and the reading cursor.")
+    }
+
     private func checkResize() async throws {
         let target = try focus("Preview", .checkBox)
         let original = try primaryWindow()
@@ -533,6 +569,12 @@ final class LiveScreenTrial {
         let after = try ledger().events.filter { $0.control == "preview" }.count
         guard after == before else { throw Failure("A stale action reached a control after the window switch.") }
         print("PASS no stale click reached the same-process replacement window.")
+        try await command("front", window: "primary")
+        try await until("The original window recovered its reading cursor") {
+            guard let preview = self.node("Preview", .checkBox) else { return false }
+            return self.navigation.currentID == preview.id && preview.id != old.id
+        }
+        print("PASS the original window restores its reading place with a fresh target identity.")
     }
 
     private func command(_ operation: String, window: String) async throws {

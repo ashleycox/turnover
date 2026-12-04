@@ -5394,6 +5394,9 @@
         }
       }
     },
+    "Application keyboard navigation" : {
+      "comment" : "The app handles its own navigation keys"
+    },
     "Applications" : {
       "localizations" : {
         "ru" : {
@@ -19006,6 +19009,9 @@
         }
       }
     },
+    "Reading the window" : {
+      "comment" : "Live screen recognition is preparing its first results"
+    },
     "Reads Claude's latest reply" : {
       "comment" : "A command, as the key list and keyboard help say it",
       "localizations" : {
@@ -21796,6 +21802,9 @@
           }
         }
       }
+    },
+    "Screen recognition navigation" : {
+      "comment" : "Navigation keys move the live reading cursor"
     },
     "Scrolls the area the VoiceOver cursor is in: arrows, Page Up and Page Down, Shift Page Up and Down to the top and bottom; Escape stops (VO-Shift-S)" : {
       "comment" : "A command, as the key list and keyboard help say it",
@@ -28754,6 +28763,9 @@
     "Use Up or Down to highlight the choice before activating it." : {
       "comment" : "The recognised menu item can only activate when the application highlights it"
     },
+    "Use application keyboard navigation" : {
+      "comment" : "Follows the app's own keyboard focus"
+    },
     "Use in %@" : {
 
     },
@@ -28806,6 +28818,9 @@
           }
         }
       }
+    },
+    "Use screen recognition navigation" : {
+      "comment" : "Uses the reading cursor for navigation keys"
     },
     "Use the default order in %@ again" : {
       "localizations" : {

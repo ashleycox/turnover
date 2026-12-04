@@ -7,7 +7,8 @@ nonisolated package enum LiveScreenPointerEvidence {
     static func hasPeer(_ target: LiveScreenObservation, among items: [LiveScreenObservation]) -> Bool {
         let a = target.bounds
         return items.contains { item in
-            guard item.bounds != a, item.role == .button || item.visualCandidateRole == .button else { return false }
+            guard item.bounds != a,
+                  item.role == .button || (item.visualCandidateRole == .button && item.allowsVisualVerification) else { return false }
             return LiveScreenGlyphCandidates.areAlignedPeers(a, item.bounds)
         }
     }

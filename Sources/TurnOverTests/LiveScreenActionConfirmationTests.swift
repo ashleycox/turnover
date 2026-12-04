@@ -3,6 +3,26 @@ import CoreGraphics
 import TurnOverCore
 
 func liveScreenActionConfirmationTests() {
+    test("live screen action: dispatch alone and OCR churn cannot confirm button activation") {
+        func candidate(_ role: Role, _ label: String, at y: CGFloat, interactive: Bool = true) -> LiveScreenTree.Candidate {
+            let bounds = CGRect(x: 10, y: y, width: 80, height: 20)
+            return .init(observation: .init(role: role, label: label, bounds: bounds,
+                                           hitRect: interactive ? bounds : nil), surface: 1)
+        }
+        let button = candidate(.button, "Options", at: 10)
+        var nextID: UInt64 = 0
+        let previous = LiveScreenTree.update([], with: [button], nextID: &nextID)
+        let anchor = previous[0]
+        check(!LiveScreenActionConfirmation.observed(.activate, from: anchor, to: anchor), "the original control is unchanged")
+        let text = LiveScreenTree.update(previous, with: [button, candidate(.staticText, "Unrelated redraw", at: 40, interactive: false),
+                                                          candidate(.staticText, "Heading", at: 70, interactive: false)], nextID: &nextID)
+        check(!LiveScreenActionConfirmation.activationEffect(of: anchor, before: previous, after: text), "only static text changed")
+        let opened = LiveScreenTree.update(previous, with: [button, candidate(.checkBox, "Use preview", at: 40),
+                                                            candidate(.button, "Done", at: 70)], nextID: &nextID)
+        check(LiveScreenActionConfirmation.activationEffect(of: anchor, before: previous, after: opened),
+              "the newly visible panel has two independently actionable controls")
+    }
+
     test("live screen action: checkbox feedback requires an observed mark and remaining chrome") {
         let frame = CGRect(x: -50, y: 20, width: 70, height: 48)
         let mark = CGRect(x: -27, y: 35, width: 18, height: 18)

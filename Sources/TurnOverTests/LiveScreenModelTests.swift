@@ -102,14 +102,19 @@ func liveScreenModelTests() {
         check(LiveScreenWindow.receives(point, window: 2, in: [newer, window]), "the point belongs to the window in front")
     }
 
-    test("live screen: the Dock container does not hide the window while a real panel blocks it") {
+    test("live screen: passive display containers do not hide the window while a real panel blocks it") {
         let bounds = CGRect(x: 0, y: 0, width: 900, height: 600)
-        let dock = LiveScreenWindow(id: 2, pid: 70, bounds: bounds, layer: 20, isDockContainer: true)
-        let panel = LiveScreenWindow(id: 3, pid: 70, bounds: CGRect(x: 90, y: 90, width: 90, height: 90), layer: 20)
+        let panelBounds = CGRect(x: 90, y: 90, width: 90, height: 90)
+        let dock = LiveScreenWindow(id: 2, pid: 70, bounds: bounds, layer: 20, isDisplayContainer: true)
+        let panel = LiveScreenWindow(id: 3, pid: 70, bounds: panelBounds, layer: 20)
+        let notificationContainer = LiveScreenWindow(id: 4, pid: 81, bounds: bounds, layer: 23, isDisplayContainer: true)
+        let notification = LiveScreenWindow(id: 5, pid: 81, bounds: panelBounds, layer: 23)
         let target = LiveScreenWindow(id: 1, pid: 80, bounds: bounds, layer: 0)
         let point = CGPoint(x: 100, y: 100)
-        check(LiveScreenWindow.receives(point, window: 1, in: [dock, target]), "passive Dock container")
+        check(LiveScreenWindow.receives(point, window: 1, in: [notificationContainer, dock, target]), "passive containers")
         check(!LiveScreenWindow.receives(point, window: 1, in: [dock, panel, target]), "the Dock panel still gets the click")
+        check(!LiveScreenWindow.receives(point, window: 1, in: [notificationContainer, notification, dock, target]),
+              "the real notification still gets the click")
     }
 
     test("live screen: WindowServer's cursor surface leaves the control below it usable") {

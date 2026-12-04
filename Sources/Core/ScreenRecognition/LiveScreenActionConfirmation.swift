@@ -35,7 +35,6 @@ nonisolated package enum LiveScreenActionConfirmation {
     package static func observed(_ action: LiveScreenAction, from before: LiveScreenNode, to after: LiveScreenNode?) -> Bool {
         switch action {
         case .activate:
-            if [.button, .link, .tab].contains(before.role) { return true }   // the control need not change state
             guard ![.popUpButton, .menuButton, .comboBox, .dropDownList].contains(before.role),
                   let after, after.id == before.id else { return false }
             if let checked = after.state.isChecked, checked != before.state.isChecked { return true }
@@ -62,6 +61,23 @@ nonisolated package enum LiveScreenActionConfirmation {
         case .select(extend: true), .extendSelectionWithControl, .edit, .dismissPopup, .moveChoice:
             return false   // the session also needs the selection group, keyboard focus or popup surface
         }
+    }
+
+    /// Track changes to settings and structure after dispatch. Unknown OCR or a collection
+    /// of changed icon proposals is insufficient to establish that the interface changed.
+    package static func activationEffect(of anchor: LiveScreenNode, before: [LiveScreenNode], after: [LiveScreenNode]) -> Bool {
+        if observed(.activate, from: anchor, to: after.first(where: { $0.id == anchor.id })) { return true }
+        let old = Dictionary(uniqueKeysWithValues: before.map { ($0.id, $0) })
+        let interactive = after.filter {
+            $0.native != nil || $0.observation.hitRect != nil || $0.isKeyboardChoice
+        }
+        if interactive.contains(where: { item in
+            guard let prior = old[item.id], [.tab, .radioButton, .listItem, .tableRow, .menuItem].contains(item.role) else { return false }
+            return item.state.isSelected == true && prior.state.isSelected == false
+        }) { return true }
+        return interactive.filter { item in
+            old[item.id] == nil && item.canActivate && item.label.contains(where: \.isLetter)
+        }.count >= 2
     }
 
     /// A visual value can appear, disappear or be read differently as the thumb redraws.

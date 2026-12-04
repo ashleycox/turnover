@@ -16,6 +16,7 @@ package final class LiveScreenNavigation {
     private var adjustingID: UInt64?
     private var sessionGeneration = 0
     private var inspection: Task<Void, Never>?
+    package private(set) var usesApplicationKeyboard = false
     private unowned let session: LiveScreenSession
 
     init(session: LiveScreenSession) { self.session = session }
@@ -38,11 +39,11 @@ package final class LiveScreenNavigation {
     }
 
     package func didPublish(previous: [LiveScreenNode], keeping choice: KeyboardChoiceAnchor? = nil,
-                            followKeyboardHighlight: Bool = true) {
+                            restoring restoredID: UInt64? = nil, followKeyboardHighlight: Bool = true) {
         let former = previous.first { $0.id == currentID }
         let oldPopup = popupID
         popupID = session.popupOpenerID
-        currentID = Self.cursorAfterPublish(currentID, oldPopup: oldPopup, popup: popupID, previous: previous,
+        currentID = Self.cursorAfterPublish(restoredID ?? currentID, oldPopup: oldPopup, popup: popupID, previous: previous,
                                             nodes: nodes, keeping: choice, followKeyboardHighlight: followKeyboardHighlight)
         if let adjustingID, currentID != adjustingID { self.adjustingID = nil }
         guard editingID == nil, session.isCurrentWindow else { return }
@@ -85,6 +86,7 @@ package final class LiveScreenNavigation {
         popupID = nil
         editingID = nil
         adjustingID = nil
+        usesApplicationKeyboard = false
         ArrowQuickNav.updateApplicability()
         Speech.cancel(source: "live screen recognition")
         Braille.refreshSoon()
@@ -163,6 +165,25 @@ package final class LiveScreenNavigation {
         return nodes.first?.id
     }
 
+    /// Returning to a window can create fresh node IDs. This recovers the reading cursor only.
+    package static func returnedCursor(_ item: LiveScreenNode, from oldBounds: CGRect, to newBounds: CGRect,
+                                       in nodes: [LiveScreenNode]) -> UInt64? {
+        guard oldBounds.width > 0, oldBounds.height > 0, newBounds.width > 0, newBounds.height > 0 else { return nil }
+        let matches = nodes.filter {
+            $0.surface == item.surface && $0.role == item.role && $0.label == item.label
+        }
+        let translated = CGPoint(x: newBounds.minX + item.bounds.midX - oldBounds.minX,
+                                 y: newBounds.minY + item.bounds.midY - oldBounds.minY)
+        let scaled = CGPoint(x: newBounds.minX + (item.bounds.midX - oldBounds.minX) * newBounds.width / oldBounds.width,
+                             y: newBounds.minY + (item.bounds.midY - oldBounds.minY) * newBounds.height / oldBounds.height)
+        let nearby = matches.filter {
+            min(hypot($0.bounds.midX - translated.x, $0.bounds.midY - translated.y),
+                hypot($0.bounds.midX - scaled.x, $0.bounds.midY - scaled.y)) <= 12
+        }
+        if nearby.count == 1 { return nearby.first?.id }
+        return !item.label.isEmpty && matches.count == 1 ? matches.first?.id : nil
+    }
+
     /// A pop-up is an active branch of the same tree. Navigation within it uses only its visible children.
     package static func descendants(in nodes: [LiveScreenNode], of root: UInt64?) -> [LiveScreenNode] {
         guard let root else { return nodes }
@@ -180,6 +201,27 @@ package final class LiveScreenNavigation {
         if adjustingID != item.id { adjustingID = nil }
         currentID = item.id
         report(item)
+    }
+
+    package func useApplicationKeyboard(_ enabled: Bool) {
+        guard isReading else { return }
+        setApplicationKeyboard(enabled)
+        speak([enabled
+            ? String(localized: "Application keyboard navigation", comment: "The app handles its own navigation keys")
+            : String(localized: "Screen recognition navigation", comment: "Navigation keys move the live reading cursor")])
+        if enabled { session.refreshApplicationFocus() }
+    }
+
+    func setApplicationKeyboard(_ enabled: Bool) {
+        usesApplicationKeyboard = enabled
+        adjustingID = nil
+        if !enabled { session.cancelApplicationFocus() }
+    }
+
+    func followApplicationFocus(_ id: UInt64) {
+        guard usesApplicationKeyboard, isReading, id != currentID,
+              let item = activeItems.first(where: { $0.id == id }) else { return }
+        focus(item)
     }
 
     private var activeItems: [LiveScreenNode] { Self.descendants(in: nodes, of: popupID) }
@@ -448,7 +490,14 @@ package final class LiveScreenNavigation {
                 self.session.perform(action, on: id)
             })
         }
-        var tools = [inspect]
+        let keyboard = MenuItem(verbatim: usesApplicationKeyboard
+            ? String(localized: "Use screen recognition navigation", comment: "Uses the reading cursor for navigation keys")
+            : String(localized: "Use application keyboard navigation", comment: "Follows the app's own keyboard focus"),
+            .action { [weak self] in
+                guard let self, self.currentID == id else { return }
+                self.useApplicationKeyboard(!self.usesApplicationKeyboard)
+            })
+        var tools = [inspect, keyboard]
         if popupID == nil, current.role != .passwordEdit, !current.isKeyboardChoice { tools.append(scan) }
         if LiveScreenIconLabels.canDescribe(current.observation) {
             tools.append(MenuItem(verbatim: String(localized: "Describe icon", comment: "Asks for an on-device icon description"),
@@ -530,7 +579,7 @@ package final class LiveScreenNavigation {
 
     private enum PlainCommand {
         case activation(UInt64), extendSelection(UInt64), adjust(Bool, target: UInt64), radioStep(Bool, from: UInt64)
-        case choiceStep(Bool, from: UInt64), nextTabStop(Bool), popupStep(Bool), popupEdge(Bool), leaveEditAndTab, stop, held
+        case choiceStep(Bool, from: UInt64), nextTabStop(Bool), popupStep(Bool), popupEdge(Bool), leaveEditAndTab, applicationKey, stop, held
     }
 
     /// Use the same queue as object commands. InputManager's queued speech cancellation runs before a
@@ -558,14 +607,21 @@ package final class LiveScreenNavigation {
             if session.isWaitingForEditing, gesture.isTypingKeyForCaretFocus || key == "enter" || key == "numpadEnter" { return .held }
             return nil
         }
+        if usesApplicationKeyboard {
+            guard ["tab", "space", "enter", "numpadEnter", "leftArrow", "downArrow", "rightArrow", "upArrow",
+                   "home", "end", "escape"].contains(key), session.isCurrentWindow else { return nil }
+            if gesture.isRepeat, ["space", "enter", "numpadEnter"].contains(key) { return .held }
+            return .applicationKey
+        }
         if session.isCurrentWindow, session.isWaitingForKeyboardChoice, gesture.modifiers.isEmpty,
            ["upArrow", "downArrow", "space", "enter", "numpadEnter"].contains(key) { return .held }
+        if key == "tab", !isReading, session.isCurrentWindow { return .applicationKey }
         guard ["tab", "space", "enter", "numpadEnter", "leftArrow", "downArrow", "rightArrow", "upArrow", "home", "end", "escape"].contains(key),
               isReading else { return nil }
         // Text-mode checklists can use Tab to leave the list and Enter to submit the form.
         if current?.observation.keyboardChoiceUsesSpace == true,
            key == "tab" || key == "enter" || key == "numpadEnter" { return nil }
-        if key == "tab" { return tabStops.isEmpty ? nil : .nextTabStop(gesture.modifiers.isEmpty) }
+        if key == "tab" { return tabStops.isEmpty && popupID == nil ? .applicationKey : .nextTabStop(gesture.modifiers.isEmpty) }
         if key == "space", gesture.modifiers == .shift, let current, Self.isTabStop(current), extensionSupport(for: current) != .unavailable {
             return gesture.isRepeat ? .held : .extendSelection(current.id)
         }
@@ -614,6 +670,18 @@ package final class LiveScreenNavigation {
         case .leaveEditAndTab:
             session.finishEditing()
             gesture.send()
+        case .applicationKey:
+            if !usesApplicationKeyboard {
+                guard gesture.keyName == "tab" else { return }
+                let stops = tabStops
+                if isReading, !stops.isEmpty {
+                    move(in: stops, forward: gesture.modifiers.isEmpty, wrap: true)
+                    return
+                }
+                guard popupID == nil else { return }
+                setApplicationKeyboard(true)
+            }
+            session.sendApplicationKey(gesture)
         case .stop: _ = stopInteracting()
         case .held: break
         }
@@ -629,7 +697,8 @@ package final class LiveScreenNavigation {
     }
 
     private static func isTabStop(_ item: LiveScreenNode) -> Bool {
-        (item.canActivate || (item.role == .image && item.observation.visualCandidateRole == .button)) &&
+        (item.canActivate || (item.role == .image && item.observation.visualCandidateRole == .button &&
+                                item.observation.allowsVisualVerification)) &&
             item.state.isEnabled != false && item.role != .passwordEdit
     }
 

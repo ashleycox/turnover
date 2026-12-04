@@ -29,8 +29,10 @@ nonisolated enum LiveScreenTextToggles {
     static func choices(lines: [LiveScreenDetection.TextLine], labels: [LiveScreenDetection.TextLine],
                         pixels: LiveScreenPixels, frame: CGRect) -> [Choice] {
         let source = Array((labels.isEmpty ? lines : labels).prefix(200))
+        // The same bitmap glyph can occupy fewer screen points on a denser capture.
+        let pointPerSample = min(1, pixels.sampleSpacing)
         let seeds: [Seed] = source.compactMap { line in
-            guard (6...50).contains(line.rect.height), bracketPrefix(in: line.text) != nil else { return nil }
+            guard (6 * pointPerSample...50).contains(line.rect.height), bracketPrefix(in: line.text) != nil else { return nil }
             return Seed(x: line.rect.minX, height: line.rect.height)
         }
         guard seeds.count >= 3, let best = seeds.max(by: { a, b in
@@ -88,7 +90,7 @@ nonisolated enum LiveScreenTextToggles {
         let top = max(frame.minY, first.brackets.minY - height * 0.25)
         let bottom = min(frame.maxY, last.brackets.maxY + height * 0.30)
         guard right - left >= height, bottom > top else { return }
-        let scale = min(2.8, max(0.65, 23 / height))
+        let scale = min(2.8 / min(1, pixels.sampleSpacing), max(0.65, 23 / height))
         let width = Int((right - left) * scale), rows = Int((bottom - top) * scale)
         guard width >= 18, rows >= 22, width * rows <= 465_000 else { return }
         var bytes = [UInt8](repeating: 255, count: width * rows)

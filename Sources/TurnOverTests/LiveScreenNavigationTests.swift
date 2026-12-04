@@ -27,6 +27,60 @@ func liveScreenNavigationTests() {
         expect(LiveScreenNavigation.anchor(after[1].id, from: after, in: without), without[2].id)
     }
 
+    test("live screen navigation: returning from a sheet finds the current control without reviving its old ID") {
+        var nextID: UInt64 = 0
+        let frame = CGRect(x: 0, y: 0, width: 500, height: 300)
+        let before = LiveScreenTree.update([], with: [candidate("More options", x: 10, y: 65)], nextID: &nextID)[0]
+        let otherWindow = candidate("More options", x: 50, y: 105, surface: 2)
+        let near = candidate("More options", x: 50, y: 105)
+        let far = candidate("More options", x: 200, y: 165)
+        let moved = frame.offsetBy(dx: 40, dy: 40)
+        let returned = LiveScreenTree.update([], with: [otherWindow, near, far], nextID: &nextID)
+        expect(LiveScreenNavigation.returnedCursor(before, from: frame, to: moved, in: returned), returned[1].id)
+        check(returned[1].id != before.id, "the saved cursor cannot revive an earlier action target")
+        let ambiguous = LiveScreenTree.update([], with: [near, candidate("More options", x: 55, y: 105)], nextID: &nextID)
+        expect(LiveScreenNavigation.returnedCursor(before, from: frame, to: moved, in: ambiguous), nil)
+    }
+
+    test("live screen navigation: application keys follow a newly drawn unique focus outline across backing scales") {
+        let frame = CGRect(x: -60, y: 20, width: 240, height: 100)
+        let fields = [CGRect(x: -32, y: 45, width: 56, height: 25),
+                      CGRect(x: 57, y: 45, width: 56, height: 25)]
+        func picture(scale: CGFloat, outlines: Set<Int>, movedLabel: Bool = false) -> CGImage? {
+            guard let context = CGContext(data: nil, width: Int(frame.width * scale), height: Int(frame.height * scale),
+                                          bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            context.scaleBy(x: scale, y: scale)
+            context.translateBy(x: -frame.minX, y: frame.maxY)
+            context.scaleBy(x: 1, y: -1)
+            context.setFillColor(gray: 0.96, alpha: 1)
+            context.fill(frame)
+            for (index, field) in fields.enumerated() {
+                context.setFillColor(gray: movedLabel && index == 1 ? 0.54 : 0.90, alpha: 1)
+                context.fill(field)
+                if outlines.contains(index) {
+                    context.setStrokeColor(red: 0.15, green: 0.39, blue: 0.88, alpha: 1)
+                    context.setLineWidth(2)
+                    context.stroke(field.insetBy(dx: -1, dy: -1))
+                }
+            }
+            return context.makeImage()
+        }
+        for scale in [CGFloat(1), 1.5, 2] {
+            func focused(from old: Set<Int>, to new: Set<Int>, movedLabel: Bool = false) -> Int? {
+                guard let before = picture(scale: scale, outlines: old),
+                      let after = picture(scale: scale, outlines: new, movedLabel: movedLabel) else { return nil }
+                return LiveScreenFocusEvidence.newlyFocused(in: fields, before: before, beforeBounds: frame,
+                                                             after: after, afterBounds: frame)
+            }
+            expect(focused(from: [0], to: [1]), 1)
+            expect(focused(from: [0], to: []), nil)
+            expect(focused(from: [0], to: [0]), nil)
+            expect(focused(from: [], to: [0, 1]), nil)
+            expect(focused(from: [], to: [1], movedLabel: true), nil)
+        }
+    }
+
     test("live screen navigation: a popup opens to its selected option, tracks insertions and returns to its opener") {
         let opener = candidate("Size", role: .popUpButton, y: 10, key: "opener")
         let popup = candidate("Options", role: .popupMenu, y: 45, key: "menu", parent: "opener")

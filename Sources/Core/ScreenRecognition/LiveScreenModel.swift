@@ -70,12 +70,17 @@ nonisolated package struct LiveScreenObservation: Sendable, Equatable {
     package var visualCandidateRole: Role? = nil
     /// A recognisable symbol or separate enclosure can support a deliberate hover check.
     package var hasIndependentShapeEvidence: Bool = false
+    /// Pixel-verified icon ink. The containing observation can describe a larger visual cell.
+    package var glyphBounds: CGRect? = nil
+    /// Layout-only hints can be read and reconciled with native controls without inviting pointer input.
+    package var allowsVisualVerification: Bool = true
 
     package init(role: Role, label: String, bounds: CGRect, hitRect: CGRect? = nil,
                  state: LiveScreenState = .init(), value: LiveScreenValue? = nil, key: String? = nil,
                  parentKey: String? = nil, slider: LiveScreenSlider? = nil, multiSelect: Bool? = nil,
                  evidenceRect: CGRect? = nil, keyboardChoiceUsesSpace: Bool = false, keyboardChoiceIndex: Int? = nil,
-                 visualCandidateRole: Role? = nil, hasIndependentShapeEvidence: Bool = false) {
+                 visualCandidateRole: Role? = nil, hasIndependentShapeEvidence: Bool = false,
+                 glyphBounds: CGRect? = nil, allowsVisualVerification: Bool = true) {
         self.role = role
         self.label = label
         self.bounds = bounds
@@ -91,6 +96,8 @@ nonisolated package struct LiveScreenObservation: Sendable, Equatable {
         self.keyboardChoiceIndex = keyboardChoiceIndex
         self.visualCandidateRole = visualCandidateRole
         self.hasIndependentShapeEvidence = hasIndependentShapeEvidence
+        self.glyphBounds = glyphBounds
+        self.allowsVisualVerification = allowsVisualVerification
     }
 }
 

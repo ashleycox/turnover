@@ -25,6 +25,45 @@ nonisolated enum LiveScreenChoiceGlyphs {
         return (glyph, String(pieces[1]), caption)
     }
 
+    /// A quiet square can be transcribed as one or two short tokens. Drop only
+    /// the words whose measured bounds coincide with the closed checkbox.
+    static func atLeadingSquare(of line: LiveScreenDetection.TextLine, in pixels: LiveScreenPixels)
+        -> (glyph: Glyph, label: String, rect: CGRect)? {
+        let words = line.text.split(whereSeparator: \.isWhitespace)
+        guard line.initialWords.count >= 2, line.initialWords.count <= words.count else { return nil }
+        for index in 1..<line.initialWords.count {
+            let first = line.initialWords.prefix(index).reduce(CGRect.null) { $0.union($1) }
+            let next = line.initialWords[index]
+            let height = line.rect.height
+            let gap = next.minX - first.maxX
+            guard words.prefix(index).joined().count <= 4, words[index].first?.isLetter == true,
+                  (height * 0.63...height * 1.70).contains(first.width),
+                  (height * 0.16...height * 0.75).contains(gap) else { continue }
+            let caption = CGRect(x: next.minX, y: line.rect.minY, width: line.rect.maxX - next.minX, height: height)
+            guard let glyph = beside(caption, in: pixels), !glyph.round,
+                  abs(glyph.rect.minX - first.minX) <= height * 0.24,
+                  abs(glyph.rect.maxX - first.maxX) <= height * 0.24,
+                  abs(glyph.rect.midY - first.midY) <= height * 0.23 else { continue }
+            return (glyph, String(line.text[words[index].startIndex...]), caption)
+        }
+        return nil
+    }
+
+    static func rereadSquare(_ glyph: Glyph, beside caption: CGRect, image: CGImage, frame: CGRect) -> Glyph? {
+        guard !Task.isCancelled,
+              let transform = LiveScreenPixelTransform(pixels: CGRect(x: 0, y: 0, width: image.width, height: image.height),
+                                                       points: frame) else { return nil }
+        let h = caption.height
+        let search = CGRect(x: caption.minX - min(48, h * 4.5), y: caption.midY - h * 1.6,
+                            width: min(48, h * 4.5) + h, height: h * 3.2)
+        guard let area = transform.pixelCrop(forScreenRect: search), let image = image.cropping(to: area),
+              let pixels = LiveScreenPixels(image: image, frame: transform.screenRect(forPixels: area)),
+              let native = beside(caption, in: pixels), !native.round, native.isChecked != nil,
+              abs(native.rect.midX - glyph.rect.midX) <= h * 0.14,
+              abs(native.rect.midY - glyph.rect.midY) <= h * 0.14 else { return nil }
+        return native
+    }
+
     /// Recover one adjacent label only when its pixels show the complementary radio state.
     static func rereadSibling(of glyph: Glyph, in pixels: LiveScreenPixels, image: CGImage,
                               frame: CGRect, excluding known: [CGRect],

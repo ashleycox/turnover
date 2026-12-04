@@ -54,11 +54,13 @@ func liveScreenTextChoiceTests() {
     }
 
     let toggleFrame = CGRect(x: 0, y: 0, width: 250, height: 145)
-    let bracketLines: [LiveScreenDetection.TextLine] = [
-        .init("Ixl Show latency", CGRect(x: 32, y: 33, width: 130, height: 14)),
-        .init("I l Keep history", CGRect(x: 32, y: 55, width: 130, height: 14)),
-        .init("Ixl Play sound", CGRect(x: 32, y: 77, width: 120, height: 14))
-    ]
+    func bracketLines(transform: (CGRect) -> CGRect = { $0 }) -> [LiveScreenDetection.TextLine] {
+        [
+            .init("Ixl Show latency", transform(CGRect(x: 32, y: 33, width: 130, height: 14))),
+            .init("I l Keep history", transform(CGRect(x: 32, y: 55, width: 130, height: 14))),
+            .init("Ixl Play sound", transform(CGRect(x: 32, y: 77, width: 120, height: 14)))
+        ]
+    }
 
     enum DialogChrome {
         case none, panel, oneButton, twoButtons
@@ -113,7 +115,7 @@ func liveScreenTextChoiceTests() {
     func readBrackets(focused: Int?, checked: [Bool], drawBrackets: Bool = true,
                       chrome: DialogChrome = .none) throws -> [LiveScreenObservation] {
         let image = try bracketFixture(focused: focused, checked: checked, drawBrackets: drawBrackets, chrome: chrome)
-        return LiveScreenDetection.classify(lines: bracketLines, contours: [], pixels: image, frame: toggleFrame)
+        return LiveScreenDetection.classify(lines: bracketLines(), contours: [], pixels: image, frame: toggleFrame)
             .filter { $0.role == .checkBox }.sorted { $0.bounds.midY < $1.bounds.midY }
     }
 
@@ -156,6 +158,27 @@ func liveScreenTextChoiceTests() {
                   "the click target is centered on the visible mark")
             check((row.hitRect?.maxX ?? 200) < 62, "the target excludes the label and adjacent rows")
             check(row.keyboardChoiceIndex == nil, "the modal chrome supplies no keyboard highlight")
+        }
+    }
+
+    test("live screen text checkboxes: dense bitmap capture preserves the same pointer targets in fewer points") {
+        let states = [true, false, true]
+        let image = try bracketFixture(focused: nil, checked: states, chrome: .twoButtons)
+        let origin = CGPoint(x: -60, y: 31)
+        func screenRect(_ rect: CGRect) -> CGRect {
+            CGRect(x: origin.x + rect.minX / 3, y: origin.y + rect.minY / 3,
+                   width: rect.width / 3, height: rect.height / 3)
+        }
+        let lines = bracketLines(transform: screenRect)
+        let rows = LiveScreenDetection.classify(lines: lines, contours: [], pixels: image, frame: screenRect(toggleFrame))
+            .filter { $0.role == .checkBox }.sorted { $0.bounds.midY < $1.bounds.midY }
+        expect(rows.map(\.state.isChecked), states.map(Optional.some))
+        expect(rows.map(\.label), ["Show latency", "Keep history", "Play sound"])
+        expect(rows.compactMap(\.hitRect).count, 3)
+        for (index, row) in rows.enumerated() {
+            let point = CGPoint(x: origin.x + 46.0 / 3, y: origin.y + CGFloat(40 + index * 22) / 3)
+            check(row.hitRect?.contains(point) == true, "keep the hit target in screen points")
+            check(row.keyboardChoiceIndex == nil, "resolution cannot provide missing keyboard focus")
         }
     }
 }

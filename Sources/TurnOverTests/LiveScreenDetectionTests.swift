@@ -131,6 +131,35 @@ func liveScreenDetectionTests() {
         check(result.allSatisfy { $0.hitRect == nil }, "a decorative mark can also have an enclosure")
     }
 
+    test("live screen detection: a numeric fragment inside a diagram does not become the name of a button") {
+        let diagram = rect(24, 28, 25, 25), numeric = rect(85, 28, 25, 25)
+        let fragment = rect(28, 39, 11, 6), caption = rect(92, 38, 11, 7)
+        let image = pixels { context in
+            context.setStrokeColor(gray: 0.12, alpha: 1)
+            context.setLineWidth(1.3)
+            context.stroke(diagram)
+            context.stroke(numeric)
+            context.setFillColor(gray: 0.12, alpha: 1)
+            context.fill(rect(29, 35, 15, 1))
+            context.fill(rect(29, 47, 15, 1))
+            context.fill(rect(41, 35, 2, 13))
+            for box in [fragment, caption] {
+                context.strokeEllipse(in: CGRect(x: box.minX, y: box.minY, width: 4, height: box.height))
+                context.strokeEllipse(in: CGRect(x: box.minX + 6, y: box.minY, width: 4, height: box.height))
+            }
+        }
+        let result = LiveScreenDetection.classify(lines: [Text("00", fragment), Text("00", caption)],
+                                                   contours: [Contour(diagram, .rectangle), Contour(numeric, .rectangle)],
+                                                   pixels: image, frame: frame)
+        let icon = result.first { $0.bounds == diagram }
+        expect(icon?.role, .image)
+        expect(icon?.label, "")
+        expect(icon?.glyphBounds, diagram)
+        expect(icon?.hitRect, nil)
+        expect(result.first { $0.bounds == numeric }?.label, "00")
+        expect(result.first { $0.bounds == numeric }?.hitRect, numeric)
+    }
+
     test("live screen detection: check and radio state comes from visible shape and marks") {
         let checkRect = rect(26, 30, 20, 20)
         let on = rect(26, 70, 20, 20), off = rect(26, 101, 20, 20)
@@ -162,6 +191,41 @@ func liveScreenDetectionTests() {
         let group = result.first { $0.role == .groupBox }
         check(group != nil, "aligned radio buttons form a group")
         expect(result.first { $0.label == "Manual" }?.parentKey, group?.key)
+    }
+
+    test("live screen detection: OCR tokens painted by checkbox glyphs stay out of captions") {
+        let marked = rect(50, 36, 13, 13), blank = rect(50, 57, 13, 13), passive = rect(50, 83, 13, 13)
+        let captions = [marked, blank, passive].map { rect(67, $0.minY - frame.minY + 2, 103, 11) }
+        let image = pixels { context in
+            context.setFillColor(gray: 0.86, alpha: 1)
+            context.fill(frame)
+            for box in [marked, blank] {
+                context.setFillColor(gray: 1, alpha: 1)
+                context.fill(box)
+                context.setStrokeColor(gray: 0.54, alpha: 1)
+                context.setLineWidth(1.1)
+                context.stroke(box.insetBy(dx: 0.5, dy: 0.5))
+            }
+            context.setStrokeColor(gray: 0.05, alpha: 1)
+            context.setLineWidth(1.7)
+            context.move(to: CGPoint(x: marked.minX + 3, y: marked.minY + 6))
+            context.addLine(to: CGPoint(x: marked.minX + 5, y: marked.minY + 9))
+            context.addLine(to: CGPoint(x: marked.minX + 10, y: marked.minY + 4))
+            context.strokePath()
+        }
+        let lines = [
+            Text("1<1 Verify paths", marked.union(captions[0]), initialWords: [marked, captions[0]]),
+            Text("l l Confirm changes", blank.union(captions[1]),
+                 initialWords: [rect(50, 59, 1, 9), rect(62, 59, 1, 9), captions[1]]),
+            Text("O Preview", passive.union(captions[2]), initialWords: [passive, captions[2]]),
+        ]
+        let result = LiveScreenDetection.classify(lines: lines, contours: [], pixels: image, frame: frame)
+        let choices = result.filter { $0.role == .checkBox }
+        expect(choices.map(\.label), ["Verify paths", "Confirm changes"])
+        expect(choices.map(\.state.isChecked), [true, false])
+        check(choices.allSatisfy { ($0.hitRect?.maxX ?? frame.maxX) < captions[0].minX },
+              "the click region is the visible square and excludes OCR text")
+        expect(result.first { $0.label == "O Preview" }?.role, .staticText)
     }
 
     test("live screen detection: a slider reports visible units or a track position") {

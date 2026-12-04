@@ -543,10 +543,12 @@ public final class ScreenRecognition {
 
     // MARK: Capture and recognition
 
-    /// The first recognition in a new TurnOver takes Vision up to 40 s to get ready (measured 6 Oct 2026; after that,
-    /// 0.2 to 0.4 s a window). Done once in the background soon after launch, on a picture with words in it.
+    /// Warm the Fast model used by live recognition. Accurate OCR's startup took 109 s on macOS 27.2.1 on
+    /// 4 Dec 2026 and can serialize unrelated Vision requests in the process.
     public static func warmUp() {
+        let live = LiveScreenSession.shared
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 8) {
+            guard !live.isActive else { return }
             let size = NSSize(width: 400, height: 80)
             let image = NSImage(size: size, flipped: false) { r in
                 NSColor.white.setFill(); r.fill()
@@ -555,7 +557,10 @@ public final class ScreenRecognition {
             }
             guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
             let start = Date()
-            _ = try? recognizeLines(cg, frame: CGRect(origin: .zero, size: size))
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .fast
+            request.automaticallyDetectsLanguage = true
+            _ = try? VNImageRequestHandler(cgImage: cg).perform([request])
             Log.info("screen recognition ready (\(Int(Date().timeIntervalSince(start) * 1000)) ms)")
         }
     }

@@ -8,10 +8,11 @@ nonisolated package enum LiveScreenControlFusion {
     @concurrent static func reread(using detector: LiveScreenControlDetector, image: CGImage, frame: CGRect, plan: LiveScreenDetailPlan,
                        existing: [LiveScreenObservation],
                        previousToggles: [LiveScreenDetection.ToggleReference]) async -> [LiveScreenObservation] {
-        let guided = plan.addingPeripheralRows(LiveScreenControlRows.peripheralRegions(in: image, frame: frame))
+        let layout = LiveScreenControlRows.peripheralLayout(in: image, frame: frame)
+        let guided = plan.addingPeripheralRows(layout.regions)
         let prediction = await predict(using: detector, image: image, frame: frame, plan: guided, includePeripheralRows: false)
         return recover(prediction.proposals, in: image, frame: frame, existing: existing,
-                       previousToggles: previousToggles, priority: guided.precision)
+                       previousToggles: previousToggles, priority: guided.precision, peripheralMarks: layout.marks)
     }
 
     @concurrent static func predict(using detector: LiveScreenControlDetector, image: CGImage, frame: CGRect,
@@ -33,7 +34,7 @@ nonisolated package enum LiveScreenControlFusion {
 
     static func recover(_ proposals: [Proposal], in image: CGImage, frame: CGRect,
                         existing: [LiveScreenObservation], previousToggles: [LiveScreenDetection.ToggleReference],
-                        priority: [CGRect] = []) -> [LiveScreenObservation] {
+                        priority: [CGRect] = [], peripheralMarks: [CGRect] = []) -> [LiveScreenObservation] {
         guard let transform = LiveScreenPixelTransform(
             pixels: CGRect(x: 0, y: 0, width: image.width, height: image.height), points: frame
         ) else { return [] }
@@ -70,7 +71,8 @@ nonisolated package enum LiveScreenControlFusion {
             let supported = corroborated(local, by: candidates)
             result = LiveScreenDetail.merge(result, adding: supported)
         }
-        let glyphs = LiveScreenGlyphCandidates.read(proposals, image: image, frame: frame, existing: existing + result)
+        let glyphs = LiveScreenGlyphCandidates.read(proposals, image: image, frame: frame,
+                                                    existing: existing + result, observedMarks: peripheralMarks)
         return LiveScreenDetail.merge(result, adding: glyphs)
     }
 
