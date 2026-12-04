@@ -36,6 +36,11 @@ nonisolated enum LiveScreenClassicText {
         return recognize([strip], correction: true)
     }
 
+    static func readPreservingShades(in area: CGRect, pixels: LiveScreenPixels) -> [LiveScreenDetection.TextLine] {
+        guard let strip = raster(in: area, pixels: pixels, preserveShades: true, trimHeight: true) else { return [] }
+        return recognize([strip], correction: true)
+    }
+
     static func readStrips(in areas: [CGRect], pixels: LiveScreenPixels) -> [LiveScreenDetection.TextLine] {
         let strips = areas.compactMap { raster(in: $0, pixels: pixels) }
         guard strips.count == areas.count else { return [] }

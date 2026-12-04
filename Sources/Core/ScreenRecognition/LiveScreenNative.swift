@@ -11,6 +11,7 @@ nonisolated enum LiveScreenNative {
         let identity: ElementKey
         let window: ElementKey
         let actions: Set<String>
+        let help: String?
         let observation: LiveScreenObservation
 
         var actionable: Bool {
@@ -63,6 +64,16 @@ nonisolated enum LiveScreenNative {
         return describe(focused, window: ElementKey(window), role: role, subrole: subrole, rect: bounds)
     }
 
+    static func isFocusedEditor(_ focused: Element, for target: LiveScreenNode) -> Bool {
+        let editor = focused.observation
+        guard [.editableText, .searchField, .comboBox].contains(editor.role), editor.state.isEnabled != false else { return false }
+        if let native = target.native { return focused.identity == native.identity && focused.window == native.window }
+        // A visual control can be the wrapper around a native editor missing from the tree walk.
+        guard let hit = target.observation.hitRect else { return false }
+        return editor.bounds.contains(CGPoint(x: hit.midX, y: hit.midY)) &&
+            editor.bounds.height <= hit.height * 1.8 && editor.bounds.intersection(hit).width >= hit.width * 0.75
+    }
+
     static func markFocused(_ focused: Element, among elements: [Element]) -> [Element] {
         let ordered = elements.contains { $0.identity == focused.identity }
             ? elements : elements + [focused]
@@ -73,7 +84,7 @@ nonisolated enum LiveScreenNative {
             observation.state.isFocused = selected
             observation.parentKey = old.observation.parentKey
             return Element(identity: old.identity, window: old.window, actions: selected ? focused.actions : old.actions,
-                           observation: observation)
+                           help: selected ? focused.help : old.help, observation: observation)
         }
     }
 
@@ -123,7 +134,7 @@ nonisolated enum LiveScreenNative {
         let info = element.attrs(attributes)
         let value = info[kAXValueAttribute]
         let label = [info[kAXTitleAttribute], info[kAXDescriptionAttribute]].compactMap(cleanLabel).first
-        let help = cleanLabel(info[kAXHelpAttribute]).flatMap { $0.count <= 60 ? $0 : nil }
+        let help = cleanLabel(info[kAXHelpAttribute])
         let stateValue = (value as? NSNumber)?.intValue
         let checked = [.checkBox, .switchControl, .toggleButton].contains(role) && [0, 1].contains(stateValue)
             ? stateValue == 1 : nil
@@ -135,7 +146,7 @@ nonisolated enum LiveScreenNative {
                                     isExpanded: (info[kAXExpandedAttribute] as? NSNumber)?.boolValue)
         let valueText = (value as? String) ?? (value as? NSNumber)?.stringValue
         let textRole = role == .staticText || role == .heading
-        let outputLabel = label ?? (textRole ? valueText : help) ?? ""
+        let outputLabel = label ?? (textRole ? valueText : help.flatMap { $0.count <= 60 ? $0 : nil }) ?? ""
         let observation = LiveScreenObservation(role: role, label: String(outputLabel.prefix(240)), bounds: rect,
                                                 state: state,
                                                 value: textRole || role == .passwordEdit || checked != nil || role == .radioButton
@@ -144,7 +155,8 @@ nonisolated enum LiveScreenNative {
                                                 multiSelect: (info["AXAllowsMultipleSelection"] as? NSNumber)?.boolValue)
         let names = leafRoles.contains(role) && !textRole
             ? (element.actionNamesResult().value as? [String] ?? []) : []
-        return Element(identity: ElementKey(element), window: window, actions: Set(names), observation: observation)
+        return Element(identity: ElementKey(element), window: window, actions: Set(names), help: help.map { String($0.prefix(480)) },
+                       observation: observation)
     }
 
     private static func cleanLabel(_ value: Any?) -> String? {

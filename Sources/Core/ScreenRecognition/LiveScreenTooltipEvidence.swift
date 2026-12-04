@@ -47,6 +47,7 @@ nonisolated package enum LiveScreenTooltipEvidence {
         guard changed.lazy.filter({ $0 }).prefix(changed.count / 2).count < changed.count / 2 else { return nil }
 
         var candidates: [CGRect] = []
+        var compactCandidates: [CGRect] = []
         for origin in changed.indices where changed[origin] {
             guard !Task.isCancelled else { return nil }
             var pending = [origin]
@@ -65,11 +66,20 @@ nonisolated package enum LiveScreenTooltipEvidence {
                     pending.append(other)
                 }
             }
-            guard (27...460).contains(extent.width), (12...80).contains(extent.height),
+            guard (18...460).contains(extent.width), (12...80).contains(extent.height),
                   extent.width >= extent.height * 1.2,
                   CGFloat(pending.count) * step * step >= extent.width * extent.height * 0.36,
                   nearTip(extent, target: target), flatBacking(extent, pixels: newPixels) else { continue }
-            candidates.append(extent)
+            if extent.width >= 27 {
+                candidates.append(extent)
+            } else {
+                compactCandidates.append(extent)
+            }
+        }
+        if candidates.isEmpty, compactCandidates.count == 1 {
+            // A short caption can occupy less than 27 points. Nearby small changes
+            // should never interfere with detecting a regular tooltip.
+            candidates = compactCandidates
         }
         let pieces = candidates.sorted { $0.minX < $1.minX }
         guard pieces.count <= 3, var panel = pieces.first else { return nil }
@@ -90,9 +100,9 @@ nonisolated package enum LiveScreenTooltipEvidence {
     package static func read(before: Sample, hovered: Sample, target: CGRect) -> Reading? {
         guard let bounds = panel(before: before, hovered: hovered, target: target),
               let new = crop(hovered, to: bounds), let old = crop(before, to: bounds) else { return nil }
-        let text = lines(in: new.image)
+        let text = lines(in: new)
         guard let label = text.first, shortcut(in: label) == nil,
-              (2...120).contains(label.count), !lines(in: old.image).contains(label) else { return nil }
+              (2...120).contains(label.count), !lines(in: old).contains(label) else { return nil }
         let shortcuts = text.dropFirst().compactMap(shortcut(in:))
         return Reading(text: label, bounds: bounds, shortcut: shortcuts.count == 1 ? shortcuts[0] : nil)
     }
@@ -143,16 +153,35 @@ nonisolated package enum LiveScreenTooltipEvidence {
         return Sample(image: image, bounds: mapping.screenRect(forPixels: rect))
     }
 
-    private static func lines(in image: CGImage) -> [String] {
+    private static func lines(in sample: Sample) -> [String] {
         guard !Task.isCancelled else { return [] }
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .fast
         request.automaticallyDetectsLanguage = true
+        let image = preparedForOCR(sample)
         guard (try? VNImageRequestHandler(cgImage: image).perform([request])) != nil, !Task.isCancelled else { return [] }
         return (request.results ?? []).sorted { $0.boundingBox.midY > $1.boundingBox.midY }.compactMap {
             guard let best = $0.topCandidates(1).first, best.confidence >= 0.4 else { return nil }
             let label = LiveScreenDetection.readable(best.string)
             return label.lazy.filter(\.isLetter).prefix(2).count == 2 ? label : nil
         }
+    }
+
+    private static func preparedForOCR(_ sample: Sample) -> CGImage {
+        let image = sample.image
+        let density = CGFloat(image.height) / sample.bounds.height
+        // Captured guest displays can provide only one pixel per point. Increasing
+        // the size of a small crop helps Vision find those captions.
+        guard density < 1.8 else { return image }
+        let scale = min(3, 2.5 / density, 1_200 / CGFloat(image.width))
+        guard scale > 1 else { return image }
+        let width = Int((CGFloat(image.width) * scale).rounded())
+        let height = Int((CGFloat(image.height) * scale).rounded())
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return image }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage() ?? image
     }
 }

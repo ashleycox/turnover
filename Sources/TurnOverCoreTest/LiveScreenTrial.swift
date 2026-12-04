@@ -356,7 +356,11 @@ final class LiveScreenTrial {
         try await until("Popup open with its genuine choices") {
             try self.ledger().windows["primary"]?.state.popupOpen == true && self.node("Large", .menuItem) != nil
         }
-        let large = try focus("Large", .menuItem)
+        _ = try focus("Small", .menuItem)
+        guard let large = node("Large", .menuItem),
+              navigation.quickArrow("downArrow", search: (["AXLink"], "links")), navigation.currentID == large.id else {
+            throw Failure("Quick Nav's rotor kind intercepted Down in the open popup.")
+        }
         try await command("updatePopup", window: "primary")
         try await until("Inserted choice became navigable") { self.node("Medium", .menuItem) != nil }
         guard navigation.currentID == large.id else { throw Failure("Popup insertion moved the reading cursor.") }
@@ -420,7 +424,7 @@ final class LiveScreenTrial {
         let before = try primaryState()
         _ = navigation.interact()
         let started = ContinuousClock.now
-        _ = navigation.quickArrow("rightArrow")
+        _ = navigation.quickArrow("upArrow", search: (["AXLink"], "links"))
         try await until("\(label) increased and reported a new value") {
             let state = try self.ledger().windows["primary"]?.state
             let increased = value != nil ? (state?.volume ?? 0) > before.volume : (state?.balance ?? 0) > before.balance
@@ -562,7 +566,9 @@ final class LiveScreenTrial {
 
     private func checkApplicationKeyboard() async throws {
         try await command("focusOther", window: "primary")
-        guard let tab = KeyboardGesture(identifier: "kb:tab") else { throw Failure("Could not create Tab.") }
+        guard let tab = KeyboardGesture(identifier: "kb:tab"), let right = KeyboardGesture(identifier: "kb:rightArrow") else {
+            throw Failure("Could not create the application navigation keys.")
+        }
         let before = try ledger().events.last?.sequence ?? 0
         let oldPoster = KeyboardGesture.poster
         let pid = self.pid
@@ -579,9 +585,13 @@ final class LiveScreenTrial {
             KeyboardGesture.poster = oldPoster
         }
         let origin = try focus("Comment", .editableText)
+        guard ArrowQuickNav.ownsArrows(whenConfigured: true, in: navigation) else {
+            throw Failure("Quick Nav did not own arrows in screen recognition navigation.")
+        }
         navigation.useApplicationKeyboard(true)
-        guard navigation.currentID == origin.id, navigation.queuePlainKey(tab) else {
-            throw Failure("TurnOver did not take Tab in application keyboard navigation.")
+        guard !ArrowQuickNav.ownsArrows(whenConfigured: true, in: navigation),
+              navigation.currentID == origin.id, navigation.queuePlainKey(tab) else {
+            throw Failure("Application keyboard navigation did not take Tab or release Quick Nav's arrows.")
         }
         try await until("The application handled Tab and the reader followed its visual focus") {
             guard let name = self.node("Name", .editableText) else { return false }
@@ -589,7 +599,16 @@ final class LiveScreenTrial {
         }
         let keys = try ledger().events.filter { $0.sequence > before && $0.window == "primary" && $0.kind == "tab" }
         guard keys.count == 1 else { throw Failure("The fixture did not receive exactly one Tab.") }
-        print("PASS one application Tab moved both the app focus and the reading cursor.")
+        guard navigation.queuePlainKey(right) else { throw Failure("Application keyboard navigation did not take Right.") }
+        try await until("The fixture received Right") {
+            try self.ledger().events.contains { $0.sequence > before && $0.window == "primary" && $0.kind == "rightArrow" }
+        }
+        let arrows = try ledger().events.filter { $0.sequence > before && $0.window == "primary" && $0.kind == "rightArrow" }
+        navigation.useApplicationKeyboard(false)
+        guard arrows.count == 1, ArrowQuickNav.ownsArrows(whenConfigured: true, in: navigation) else {
+            throw Failure("Right reached the app more than once or Quick Nav did not resume.")
+        }
+        print("PASS the app handled Tab and Right with Quick Nav enabled, and the reading cursor followed the Tab focus.")
     }
 
     private func checkResize() async throws {

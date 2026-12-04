@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CoreGraphics
+import CoreText
 import TurnOverCore
 
 func liveScreenDetectionTests() {
@@ -84,10 +85,11 @@ func liveScreenDetectionTests() {
     typealias Text = LiveScreenDetection.TextLine
     typealias Contour = LiveScreenDetection.Contour
 
-    func pixels(_ paint: (CGContext) -> Void) -> CGImage? {
-        guard let context = CGContext(data: nil, width: Int(frame.width), height: Int(frame.height),
+    func pixels(scale: Int = 1, _ paint: (CGContext) -> Void) -> CGImage? {
+        guard let context = CGContext(data: nil, width: Int(frame.width) * scale, height: Int(frame.height) * scale,
                                       bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
         context.translateBy(x: -frame.minX, y: frame.height + frame.minY)
         context.scaleBy(x: 1, y: -1)
         context.setFillColor(gray: 1, alpha: 1)
@@ -306,6 +308,77 @@ func liveScreenDetectionTests() {
         check(observation(focused: true)?.evidenceRect?.contains(label) == true, "action evidence includes the label")
     }
 
+    test("live screen detection: repeated numeric inputs target the leading text and exclude the unit") {
+        let rows: [(y: CGFloat, caption: String, width: CGFloat)] = [(75, "Path length", 78), (105, "Offset distance", 96)]
+        let labels = rows.map { Text($0.caption, rect(20, $0.y + 6, $0.width, 11)) }
+        for centred in [false, true] {
+            let image = pixels(scale: 2) { context in
+                let font = CTFontCreateWithName("HelveticaNeue-Medium" as CFString, 14, nil)
+                for row in rows {
+                    context.setStrokeColor(gray: 0.86, alpha: 1)
+                    context.stroke(rect(139, row.y, 125, 24))
+                    let text: [(String, CGFloat)] = [(row.caption, 20), ("14.5", centred ? 181 : 147), ("mm", 229)]
+                    for (value, x) in text {
+                        let styled = CFAttributedStringCreate(nil, value as CFString, [kCTFontAttributeName: font] as CFDictionary)!
+                        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+                        context.textPosition = rect(x, row.y + 16, 0, 0).origin
+                        CTLineDraw(CTLineCreateWithAttributedString(styled), context)
+                    }
+                }
+            }
+            let fields = LiveScreenDetection.classify(lines: labels, contours: [], pixels: image, frame: frame,
+                                                       originalText: labels).filter { $0.role == .editableText }
+            expect(fields.map(\.value), [.text("14.5 mm"), .text("14.5 mm")])
+            for field in fields {
+                expect(field.state.isFocused, nil)
+                if centred {
+                    check(field.hitRect == nil, "a centred reading supplies no edit target")
+                } else {
+                    let centre = CGPoint(x: rect(189, 0, 0, 0).minX, y: field.bounds.midY)
+                    let unit = CGPoint(x: rect(233, 0, 0, 0).minX, y: field.bounds.midY)
+                    check(field.hitRect?.contains(centre) == true, "the measured leading lane is clickable")
+                    check(field.hitRect?.contains(unit) == false, "the unit is outside the hit region")
+                }
+            }
+        }
+    }
+
+    test("live screen detection: a faint separated unit corroborates repeated numeric inputs") {
+        let rows: [(y: CGFloat, caption: String, width: CGFloat)] = [(75, "Path length", 78), (105, "Offset distance", 96)]
+        let labels = rows.map { Text($0.caption, rect(20, $0.y + 6, $0.width, 11)) }
+        let font = CTFontCreateWithName("HelveticaNeue-Medium" as CFString, 14, nil)
+        let unitFont = CTFontCreateWithName("HelveticaNeue" as CFString, 14, nil)
+        for hasUnit in [true, false] {
+            let image = pixels(scale: 2) { context in
+                func draw(_ name: String, at position: CGPoint, font: CTFont, gray: CGFloat) {
+                    let colour = CGColor(red: gray, green: gray, blue: gray, alpha: 1)
+                    let attributes = [kCTFontAttributeName: font, kCTForegroundColorAttributeName: colour] as CFDictionary
+                    let text = CFAttributedStringCreate(nil, name as CFString, attributes)!
+                    context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+                    context.textPosition = position
+                    CTLineDraw(CTLineCreateWithAttributedString(text), context)
+                }
+                for row in rows {
+                    context.setStrokeColor(gray: 0.86, alpha: 1)
+                    context.stroke(rect(139, row.y, 125, 24))
+                    draw(row.caption, at: rect(20, row.y + 16, 0, 0).origin, font: font, gray: 0.001)
+                    draw("14.5", at: rect(147, row.y + 16, 0, 0).origin, font: font, gray: 0.001)
+                    if hasUnit { draw("mm", at: rect(229, row.y + 16, 0, 0).origin, font: unitFont, gray: 0.63) }
+                }
+            }
+            let fields = LiveScreenDetection.classify(lines: labels, contours: [], pixels: image, frame: frame,
+                                                       originalText: labels).filter { $0.role == .editableText }
+            expect(fields.map(\.value), Array(repeating: .text(hasUnit ? "14.5 mm" : "14.5"), count: 2))
+            for field in fields {
+                check((field.hitRect != nil) == hasUnit, "a hit requires a readable, separately drawn unit")
+                if let hit = field.hitRect {
+                    check(!hit.contains(CGPoint(x: rect(233, 0, 0, 0).minX, y: field.bounds.midY)),
+                          "the unit stays outside the lead input lane")
+                }
+            }
+        }
+    }
+
     test("live screen detection: popup, edit and masked edit have separate roles and values") {
         let popup = rect(110, 19, 108, 28), field = rect(110, 75, 163, 24), secret = rect(110, 126, 150, 24)
         let result = LiveScreenDetection.classify(lines: [
@@ -333,8 +406,41 @@ func liveScreenDetectionTests() {
         expect(children.compactMap(\.parentKey), Array(repeating: menu?.key ?? "", count: 3))
         check(children.allSatisfy { child in child.hitRect.map { child.bounds.contains($0) && panel.contains($0) } == true },
               "option hits stay in their own row and popup")
+        let attached = LiveScreenDetection.classify(lines: added, contours: [Contour(panel, .rectangle)],
+                                                     pixels: nil, frame: frame, popupAnchor: anchor)
+        expect(attached.first { $0.role == .popUpButton }?.state.isExpanded, true)
+        expect(attached.first { $0.role == .popUpButton }?.bounds, anchor)
         let plain = LiveScreenDetection.classify(lines: original, contours: [], pixels: nil, frame: panel)
         check(plain.allSatisfy { $0.hitRect == nil }, "matching text in a regular document stays read-only")
+    }
+
+    test("live screen detection: a leading down chevron identifies an outlined selector") {
+        let opener = rect(139, 75, 125, 24)
+        let peer = rect(139, 104, 125, 24)
+        let labels = [Text("Profile", rect(20, 82, 46, 11)), Text("Balanced", rect(164, 82, 61, 11)),
+                      Text("Speed limit", rect(20, 111, 69, 11))]
+        for downward in [true, false] {
+            let image = pixels(scale: 2) { context in
+                context.setStrokeColor(gray: 0.86, alpha: 1)
+                context.stroke(opener)
+                context.stroke(peer)
+                context.setStrokeColor(gray: 0.35, alpha: 1)
+                context.move(to: rect(145, downward ? 85 : 89, 0, 0).origin)
+                context.addLine(to: rect(150, downward ? 89 : 85, 0, 0).origin)
+                context.addLine(to: rect(155, downward ? 85 : 89, 0, 0).origin)
+                context.strokePath()
+            }
+            let result = LiveScreenDetection.classify(lines: labels, contours: [], pixels: image, frame: frame, originalText: labels)
+            let control = result.first { $0.role == .popUpButton }
+            if downward {
+                expect(control?.label, "Profile")
+                expect(control?.value, .text("Balanced"))
+                check(control?.hitRect?.contains(rect(150, 87, 0, 0).origin) == true, "the arrow is clickable")
+                check(control?.hitRect?.contains(rect(180, 87, 0, 0).origin) == false, "the value is outside the arrow target")
+            } else {
+                expect(control?.hitRect, nil)
+            }
+        }
     }
 
     test("live screen detection: visible list rows with zero or one selected keep capability unknown") {

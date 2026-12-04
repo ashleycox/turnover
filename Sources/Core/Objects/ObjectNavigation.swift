@@ -1497,6 +1497,7 @@ public final class ObjectNavigator {
 
     /// VO-Shift-H: the item's help tag.
     public func readHelp() {
+        if LiveScreenNavigation.shared.readHelp() { return }
         guard let cur = element else { return }
         let h = (cur.string(kAXHelpAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         Speech.speakMessage(h.isEmpty ? String(localized: "no help tag", comment: "An item with no help tag") : h)

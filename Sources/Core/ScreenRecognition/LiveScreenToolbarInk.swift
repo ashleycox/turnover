@@ -180,7 +180,7 @@ nonisolated enum LiveScreenToolbarInk {
             let right = icon.midX + size * 1.51
             guard right - left >= 5 else { continue }
             let patch = CGRect(x: left, y: lane.center - size * 0.46, width: right - left, height: size * 0.92)
-            guard area.contains(patch), let mark = downChevron(in: patch, pixels: pixels),
+            guard area.contains(patch), let mark = LiveScreenChevron.down(in: patch, pixels: pixels, wide: false),
                   !icons.contains(where: { $0.intersects(mark) }),
                   !output.contains(where: { $0.intersects(mark) }) else { continue }
             output.append(mark)
@@ -188,41 +188,6 @@ nonisolated enum LiveScreenToolbarInk {
         // A single arrow can be panel decoration or an icon detail. Repeated separately
         // drawn chevrons next to aligned icons give evidence of distinct pop-up segments.
         return output.count >= 3 ? output : []
-    }
-
-    private static func downChevron(in area: CGRect, pixels: LiveScreenPixels) -> CGRect? {
-        let step = max(0.5, pixels.sampleSpacing)
-        let xs = Array(stride(from: area.minX + step / 2, to: area.maxX, by: step))
-        let ys = Array(stride(from: area.minY + step / 2, to: area.maxY, by: step))
-        guard xs.count >= 5, ys.count >= 7 else { return nil }
-        let rimPoints = xs.flatMap { [CGPoint(x: $0, y: ys[0]), CGPoint(x: $0, y: ys[ys.count - 1])] }
-            + ys.flatMap { [CGPoint(x: xs[0], y: $0), CGPoint(x: xs[xs.count - 1], y: $0)] }
-        let rim = rimPoints.compactMap(pixels.colour)
-        guard rim.count == rimPoints.count else { return nil }
-        let ordered = rim.sorted { $0.r + $0.g + $0.b < $1.r + $1.g + $1.b }
-        let base = ordered[ordered.count / 2]
-        guard rim.filter({ $0.distance(to: base) < 0.085 }).count * 5 >= rim.count * 4 else { return nil }
-        let rows = ys.map { y in xs.indices.filter {
-            pixels.colour(at: CGPoint(x: xs[$0], y: y)).map { $0.distance(to: base) >= 0.17 } == true
-        } }
-        guard let top = rows.firstIndex(where: { !$0.isEmpty }), let bottom = rows.lastIndex(where: { !$0.isEmpty }),
-              let first = rows.compactMap(\.first).min(), let last = rows.compactMap(\.last).max()
-        else { return nil }
-        let width = CGFloat(last - first + 1) * step, height = CGFloat(bottom - top + 1) * step
-        guard (3.5...9).contains(width), (2.5...6.5).contains(height), (1.25...2.2).contains(width / height) else { return nil }
-        let center = CGFloat(first + last) / 2
-        let tip = Int(center.rounded())
-        let active = rows[top...bottom]
-        let endLength = max(1, active.count / 3)
-        guard active.prefix(endLength).allSatisfy({ !$0.contains(tip) }), rows[bottom].contains(tip) else { return nil }
-        let spans = active.compactMap { row -> Int? in
-            guard let first = row.first, let last = row.last,
-                  abs(CGFloat(first + last) / 2 - center) * step <= 1 else { return nil }
-            return last - first + 1
-        }
-        guard spans.count == active.count, zip(spans, spans.dropFirst()).allSatisfy({ $1 <= $0 + 1 }),
-              spans.prefix(endLength).reduce(0, +) * 5 >= spans.suffix(endLength).reduce(0, +) * 8 else { return nil }
-        return CGRect(x: xs[first] - step / 2, y: ys[top] - step / 2, width: width, height: height)
     }
 
     private static func connected(_ marks: [CGRect], on lane: Lane) -> [CGRect] {

@@ -2,7 +2,7 @@
 import CoreGraphics
 import Foundation
 
-/// Measures the caption, recessed value and arrow cell of a visually enclosed selector.
+/// Measures the caption, value and arrow of a visually enclosed selector.
 nonisolated package enum LiveScreenClassicSelectors {
     package struct Selector {
         package let bounds: CGRect
@@ -41,6 +41,64 @@ nonisolated package enum LiveScreenClassicSelectors {
         }
         return results
     }
+
+    static func leading(in lines: [LiveScreenDetection.TextLine], excluding used: Set<Int>,
+                        columns: [[LiveScreenFormCells.Seed]], scan: LiveScreenFormCells) -> [LiveScreenObservation] {
+        var output: [LiveScreenObservation] = []
+        for column in columns {
+            for seed in column {
+                guard !Task.isCancelled else { return [] }
+                let box = seed.box
+                guard let arrow = leadingArrow(in: box, scan: scan) else { continue }
+                let h = box.height
+                let valueLane = CGRect(x: arrow.maxX + h * 0.16, y: box.minY + h * 0.12,
+                                       width: box.maxX - arrow.maxX - h * 0.29, height: h * 0.76)
+                let visible = lines.indices.filter { !used.contains($0) &&
+                    valueLane.contains(center(lines[$0].rect)) && lines[$0].rect.minX >= arrow.maxX + h * 0.10
+                }.map { lines[$0] }
+                let readings = visible.isEmpty ? LiveScreenClassicText.read(in: valueLane, pixels: scan.pixels) : visible
+                guard readings.count == 1, let value = readings.first, value.text.contains(where: \.isLetter),
+                      abs(value.rect.midY - arrow.midY) <= h * 0.25,
+                      value.rect.minX - arrow.maxX <= h * 0.9 else { continue }
+                let label = lines[seed.caption]
+                output.append(.init(role: .popUpButton, label: label.text, bounds: box,
+                                    hitRect: arrow.insetBy(dx: 0, dy: -2), value: .text(value.text),
+                                    evidenceRect: box.union(label.rect)))
+                if output.count >= 10 { return output }
+            }
+        }
+        return output
+    }
+
+    /// A pointer over the opener can recolour its outline. Recheck the arrow and its unchanged text separately.
+    static func matchesLeading(_ target: LiveScreenObservation, in old: LiveScreenFrame, against fresh: LiveScreenFrame) -> Bool {
+        let box = target.bounds
+        guard target.role == .popUpButton, !target.label.isEmpty, target.value != nil,
+              let hit = target.hitRect, let evidence = target.evidenceRect, box.contains(hit),
+              hit.midX - box.minX < box.height, box.minX - evidence.minX > 8 else { return false }
+        let caption = CGRect(x: evidence.minX, y: evidence.minY, width: box.minX - evidence.minX - 3,
+                             height: evidence.height)
+        let contents = box.insetBy(dx: box.height * 0.11, dy: box.height * 0.12)
+        guard old.matches(fresh, in: caption), old.matches(fresh, in: contents),
+              let crop = fresh.cropWithBounds(box.insetBy(dx: -5, dy: -7)),
+              let pixels = LiveScreenPixels(image: crop.image, frame: crop.bounds) else { return false }
+        let scan = LiveScreenFormCells(pixels: pixels, frame: crop.bounds)
+        guard let cell = scan.cell(between: box.minX, and: box.maxX, around: box.midY),
+              LiveScreenGeometry.near(box, cell, within: 3), let arrow = leadingArrow(in: cell, scan: scan) else { return false }
+        return LiveScreenGeometry.near(hit, arrow.insetBy(dx: 0, dy: -2), within: 3)
+    }
+
+    private static func leadingArrow(in box: CGRect, scan: LiveScreenFormCells) -> CGRect? {
+        let h = box.height
+        guard box.width >= h * 2.6, scan.hasOutline(box) else { return nil }
+        let lane = CGRect(x: box.minX + h * 0.10, y: box.minY + h * 0.22,
+                          width: h * 0.75, height: h * 0.56)
+        guard let arrow = LiveScreenChevron.down(in: lane, pixels: scan.pixels, wide: true),
+              abs(box.midY - arrow.midY) <= h * 0.12, (0.22...0.61).contains(arrow.width / h) else { return nil }
+        return arrow
+    }
+
+    private static func center(_ rect: CGRect) -> CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
 
     /// The caller supplies the previously verified opener. The current frame
     /// must independently show an attached panel with its own closed edges.

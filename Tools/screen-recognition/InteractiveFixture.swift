@@ -666,6 +666,10 @@ private final class FixtureView: NSView {
             owner.record("window", "tab", owner.state.focus ?? "none")
             return
         }
+        if event.keyCode == 124 {
+            owner.record("window", "rightArrow")
+            return
+        }
         guard let focus = owner.state.focus else { return }
         var value = focus == "name" ? owner.state.name : owner.state.comment
         if event.keyCode == 51 {

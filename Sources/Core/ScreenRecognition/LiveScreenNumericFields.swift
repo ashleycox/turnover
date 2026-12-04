@@ -10,23 +10,67 @@ nonisolated enum LiveScreenNumericFields {
         let consumedText: Set<Int>
     }
 
-    private struct Seed {
+    private struct Quantity {
+        let text: String
+        let rect: CGRect
+        let unit: LiveScreenDetection.TextLine?
+        let amount: String
+    }
+
+    private struct Reading {
+        let name: String
         let box: CGRect
-        let caption: Int
+        let caption: CGRect
+        let quantity: Quantity
+        var consumedText: Set<Int> = []
     }
 
     private typealias Axis = (prefix: String, token: String, y: CGFloat)
 
     static func detect(lines: [LiveScreenDetection.TextLine], excluding used: Set<Int>,
-                       pixels: LiveScreenPixels, frame: CGRect) -> [Match] {
-        let scan = Scan(pixels: pixels, frame: frame)
+                       scan: LiveScreenFormCells, columns: [[LiveScreenFormCells.Seed]]) -> [Match] {
         var matches: [Match] = []
-        for column in columns(in: lines, excluding: used, scan: scan) {
+        for column in columns {
             guard !Task.isCancelled else { return [] }
             matches += read(column, lines: lines, excluding: used, scan: scan)
             if matches.count >= 24 { break }
         }
         return Array(matches.prefix(24))
+    }
+
+    static func isMeasuredInput(_ target: LiveScreenObservation) -> Bool {
+        guard target.role == .editableText, !target.label.isEmpty, case .text(let value) = target.value,
+              quantity(value) != nil, let hit = target.hitRect, let evidence = target.evidenceRect else { return false }
+        return evidence.contains(hit) && hit.minX - evidence.minX >= 10 && evidence.maxX - hit.maxX >= 10
+    }
+
+    /// A hover redraw can change the border. Re-establish the same visible value and caption in both frames.
+    static func matchesInput(_ target: LiveScreenObservation, in old: LiveScreenFrame, against fresh: LiveScreenFrame) -> Bool {
+        guard old.window == fresh.window, isMeasuredInput(target), let hit = target.hitRect,
+              let evidence = target.evidenceRect,
+              let previous = observedInput(hit: hit, evidence: evidence, label: target.label, in: old),
+              let current = observedInput(hit: hit, evidence: evidence, label: target.label, in: fresh) else { return false }
+        // An AX provider may omit the unit. The freshly measured visual reading is the evidence for this click.
+        return current.text == previous.text
+    }
+
+    private static func observedInput(hit: CGRect, evidence: CGRect, label: String, in frame: LiveScreenFrame) -> Quantity? {
+        let area = evidence.insetBy(dx: -6, dy: -7).intersection(frame.imageBounds)
+        guard let crop = frame.cropWithBounds(area), crop.bounds.contains(evidence),
+              let pixels = LiveScreenPixels(image: crop.image, frame: crop.bounds) else { return nil }
+        let scan = LiveScreenFormCells(pixels: pixels, frame: crop.bounds)
+        let margin = max(2, hit.height * 0.14 / 0.72)
+        guard let box = scan.cell(between: hit.minX - margin, and: evidence.maxX, around: hit.midY),
+              let reading = readQuantity(in: box, pixels: pixels),
+              scan.hasOutline(box) else { return nil }
+        let observed = recoverUnit(for: reading, in: box, pixels: pixels) ?? reading
+        guard let fresh = inputTarget(in: box, for: observed, scan: scan),
+              LiveScreenGeometry.near(fresh, hit, within: 3) else { return nil }
+        let caption = CGRect(x: evidence.minX - 3, y: box.minY - 1,
+                             width: box.minX - evidence.minX + 1, height: box.height + 2).intersection(crop.bounds)
+        let labels = LiveScreenClassicText.read(in: caption, pixels: pixels)
+        guard labels.count == 1, labels[0].text.compare(label, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame else { return nil }
+        return observed
     }
 
     /// Short numbers and single-letter labels can drop out of the fast pass. Reread
@@ -38,9 +82,9 @@ nonisolated enum LiveScreenNumericFields {
             item.role == .staticText ? LiveScreenDetection.TextLine(item.label, item.bounds) : nil
         }
         guard !Task.isCancelled, let pixels = LiveScreenPixels(image: image, frame: frame) else { return [] }
-        let scan = Scan(pixels: pixels, frame: frame)
+        let scan = LiveScreenFormCells(pixels: pixels, frame: frame)
         let known = existing.filter { $0.role == .editableText && $0.value != nil }
-        let candidates = columns(in: text, excluding: [], scan: scan).filter { column in
+        let candidates = scan.columns(in: text, excluding: []).filter { column in
             column.filter { seed in !known.contains { seed.box.contains(centre($0.bounds)) } }.count >= 2
         }
         guard let column = candidates.max(by: { $0.count < $1.count }), let first = column.first else { return [] }
@@ -65,39 +109,19 @@ nonisolated enum LiveScreenNumericFields {
                              width: r.width * area.width, height: r.height * area.height)
             return .init(item.text, box)
         }.sorted { $0.rect.midY < $1.rect.midY }
-        return readVerifiedColumn(first.box, in: lines, scan: Scan(pixels: native, frame: area))
-    }
-
-    private static func columns(in lines: [LiveScreenDetection.TextLine], excluding used: Set<Int>, scan: Scan) -> [[Seed]] {
-        var columns: [[Seed]] = []
-        for index in lines.indices.prefix(240) where !used.contains(index) {
-            guard !Task.isCancelled else { return [] }
-            let line = lines[index]
-            let h = line.rect.height
-            guard (5...24).contains(h), line.rect.width <= 205,
-                  line.text.filter(\.isLetter).count >= 2, line.text.count <= 52,
-                  let box = scan.cell(after: line.rect) else { continue }
-            if let column = columns.firstIndex(where: { scan.sameColumn($0[0].box, box) }) {
-                if !columns[column].contains(where: { $0.box.intersects(box) }) {
-                    columns[column].append(.init(box: box, caption: index))
-                }
-            } else {
-                columns.append([.init(box: box, caption: index)])
-            }
-        }
-        return columns.filter { $0.count >= 2 }
+        return readVerifiedColumn(first.box, in: lines, scan: LiveScreenFormCells(pixels: native, frame: area))
     }
 
     private static func readVerifiedColumn(_ first: CGRect, in lines: [LiveScreenDetection.TextLine],
-                                           scan: Scan) -> [LiveScreenObservation] {
+                                           scan: LiveScreenFormCells) -> [LiveScreenObservation] {
         var axis: Axis?
-        var result: [LiveScreenObservation] = []
+        var result: [Reading] = []
         for value in lines where value.rect.midX > first.minX && value.rect.midX < first.maxX {
             let y = value.rect.midY
             guard var text = quantity(value.text),
                   let box = scan.cell(between: first.minX, and: first.maxX, around: y),
                   scan.sameColumn(first, box),
-                  !result.contains(where: { box.contains(centre($0.bounds)) }) else { continue }
+                  !result.contains(where: { box.contains(centre($0.quantity.rect)) }) else { continue }
             let captions = lines.filter { line in
                 line.rect.maxX < box.minX && abs(line.rect.midY - y) <= box.height * 0.36 &&
                     (2...150).contains(box.minX - line.rect.maxX) &&
@@ -105,21 +129,24 @@ nonisolated enum LiveScreenNumericFields {
             }
             guard let label = captions.max(by: { $0.rect.maxX < $1.rect.maxX }),
                   let name = fieldName(label.text, at: box, axis: &axis) else { continue }
+            let amount = text
+            var suffix: LiveScreenDetection.TextLine?
             if !text.contains(where: { $0.isLetter || "°%‰".contains($0) }),
                let unit = lines.first(where: { candidate in
                    isUnit(candidate.text) && candidate.rect.minX > value.rect.maxX &&
                        box.contains(centre(candidate.rect)) && abs(candidate.rect.midY - y) <= box.height * 0.30
                }) {
                 text += unit.text == "°" || unit.text == "%" ? unit.text : " " + unit.text
+                suffix = unit
             }
-            result.append(.init(role: .editableText, label: name, bounds: value.rect, value: .text(text),
-                                evidenceRect: box.union(label.rect), allowsVisualVerification: false))
+            result.append(.init(name: name, box: box, caption: label.rect,
+                                quantity: .init(text: text, rect: value.rect, unit: suffix, amount: amount)))
         }
-        return result.count >= 2 ? result : []
+        return observations(result, scan: scan).map(\.observation)
     }
 
-    private static func read(_ column: [Seed], lines: [LiveScreenDetection.TextLine], excluding used: Set<Int>,
-                             scan: Scan) -> [Match] {
+    private static func read(_ column: [LiveScreenFormCells.Seed], lines: [LiveScreenDetection.TextLine], excluding used: Set<Int>,
+                             scan: LiveScreenFormCells) -> [Match] {
         let anchors = Array(column.sorted { $0.box.midY < $1.box.midY }.prefix(12))
         var boxes = anchors.map(\.box)
         for anchor in anchors {
@@ -136,7 +163,7 @@ nonisolated enum LiveScreenNumericFields {
         }
         boxes.sort { $0.midY < $1.midY }
 
-        var result: [Match] = []
+        var result: [Reading] = []
         var lastAxis: Axis?
         for box in boxes {
             guard !Task.isCancelled else { return [] }
@@ -144,17 +171,48 @@ nonisolated enum LiveScreenNumericFields {
             let measured = anchor.map { lines[$0.caption] } ?? readCaption(beside: box, scan: scan)
             guard let measured, let quantity = readQuantity(in: box, pixels: scan.pixels),
                   let name = fieldName(measured.text, at: box, axis: &lastAxis) else { continue }
-            let evidence = box.union(measured.rect)
             let consumed = Set(lines.indices.filter { index in
                 !used.contains(index) && (box.contains(centre(lines[index].rect)) ||
                     measured.rect.insetBy(dx: -2, dy: -2).contains(centre(lines[index].rect)))
             })
-            let observation = LiveScreenObservation(role: .editableText, label: name,
-                                                     bounds: quantity.rect, value: .text(quantity.text),
-                                                     evidenceRect: evidence, allowsVisualVerification: false)
-            result.append(.init(observation: observation, box: box, consumedText: consumed))
+            result.append(.init(name: name, box: box, caption: measured.rect, quantity: quantity, consumedText: consumed))
         }
-        return result.count >= 2 ? result : []
+        return observations(result, scan: scan)
+    }
+
+    private static func observations(_ rows: [Reading], scan: LiveScreenFormCells) -> [Match] {
+        guard rows.count >= 2 else { return [] }
+        func neighbors(of index: Int) -> [Int] {
+            let box = rows[index].box
+            return rows.indices.filter { other in
+                other != index && scan.sameColumn(box, rows[other].box)
+                    && abs(box.midY - rows[other].box.midY) <= box.height * 3
+            }
+        }
+        let initialTargets = rows.map { inputTarget(in: $0.box, for: $0.quantity, scan: scan) }
+        let recovered = rows.enumerated().map { index, row -> Quantity? in
+            let peers = neighbors(of: index)
+            guard !peers.isEmpty, hasLeadingAmount(row.quantity, in: row.box), scan.hasOutline(row.box) else { return nil }
+            if initialTargets[index] != nil, peers.contains(where: {
+                initialTargets[$0] != nil && rows[$0].quantity.unit?.text == row.quantity.unit?.text
+            }) { return nil }
+            return recoverUnit(for: row.quantity, in: row.box, pixels: scan.pixels)
+        }
+        let readings = rows.enumerated().map { recovered[$0.offset] ?? $0.element.quantity }
+        let targets = rows.enumerated().map { inputTarget(in: $0.element.box, for: readings[$0.offset], scan: scan) }
+        return rows.enumerated().map { index, row in
+            // A nearby matching input gives stronger evidence than the outline of a single value.
+            let reading = readings[index]
+            let corroborated = neighbors(of: index).contains { other in
+                targets[other] != nil && ((recovered[index] == nil && recovered[other] == nil)
+                    || reading.unit?.text == readings[other].unit?.text)
+            }
+            let hit = corroborated ? targets[index] : nil
+            let observation = LiveScreenObservation(role: .editableText, label: row.name, bounds: reading.rect,
+                                                     hitRect: hit, value: .text(reading.text),
+                                                     evidenceRect: row.box.union(row.caption), allowsVisualVerification: hit != nil)
+            return Match(observation: observation, box: row.box, consumedText: row.consumedText)
+        }
     }
 
     private static func fieldName(_ label: String, at box: CGRect, axis: inout Axis?) -> String? {
@@ -173,7 +231,7 @@ nonisolated enum LiveScreenNumericFields {
         return label.filter(\.isLetter).count >= 2 ? label : nil
     }
 
-    private static func readCaption(beside box: CGRect, scan: Scan) -> LiveScreenDetection.TextLine? {
+    private static func readCaption(beside box: CGRect, scan: LiveScreenFormCells) -> LiveScreenDetection.TextLine? {
         let h = box.height
         let bounds = CGRect(x: box.minX - min(150, h * 8), y: box.minY + h * 0.13,
                             width: min(150, h * 8) - 3, height: h * 0.74).intersection(scan.frame)
@@ -183,21 +241,38 @@ nonisolated enum LiveScreenNumericFields {
         }
     }
 
-    private static func readQuantity(in box: CGRect, pixels: LiveScreenPixels)
-        -> (text: String, rect: CGRect)? {
-        let contents = box.insetBy(dx: max(2, box.height * 0.12), dy: max(2, box.height * 0.13))
+    private static func readQuantity(in box: CGRect, pixels: LiveScreenPixels) -> Quantity? {
+        let contents = quantityArea(in: box)
         let lines = LiveScreenClassicText.read(in: contents, pixels: pixels)
             .sorted { $0.rect.minX < $1.rect.minX }
         guard let first = lines.first,
-              var value = quantity(first.text), contents.insetBy(dx: -1, dy: -1).contains(centre(first.rect)) else { return nil }
+              let amount = quantity(first.text), contents.insetBy(dx: -1, dy: -1).contains(centre(first.rect)) else { return nil }
         if lines.count == 2, let suffix = lines.last,
            abs(suffix.rect.midY - first.rect.midY) <= max(3, first.rect.height * 0.38), isUnit(suffix.text),
-           !value.contains(where: { $0.isLetter || "°%‰".contains($0) }) {
-            value += suffix.text == "°" || suffix.text == "%" ? suffix.text : " " + suffix.text
-        } else if lines.count != 1 {
-            return nil
+           !amount.contains(where: { $0.isLetter || "°%‰".contains($0) }) {
+            return attaching(suffix, to: amount, at: first.rect)
         }
-        return (value, first.rect)
+        return lines.count == 1 ? .init(text: amount, rect: first.rect, unit: nil, amount: amount) : nil
+    }
+
+    private static func recoverUnit(for reading: Quantity, in box: CGRect, pixels: LiveScreenPixels) -> Quantity? {
+        guard hasLeadingAmount(reading, in: box) else { return nil }
+        let contents = quantityArea(in: box)
+        let suffixLane = contents.intersection(CGRect(x: box.midX, y: box.minY, width: box.width / 2, height: box.height))
+        // Faint suffix strokes can disappear in binary OCR. Read the separately positioned lane in shades.
+        let lines = LiveScreenClassicText.readPreservingShades(in: suffixLane, pixels: pixels)
+        guard lines.count == 1, let suffix = lines.first, isUnit(suffix.text),
+              isSeparateUnit(suffix.rect, from: reading.rect, in: box) else { return nil }
+        return attaching(suffix, to: reading.amount, at: reading.rect)
+    }
+
+    private static func attaching(_ unit: LiveScreenDetection.TextLine, to amount: String, at rect: CGRect) -> Quantity {
+        let spacing = unit.text == "°" || unit.text == "%" ? "" : " "
+        return .init(text: amount + spacing + unit.text, rect: rect, unit: unit, amount: amount)
+    }
+
+    private static func quantityArea(in box: CGRect) -> CGRect {
+        box.insetBy(dx: max(2, box.height * 0.12), dy: max(2, box.height * 0.13))
     }
 
     private static func quantity(_ raw: String) -> String? {
@@ -222,91 +297,24 @@ nonisolated enum LiveScreenNumericFields {
 
     private static func centre(_ rect: CGRect) -> CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
 
-    private struct Scan {
-        let pixels: LiveScreenPixels
-        let frame: CGRect
-        var step: CGFloat { max(0.72, pixels.sampleSpacing) }
+    private static func hasLeadingAmount(_ quantity: Quantity, in box: CGRect) -> Bool {
+        !quantity.amount.contains(where: { $0.isLetter || "°%‰".contains($0) }) && box.contains(quantity.rect)
+            && quantity.rect.minX - box.minX <= box.height * 0.55 && quantity.rect.maxX < box.midX
+    }
 
-        func sameColumn(_ a: CGRect, _ b: CGRect) -> Bool {
-            abs(a.minX - b.minX) <= 3 && abs(a.maxX - b.maxX) <= 3 && abs(a.height - b.height) <= 5
-        }
+    private static func isSeparateUnit(_ unit: CGRect, from amount: CGRect, in box: CGRect) -> Bool {
+        box.contains(unit) && unit.midX >= box.minX + box.width * 0.68
+            && unit.minX - amount.maxX >= box.height * 0.75
+            && abs(unit.midY - amount.midY) <= box.height * 0.24
+    }
 
-        func cell(after label: CGRect) -> CGRect? {
-            let h = label.height
-            let start = label.maxX + max(4, h * 0.35)
-            let end = min(label.maxX + min(300, h * 20), frame.maxX - 3)
-            let y = label.midY
-            let marks = [y - h * 0.36, y, y + h * 0.36]
-            let rails = edges(from: start, to: end, along: marks, vertical: true)
-            for (index, left) in rails.prefix(8).enumerated() {
-                for right in rails.dropFirst(index + 1) where (max(40, h * 3)...min(270, h * 20)).contains(right - left) {
-                    if let cell = cell(between: left, and: right, around: y), cell.height >= h * 1.05 { return cell }
-                }
-            }
-            return nil
-        }
-
-        func cell(between left: CGFloat, and right: CGFloat, around y: CGFloat) -> CGRect? {
-            let width = right - left
-            guard width >= 40, frame.minY + 8 < y, y < frame.maxY - 8 else { return nil }
-            let sides = [y - 4, y, y + 4]
-            guard hasEdge(at: left, along: sides, vertical: true), hasEdge(at: right, along: sides, vertical: true),
-                  sides.filter({ pairedBacking(left: left, right: right, at: $0) }).count >= 2 else { return nil }
-            let spans = [0.20, 0.33, 0.66, 0.80].map { left + width * $0 }
-            guard let top = edges(from: max(frame.minY + 2, y - 21), to: y - 5, along: spans, vertical: false).last,
-                  let bottom = edges(from: y + 5, to: min(y + 21, frame.maxY - 2), along: spans, vertical: false).first,
-                  (12...36).contains(bottom - top), abs((bottom + top) / 2 - y) <= (bottom - top) * 0.29 else { return nil }
-            let box = CGRect(x: left, y: top, width: width, height: bottom - top)
-            let backing = [0.18, 0.35, 0.64, 0.83].compactMap { fraction in
-                pixels.colour(at: CGPoint(x: left + width * fraction, y: top + box.height * 0.23))
-            }
-            guard backing.contains(where: { color in
-                color.chroma <= 0.20 && backing.filter { $0.distance(to: color) <= 0.065 }.count >= 3
-            }) else { return nil }
-            return box
-        }
-
-        private func pairedBacking(left: CGFloat, right: CGFloat, at y: CGFloat) -> Bool {
-            let margin = max(2, step * 1.9)
-            func same(_ a: CGFloat, _ b: CGFloat) -> Bool {
-                guard let first = pixels.colour(at: CGPoint(x: a, y: y)),
-                      let second = pixels.colour(at: CGPoint(x: b, y: y)) else { return false }
-                return first.distance(to: second) <= 0.065
-            }
-            return same(left - margin, right + margin) && same(left + margin, right - margin)
-        }
-
-        private func edges(from start: CGFloat, to end: CGFloat, along marks: [CGFloat], vertical: Bool) -> [CGFloat] {
-            guard start <= end else { return [] }
-            let origin = vertical ? frame.minX : frame.minY
-            let first = origin + (ceil((start - origin) / step - 0.5) + 0.5) * step
-            var result: [CGFloat] = []
-            var run: [CGFloat] = []
-            for coordinate in stride(from: first, through: end, by: step) {
-                if hasEdge(at: coordinate, along: marks, vertical: vertical) {
-                    run.append(coordinate)
-                } else if !run.isEmpty {
-                    if run.count <= 6 { result.append(run[run.count / 2]) }
-                    run.removeAll(keepingCapacity: true)
-                }
-            }
-            if !run.isEmpty, run.count <= 6 { result.append(run[run.count / 2]) }
-            return result
-        }
-
-        private func hasEdge(at coordinate: CGFloat, along marks: [CGFloat], vertical: Bool) -> Bool {
-            let distance = max(1, step * 1.3)
-            var count = 0
-            for mark in marks {
-                func colour(_ offset: CGFloat) -> LiveScreenPixels.Colour? {
-                    pixels.colour(at: vertical ? CGPoint(x: coordinate + offset, y: mark)
-                                    : CGPoint(x: mark, y: coordinate + offset))
-                }
-                guard let a = colour(-distance), let b = colour(0), let c = colour(distance),
-                      max(a.distance(to: b), a.distance(to: c), b.distance(to: c)) >= 0.057 else { continue }
-                count += 1
-            }
-            return count >= 3
-        }
+    private static func inputTarget(in box: CGRect, for quantity: Quantity, scan: LiveScreenFormCells) -> CGRect? {
+        let h = box.height
+        guard let unit = quantity.unit?.rect, hasLeadingAmount(quantity, in: box),
+              isSeparateUnit(unit, from: quantity.rect, in: box), scan.hasOutline(box) else { return nil }
+        // The trailing unit can be a separate drawing. Keep input inside the leading text lane.
+        let margin = max(2, h * 0.14)
+        return CGRect(x: box.minX + margin, y: box.minY + margin,
+                      width: unit.minX - box.minX - margin * 2, height: h - margin * 2)
     }
 }

@@ -3,6 +3,18 @@ import CoreGraphics
 import TurnOverCore
 
 func liveScreenPointerEvidenceTests() {
+    test("live recognition: the pointer's own posted move can reach the event counter late") {
+        let target = CGPoint(x: 73, y: 308)
+        func stayed(_ point: CGPoint, counter: UInt32) -> Bool {
+            LiveScreenPointerEvidence.stayedAtPostedPoint(point, expected: target, movesBefore: 1195,
+                                                          movesNow: counter, postedMoves: 1)
+        }
+        check(stayed(target, counter: 1195), "the cursor can reach its destination before the counter increments")
+        check(stayed(target, counter: 1196), "the delayed update still belongs to the posted move")
+        check(!stayed(target, counter: 1197), "an extra movement cancels the hover even at the same location")
+        check(!stayed(CGPoint(x: 76, y: 308), counter: 1196), "an unexpected location cancels the hover")
+    }
+
     test("live recognition: a button hover preserves its glyph and the surrounding surface") {
         let frame = CGRect(x: 0, y: 0, width: 76, height: 66)
         let target = CGRect(x: 26, y: 21, width: 24, height: 24)
@@ -41,6 +53,26 @@ func liveScreenPointerEvidenceTests() {
             check(visibleTip?.contains(CGPoint(x: tooltip.midX, y: tooltip.midY)) == true,
                   "the new panel can be read separately from any press evidence")
             expect(LiveScreenTooltipEvidence.panel(before: off, hovered: off, target: target), nil)
+        }
+    }
+
+    test("live recognition: a compact tooltip has room for a short caption") {
+        let frame = CGRect(x: 0, y: 0, width: 94, height: 84)
+        let target = CGRect(x: 28, y: 21, width: 24, height: 24)
+        let tooltip = CGRect(x: 28, y: target.maxY + 13, width: 22, height: 15)
+        let square = CGRect(x: tooltip.minX, y: tooltip.minY, width: tooltip.height, height: tooltip.height)
+        for density in [1, 2] {
+            guard let before = pointerImage(frame: frame, target: target, density: density),
+                  let caption = pointerImage(frame: frame, target: target, density: density, extraMark: tooltip),
+                  let mark = pointerImage(frame: frame, target: target, density: density, extraMark: square)
+            else { check(false, "the fixture renders"); continue }
+            let off = LiveScreenPointerEvidence.Sample(image: before, bounds: frame)
+            let on = LiveScreenPointerEvidence.Sample(image: caption, bounds: frame)
+            let decoration = LiveScreenPointerEvidence.Sample(image: mark, bounds: frame)
+            let panel = LiveScreenTooltipEvidence.panel(before: off, hovered: on, target: target)
+            check(panel?.contains(CGPoint(x: tooltip.midX, y: tooltip.midY)) == true,
+                  "a caption such as Up can have a narrow backing panel")
+            expect(LiveScreenTooltipEvidence.panel(before: off, hovered: decoration, target: target), nil)
         }
     }
 

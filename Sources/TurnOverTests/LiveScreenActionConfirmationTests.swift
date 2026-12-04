@@ -23,6 +23,28 @@ func liveScreenActionConfirmationTests() {
               "the newly visible panel has two independently actionable controls")
     }
 
+    test("live screen action: a native edit waits for the app to name the focused editor") {
+        let bounds = CGRect(x: 20, y: 30, width: 90, height: 18)
+        var observation = LiveScreenObservation(role: .editableText, label: "Layer height", bounds: bounds,
+                                                state: .init(isFocused: false), value: .text("0.2"))
+        var nextID: UInt64 = 0
+        let before = LiveScreenTree.update([], with: [.init(observation: observation, surface: 1)], nextID: &nextID)
+        let target = before[0]
+        observation.state.isFocused = true
+        let field = LiveScreenTree.update(before, with: [.init(observation: observation, surface: 1)], nextID: &nextID)[0]
+        let otherWindow = LiveScreenTree.update(before, with: [.init(observation: observation, surface: 2)], nextID: &nextID)[0]
+        check(!LiveScreenActionConfirmation.editingFocusObserved(from: target, to: field, requiresNativeFocus: true,
+                                                                  focusedEditor: nil), "a cached focus flag cannot release typing")
+        check(!LiveScreenActionConfirmation.editingFocusObserved(from: target, to: field, requiresNativeFocus: true,
+                                                                  focusedEditor: otherWindow.id), "another editor has focus")
+        check(!LiveScreenActionConfirmation.editingFocusObserved(from: target, to: otherWindow, requiresNativeFocus: true,
+                                                                  focusedEditor: target.id), "a replacement surface cannot inherit the edit")
+        check(LiveScreenActionConfirmation.editingFocusObserved(from: target, to: field, requiresNativeFocus: true,
+                                                                 focusedEditor: target.id), "exact app focus confirms a field without a pixel target")
+        check(LiveScreenActionConfirmation.editingFocusObserved(from: target, to: field, requiresNativeFocus: false,
+                                                                 focusedEditor: nil), "painted focus remains sufficient for a visual editor")
+    }
+
     test("live screen action: checkbox feedback requires an observed mark and remaining chrome") {
         let frame = CGRect(x: -50, y: 20, width: 70, height: 48)
         let mark = CGRect(x: -27, y: 35, width: 18, height: 18)

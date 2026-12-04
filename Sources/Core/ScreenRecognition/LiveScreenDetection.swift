@@ -333,7 +333,15 @@ nonisolated package enum LiveScreenDetection {
                     usedText.formUnion(match.consumedText)
                     occupied.append(match.observation.bounds)
                 }
-                for match in LiveScreenNumericFields.detect(lines: text, excluding: usedText, pixels: pixels, frame: frame)
+                let form = LiveScreenFormCells(pixels: pixels, frame: frame)
+                let columns = form.columns(in: text, excluding: usedText)
+                for selector in LiveScreenClassicSelectors.leading(in: text, excluding: usedText, columns: columns, scan: form) {
+                    guard !occupied.contains(where: { $0.intersects(selector.bounds) }), let evidence = selector.evidenceRect else { continue }
+                    result.append(selector)
+                    usedText.formUnion(text.indices.filter { evidence.contains(center(text[$0].rect)) })
+                    occupied.append(selector.bounds)
+                }
+                for match in LiveScreenNumericFields.detect(lines: text, excluding: usedText, scan: form, columns: columns)
                     where usedText.isDisjoint(with: match.consumedText) && !occupied.contains(where: { $0.intersects(match.box) }) {
                     result.append(match.observation)
                     usedText.formUnion(match.consumedText)
@@ -413,6 +421,10 @@ nonisolated package enum LiveScreenDetection {
            let menu = popup(in: frame, anchor: popupAnchor, contours: contours, text: text) {
             let items = text.indices.filter { menu.contains(center(text[$0].rect)) }
             if !items.isEmpty {
+                if frame.contains(center(popupAnchor)),
+                   !result.contains(where: { $0.role == .popUpButton && $0.bounds.intersects(popupAnchor) }) {
+                    result.append(.init(role: .popUpButton, label: "", bounds: popupAnchor, state: .init(isExpanded: true)))
+                }
                 result.append(contentsOf: collection(menu, items: items, text: text, pixels: pixels, isMenu: true))
                 usedText.formUnion(items)
             }

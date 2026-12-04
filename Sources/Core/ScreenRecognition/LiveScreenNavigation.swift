@@ -28,6 +28,7 @@ package final class LiveScreenNavigation {
 
     package var isReading: Bool { !nodes.isEmpty && editingID == nil && session.isCurrentWindow }
     package var isEditing: Bool { editingID != nil && session.isCurrentWindow }
+    var takesApplicationArrows: Bool { usesApplicationKeyboard && session.isCurrentWindow }
 
     package struct KeyboardChoiceAnchor: Sendable {
         let origin: LiveScreenNode
@@ -228,6 +229,7 @@ package final class LiveScreenNavigation {
         adjustingID = nil
         if enabled { session.cancelTooltipProbe() }
         if !enabled { session.cancelApplicationFocus() }
+        ArrowQuickNav.updateApplicability()
     }
 
     func followApplicationFocus(_ id: UInt64) {
@@ -297,12 +299,16 @@ package final class LiveScreenNavigation {
         if let item { focus(item) } else { Tones.edge() }
     }
 
-    package func quickArrow(_ key: String) -> Bool {
+    package func quickArrow(_ key: String, search: (roles: Set<String>, name: String)? = nil) -> Bool {
         if key == "upArrow" || key == "downArrow" {
+            let forward = key == "downArrow"
             if session.isCurrentWindow, session.isWaitingForKeyboardChoice { return true }
             if let current, current.isKeyboardChoice, isReading {
-                return stepChoice(forward: key == "downArrow", from: current.id)
+                return stepChoice(forward: forward, from: current.id)
             }
+            // A popup or slider owns its directional keys even when the Quick Nav rotor has a kind selected.
+            if popupID == nil, adjustingID == nil, let search,
+               find(roles: search.roles, forward: forward, kind: search.name) { return true }
         }
         switch key {
         case "leftArrow": return adjust(increase: false) || step(forward: false)
@@ -447,6 +453,22 @@ package final class LiveScreenNavigation {
             }
             self.speak([message])
         }
+    }
+
+    func readHelp() -> Bool {
+        guard isReading else { return false }
+        if let current {
+            if let help = current.native?.help ?? session.knownTooltipName(for: current) {
+                speak([help])
+                return true
+            }
+            if popupID == nil, LiveScreenTooltipEvidence.canRead(current.observation) {
+                readTooltip(expectedID: current.id)
+                return true
+            }
+        }
+        Speech.speakMessage(String(localized: "no help tag", comment: "An item with no help tag"))
+        return true
     }
 
     private func readTooltip(expectedID id: UInt64) {
@@ -701,7 +723,7 @@ package final class LiveScreenNavigation {
             guard session.isCurrentWindow else { return nil }
             if key == "escape", gesture.modifiers.isEmpty { return .stop }
             if key == "tab", editingID != nil { return .leaveEditAndTab }
-            if session.isWaitingForEditing, gesture.isTypingKeyForCaretFocus || key == "enter" || key == "numpadEnter" { return .held }
+            if session.isWaitingForEditing, gesture.isTypingKeyForCaretFocus || ["tab", "enter", "numpadEnter"].contains(key) { return .held }
             return nil
         }
         if usesApplicationKeyboard {

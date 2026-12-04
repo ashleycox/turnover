@@ -624,9 +624,13 @@ public enum ArrowQuickNav {
          String(localized: "Images", comment: "A rotor kind"), String(localized: "Buttons", comment: "A rotor kind")]
     }
 
-    /// On is on everywhere, as VoiceOver's: in a text field too the arrows are Quick Nav's until it is turned off
-    /// (it stood aside in text, so Quick Nav "didn't work" in Claude's prompt, 17 Oct 2026).
-    static var isActiveHere: Bool { on && config.general.macKeys && !LiveScreenNavigation.shared.isEditing }
+    /// As in VoiceOver, ordinary text fields keep Quick Nav until it is turned off. Recognition can hand its
+    /// arrows to the application, which also allows text editing and keyboard navigation inside a guest.
+    static var isActiveHere: Bool { ownsArrows(whenConfigured: on && config.general.macKeys, in: .shared) }
+
+    package static func ownsArrows(whenConfigured enabled: Bool, in live: LiveScreenNavigation) -> Bool {
+        enabled && !live.isEditing && !live.takesApplicationArrows
+    }
 
     static func updateApplicability() { applies.value = isActiveHere }
 
@@ -714,11 +718,11 @@ public enum ArrowQuickNav {
     }
 
     static func run(_ key: String) {
-        let live = LiveScreenNavigation.shared
-        if live.isReading, let kind, ["upArrow", "downArrow"].contains(key),
-           let roles = BrowseModeDocument.quickNavRoles[kinds[kind]],
-           live.find(roles: roles, forward: key == "downArrow", kind: kindNames[kind]) { return }
-        if live.quickArrow(key) { return }
+        let search = kind.flatMap { index -> (roles: Set<String>, name: String)? in
+            guard key == "upArrow" || key == "downArrow", let roles = BrowseModeDocument.quickNavRoles[kinds[index]] else { return nil }
+            return (roles, kindNames[index])
+        }
+        if LiveScreenNavigation.shared.quickArrow(key, search: search) { return }
         if let d = API.focusTreeInterceptor, !d.passThrough {
             switch key {
             case "leftArrow": d.move(.line, -1)

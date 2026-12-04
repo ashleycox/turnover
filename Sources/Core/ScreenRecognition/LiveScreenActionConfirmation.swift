@@ -30,6 +30,14 @@ nonisolated package enum LiveScreenActionConfirmation {
         return candidates.count == 1
     }
 
+    package static func editingFocusObserved(from target: LiveScreenNode, to current: LiveScreenNode?,
+                                              requiresNativeFocus: Bool, focusedEditor: UInt64?) -> Bool {
+        guard let current, current.id == target.id, current.surface == target.surface,
+              [.editableText, .searchField, .comboBox].contains(current.role),
+              current.state.isFocused == true, current.state.isEnabled != false else { return false }
+        return !requiresNativeFocus || focusedEditor == target.id
+    }
+
     /// A later frame can lose a label, value or mark when a control is redrawn. Only a state actually
     /// observed after input may confirm the action.
     package static func observed(_ action: LiveScreenAction, from before: LiveScreenNode, to after: LiveScreenNode?) -> Bool {

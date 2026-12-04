@@ -620,10 +620,10 @@ public final class GlobalCommands: ScriptableObject {
     /// Where TurnOver, not the app, holds the place (a chat's messages): the shortcut menu is TurnOver's list of the
     /// item's actions. True when handled.
     public static var contextMenuHandler: (() -> Bool)?
-    /// The context menu for what TurnOver is on, before the app's own: a view's item (contextMenuHandler), or on a
-    /// page in browse mode, the link or control at the reading position, as NVDA and VoiceOver open it (a tester,
-    /// 13 Oct 2026: on a link the page's menu came up, without "open in a new tab", until he interacted with it).
+    /// Start with the reader's own cursor, which may be on a recognised control, a view's item, or a page in browse
+    /// mode. An app's caret or focus can be on a different control while TurnOver holds the reading position.
     public static func openContextMenu() -> Bool {
+        if LiveScreenNavigation.shared.actionsMenu() { return true }
         if contextMenuHandler?() == true { return true }
         if let d = API.focusTreeInterceptor, !d.passThrough, d.showContextMenuAtCaret() { return true }
         return false

@@ -121,7 +121,9 @@ nonisolated enum LiveScreenDetail {
             item.parentKey = nil
             result.removeAll {
                 ($0.role == .staticText && item.bounds.contains(center($0.bounds)) && namesMatch($0.label, item.label)) ||
-                    ($0.role == .image && hit.contains(center($0.bounds)))
+                    ($0.role == .image && hit.contains(center($0.bounds))) ||
+                    (item.role == .editableText && isNumericReading($0) &&
+                        hit.contains(center($0.bounds)) && namesMatch($0.label, item.label))
             }
             result.append(item)
             if item.role == .radioButton { addedRadio = true }

@@ -64,8 +64,8 @@ When something isn't read well
   key once to leave, or set it to start automatically in the TurnOver menu, This app.
   With VoiceOver keys, use VO-I to find a recognised item by name and VO-U to find one by kind. Selecting an
   item there moves the reading cursor. VO-Space requests its default action, and VO-Shift-Space can click a
-  visible control at the reading cursor. TurnOver groups controls into toolbars and panes when it can see the
-  divisions between them.
+  visible control at the reading cursor. VO-Shift-M opens Actions for that item, and VO-Shift-H reads its help
+  or tooltip. TurnOver groups controls into toolbars and panes when it can see the divisions between them.
   When TurnOver recognises a keyboard-only menu, Up and Down move the application's highlight. Press Return
   on the highlighted choice to activate it.
   If an app or a virtual machine has its own keyboard navigation, choose **Use application keyboard

@@ -4,6 +4,11 @@ import Foundation
 
 /// A bare glyph stays readable. A user-requested press can use a fresh, local hover response.
 nonisolated package enum LiveScreenPointerEvidence {
+    package static func stayedAtPostedPoint(_ point: CGPoint, expected: CGPoint,
+                                            movesBefore: UInt32, movesNow: UInt32, postedMoves: UInt32) -> Bool {
+        movesNow &- movesBefore <= postedMoves && hypot(point.x - expected.x, point.y - expected.y) <= 2
+    }
+
     static func hasPeer(_ target: LiveScreenObservation, among items: [LiveScreenObservation]) -> Bool {
         let a = target.bounds
         return items.contains { item in
