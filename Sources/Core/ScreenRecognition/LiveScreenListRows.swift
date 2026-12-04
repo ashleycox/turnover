@@ -3,6 +3,78 @@ import CoreGraphics
 import Vision
 
 nonisolated enum LiveScreenListRows {
+    /// A prior list supplies search coordinates. Its outline, row dividers, labels, selection,
+    /// and hit regions must be read from the current frame before the list can be published again.
+    static func recoverKnown(_ group: LiveScreenObservation, rows: [LiveScreenObservation],
+                             image: CGImage, frame: CGRect) -> [LiveScreenObservation]? {
+        let previous = group.bounds
+        guard !Task.isCancelled, group.role == .list, let key = group.key, (3...12).contains(rows.count),
+              (44...480).contains(previous.width), (57...420).contains(previous.height),
+              frame.contains(previous.insetBy(dx: -6, dy: -6)),
+              rows.allSatisfy({ $0.role == .listItem && $0.parentKey == key && (1...80).contains($0.label.count) }),
+              let pixels = LiveScreenPixels(image: image, frame: frame) else { return nil }
+        let prior = rows.sorted { $0.bounds.midY < $1.bounds.midY }
+        let centers = prior.map { ($0.hitRect ?? $0.bounds).midY }
+        let intervals = zip(centers, centers.dropFirst())
+        let distances = intervals.map { $1 - $0 }
+        guard let pitch = distances.min(), (12...42).contains(pitch),
+              distances.allSatisfy({ $0 - pitch <= max(4, pitch * 0.20) }),
+              Set(prior.map(\.label)).count == prior.count,
+              let left = rail(near: previous.minX, across: previous.minY...previous.maxY, vertical: true, pixels: pixels),
+              let right = rail(near: previous.maxX, across: previous.minY...previous.maxY, vertical: true, pixels: pixels),
+              let top = rail(near: previous.minY, across: left...right, vertical: false, pixels: pixels),
+              let bottom = rail(near: previous.maxY, across: left...right, vertical: false, pixels: pixels) else { return nil }
+        let pane = CGRect(x: left, y: top, width: right - left, height: bottom - top)
+        let range = (left + 4)...(right - 4)
+        let dividers = intervals.compactMap {
+            rail(near: ($0 + $1) / 2, across: range, vertical: false, pixels: pixels)
+        }
+        guard dividers.count == rows.count - 1 else { return nil }
+        let edges = [top] + dividers + [bottom]
+        let ranges = zip(edges, edges.dropFirst()).map { CGRect(x: left, y: $0, width: pane.width, height: $1 - $0) }
+        let margin = min(9, max(4, pane.width * 0.04))
+        let halfHeight = pitch * 0.37
+        let strips = ranges.indices.map { index -> CGRect in
+            let range = ranges[index]
+            // At 1×, a new OCR box can move the next crop by a fraction of a point and
+            // change the sampled ink. Keep the verified strip inside the freshly measured row.
+            if let proof = prior[index].evidenceRect, (20...300).contains(proof.width),
+               (8...42).contains(proof.height), range.insetBy(dx: 2, dy: 1).contains(proof) {
+                return proof
+            }
+            return CGRect(x: left + margin, y: centers[index] - halfHeight, width: min(300, pane.width - margin * 2),
+                          height: halfHeight * 2).intersection(range.insetBy(dx: 0, dy: 2))
+        }
+        guard strips.allSatisfy({ !$0.isNull && $0.height >= 8 }) else { return nil }
+        var labels = LiveScreenClassicText.readStrips(in: strips, pixels: pixels)
+        if labels.count == rows.count - 1 {
+            // Vision can omit the first short label in a batch at one pixel per point.
+            let missing = strips.filter { strip in
+                !labels.contains { strip.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY)) }
+            }
+            if missing.count == 1, let area = missing.first {
+                labels += LiveScreenClassicText.read(in: area, pixels: pixels)
+                labels.sort { $0.rect.midY < $1.rect.midY }
+            }
+        }
+        guard labels.count == rows.count, let leading = labels.first?.rect.minX else { return nil }
+
+        var selected = 0
+        var recovered: [LiveScreenObservation] = []
+        for (index, label) in labels.enumerated() {
+            let names = prior.indices.filter { matches(label.text, prior[$0].label) }
+            let hit = label.rect.intersection(ranges[index].insetBy(dx: 1, dy: 1))
+            guard names == [index], strips[index].contains(CGPoint(x: label.rect.midX, y: label.rect.midY)),
+                  fits(label, leading: leading, pitch: pitch, inside: pane), hit.width >= 4, hit.height >= 3 else { return nil }
+            let highlighted = pixels.highlight(in: pane, at: label.rect.midY, rowHeight: label.rect.height + 10)
+            if highlighted { selected += 1 }
+            recovered.append(.init(role: .listItem, label: prior[index].label, bounds: ranges[index], hitRect: hit,
+                                   state: .init(isSelected: highlighted ? true : nil), parentKey: key,
+                                   evidenceRect: strips[index]))
+        }
+        return [.init(role: .list, label: "", bounds: pane, key: key, multiSelect: selected >= 2 ? true : nil)] + recovered
+    }
+
     /// Fast OCR can omit a row when several adjacent selections use the same fill. The existing
     /// captions and two matching divider locations constrain a small reread of the missing row.
     static func recoverMissing(between lines: [LiveScreenDetection.TextLine], in bounds: CGRect,
@@ -61,5 +133,34 @@ nonisolated enum LiveScreenListRows {
         return bounds.contains(rect) && abs(rect.minX - leading) <= 9 && rect.maxX < bounds.maxX - 12
             && rect.height <= pitch * 0.70 && row.text.count <= 100 && row.text.contains(where: \.isLetter)
             && row.text.split(whereSeparator: \.isWhitespace).count <= 8
+    }
+
+    private static func rail(near expected: CGFloat, across extent: ClosedRange<CGFloat>, vertical: Bool,
+                             pixels: LiveScreenPixels) -> CGFloat? {
+        for shift in [0.0, -0.5, 0.5, -1, 1, -1.5, 1.5, -2, 2, -2.5, 2.5, -3, 3] {
+            let position = expected + shift
+            let samples = (1...9).compactMap { index -> LiveScreenPixels.Colour? in
+                let along = extent.lowerBound + (extent.upperBound - extent.lowerBound) * CGFloat(index) / 10
+                func sample(_ offset: CGFloat) -> LiveScreenPixels.Colour? {
+                    pixels.colour(at: vertical ? CGPoint(x: position + offset, y: along) : CGPoint(x: along, y: position + offset))
+                }
+                guard let ink = sample(0), let before = sample(-2.5), let after = sample(2.5),
+                      ink.distance(to: before) >= 0.12, ink.distance(to: after) >= 0.12,
+                      before.distance(to: after) <= 0.115 else { return nil }
+                return ink
+            }
+            if samples.contains(where: { ink in samples.filter { $0.distance(to: ink) <= 0.10 }.count >= 7 }) { return position }
+        }
+        return nil
+    }
+
+    private static func matches(_ fresh: String, _ previous: String) -> Bool {
+        if fresh == previous { return true }
+        let old = Array(previous), new = Array(fresh)
+        guard old.count >= 5, abs(old.count - new.count) <= 1 else { return false }
+        let prefix = zip(old, new).prefix { $0 == $1 }.count
+        let oldSkip = old.count >= new.count ? 1 : 0
+        let newSkip = new.count >= old.count ? 1 : 0
+        return old.dropFirst(prefix + oldSkip).elementsEqual(new.dropFirst(prefix + newSkip))
     }
 }

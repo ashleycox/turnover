@@ -36,6 +36,12 @@ nonisolated enum LiveScreenClassicText {
         return recognize([strip], correction: true)
     }
 
+    static func readStrips(in areas: [CGRect], pixels: LiveScreenPixels) -> [LiveScreenDetection.TextLine] {
+        let strips = areas.compactMap { raster(in: $0, pixels: pixels) }
+        guard strips.count == areas.count else { return [] }
+        return recognize(strips, correction: true)
+    }
+
     static func value(in area: CGRect, focused: Bool, pixels: LiveScreenPixels) -> String? {
         let margin = focused ? pixels.sampleSpacing : 0
         let inner = area.insetBy(dx: margin, dy: margin)

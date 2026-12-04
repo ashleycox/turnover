@@ -475,6 +475,7 @@ package final class LiveScreenSession {
         let patch = unchanged && consecutive && anchor == nil ? scanRegion(for: frame) : nil
         let previousToggles = unchanged ? previousVisual[frame.window.id, default: []]
             .compactMap(LiveScreenDetection.ToggleReference.init) : []
+        let visibleList = previousFrame?.window == frame.window && anchor == nil ? readingList(on: frame.window.id) : nil
         let findDetail = isPrimary && patch == nil && anchor == nil && detailTask == nil && editingID == nil &&
             actionIntent == nil && (detailStartedAt.map { $0.duration(to: .now) >= .seconds(1) } ?? true)
         let detail = isPrimary && unchanged ? detailed : nil
@@ -484,7 +485,8 @@ package final class LiveScreenSession {
         analysis = Task { [weak self] in
             let result = await Self.analyse(frame, popupAnchor: anchor, patch: patch,
                                             native: includeAX ? nil : (isPrimary ? previousAX : []),
-                                            previousToggles: previousToggles, detail: detail, checkbox: checkbox, findDetail: findDetail)
+                                            previousToggles: previousToggles, detail: detail, checkbox: checkbox,
+                                            visibleList: visibleList, findDetail: findDetail)
             guard let self, !Task.isCancelled, cycle == self.generation else { return }
             self.analysis = nil
             if !self.privateScreen, NSWorkspace.shared.frontmostApplication?.processIdentifier == frame.window.pid,
@@ -563,6 +565,38 @@ package final class LiveScreenSession {
             }
             return LiveScreenDetail.merge(others, adding: [verified])
         }
+    }
+
+    private nonisolated struct VisibleList: Sendable {
+        let group: LiveScreenObservation
+        let rows: [LiveScreenObservation]
+
+        func recover(in frame: LiveScreenFrame, from observations: [LiveScreenObservation]) -> [LiveScreenObservation] {
+            let centre = CGPoint(x: group.bounds.midX, y: group.bounds.midY)
+            guard !observations.contains(where: { $0.role == .list && $0.bounds.contains(centre) }),
+                  let list = LiveScreenListRows.recoverKnown(group, rows: rows, image: frame.image, frame: frame.imageBounds)
+            else { return observations }
+            let verifiedRows = list.filter { $0.role == .listItem }
+            let rest = observations.filter { observation in
+                guard [.staticText, .editableText, .searchField].contains(observation.role) else { return true }
+                let point = CGPoint(x: observation.bounds.midX, y: observation.bounds.midY)
+                return !verifiedRows.contains { $0.bounds.contains(point) }
+            }
+            return rest + list
+        }
+    }
+
+    private func readingList(on window: CGWindowID) -> VisibleList? {
+        let cursor = actionIntent?.node.id ?? navigation.currentID
+        guard let current = nodes.first(where: { $0.id == cursor && $0.surface == window }),
+              let group = nodes.first(where: {
+                  $0.id == (current.role == .list ? current.id : current.parentID) && $0.role == .list &&
+                      $0.surface == window && $0.native == nil
+              }) else { return nil }
+        let rows = nodes.filter { $0.parentID == group.id && $0.role == .listItem && $0.surface == window && $0.native == nil }
+        guard (3...12).contains(rows.count),
+              rows.allSatisfy({ $0.observation.hitRect != nil && !$0.isKeyboardChoice }) else { return nil }
+        return VisibleList(group: group.observation, rows: rows.map(\.observation))
     }
 
     private nonisolated struct Detail: Sendable {
@@ -689,7 +723,8 @@ package final class LiveScreenSession {
     @concurrent nonisolated private static func analyse(_ frame: LiveScreenFrame, popupAnchor: CGRect?, patch: Patch?,
                                                         native cached: [LiveScreenNative.Element]?,
                                                         previousToggles: [LiveScreenDetection.ToggleReference],
-                                                        detail: Detail?, checkbox: VerifiedCheckbox?, findDetail: Bool) async
+                                                        detail: Detail?, checkbox: VerifiedCheckbox?,
+                                                        visibleList: VisibleList?, findDetail: Bool) async
         -> (nodes: [LiveScreenTree.Candidate], native: [LiveScreenNative.Element],
             visual: [LiveScreenObservation], detailAreas: [CGRect], controlRows: [CGRect]) {
         async let recognition = detect(frame, popupAnchor: popupAnchor, patch: patch,
@@ -697,7 +732,8 @@ package final class LiveScreenSession {
         let native = cached ?? LiveScreenNative.read(pid: frame.window.pid, in: frame.window.bounds)
         let scan = await recognition
         let verified = detail?.verified(in: frame) ?? []
-        let scanned = LiveScreenDetail.merge(scan.observations, adding: verified)
+        let observations = visibleList?.recover(in: frame, from: scan.observations) ?? scan.observations
+        let scanned = LiveScreenDetail.merge(observations, adding: verified)
         let visual = checkbox?.read(in: frame).map { VerifiedCheckbox.merge($0, into: scanned) } ?? scanned
         let enriched = cached ?? LiveScreenNative.supplement(native, candidates: verified, pid: frame.window.pid, frame: frame.window.bounds)
         return (LiveScreenNative.merge(visual, with: enriched, surface: frame.window.id), enriched, visual,

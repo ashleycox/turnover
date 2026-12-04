@@ -78,6 +78,13 @@ a single modifier click to extend the selection. TurnOver read both selected row
 from a cleared list. The original 2× frames replayed both selection states, and an isolated 1× crop recovered
 the omitted caption.
 
+Some real 1× captures lost both selected captions and the list outline in the whole-window Vision pass.
+While the cursor is in a previously recognised visual list, the fallback measures all four rails and each
+divider in the current frame and rereads the captions in separate strips. It also reads fresh highlights
+and hit regions. The native selected capture, the 1× selected capture and two 1× cleared captures each
+passed three consecutive rereads. Missing rails, missing dividers, changed captions and ambiguous matches
+all caused the fallback to stop.
+
 The full dark trial also kept the reading cursor with the app's single Tab and its new text-field focus.
 When a redraw left the resized stream at its previous density, an independent capture verified the same
 checkbox before the test posted one click at its new position. The fixture and TurnOver both observed the
