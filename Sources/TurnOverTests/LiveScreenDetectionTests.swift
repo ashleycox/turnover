@@ -636,49 +636,129 @@ func liveScreenDetectionTests() {
         let control = result.first { $0.role == .popUpButton }
         expect(control?.label, "Profile")
         expect(control?.value, .text("Balanced"))
-        expect(control?.hitRect, opener)
+        check(control?.hitRect.map { opener.contains($0) && $0.contains(rect(252, 87, 0, 0).origin) } == true,
+              "the press lands on the measured arrow")
+    }
+
+    test("live screen detection: an outlined form reads wide selectors and blank fields without exposing masked text") {
+        let selector = rect(142, 40, 280, 30)
+        let field = rect(142, 126, 280, 30)
+        let labels = [Text("Mode", rect(42, 48, 43, 12)), Text("Detailed", rect(154, 49, 51, 11)),
+                      Text("Display name", rect(42, 135, 72, 11))]
+        for (chevron, masked) in [(true, false), (true, true), (false, false)] {
+            let image = pixels(scale: 2) { context in
+                context.setFillColor(gray: 0.90, alpha: 1)
+                context.fill(frame)
+                context.setFillColor(gray: 0.94, alpha: 1)
+                context.fill(selector)
+                context.setFillColor(gray: 0.98, alpha: 1)
+                context.fill(field)
+                context.setStrokeColor(gray: 0.66, alpha: 1)
+                context.stroke(selector)
+                context.stroke(field)
+                if chevron {
+                    context.setStrokeColor(gray: 0.18, alpha: 1)
+                    context.move(to: rect(401, 52, 0, 0).origin)
+                    context.addLine(to: rect(407, 57, 0, 0).origin)
+                    context.addLine(to: rect(413, 52, 0, 0).origin)
+                    context.strokePath()
+                }
+                if masked {
+                    context.setFillColor(gray: 0.12, alpha: 1)
+                    for x in [154, 163, 172] { context.fillEllipse(in: rect(CGFloat(x), 138, 5, 5)) }
+                }
+            }
+            let result = LiveScreenDetection.classify(lines: labels, contours: [], pixels: image, frame: frame, originalText: labels)
+            let menu = result.first { $0.role == .popUpButton && $0.label == "Mode" }
+            let entry = result.first { $0.role == .editableText && field.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY)) }
+            expect(menu?.label, chevron ? "Mode" : nil)
+            expect(menu?.value, chevron ? .text("Detailed") : nil)
+            if let menu, chevron && !masked {
+                let value = LiveScreenVisualCaptions.Target(id: 1, observation: menu, component: .value)
+                guard let image,
+                      let sheet = LiveScreenVisualCaptions.makeSheet(image, frame: frame, targets: [value], protected: []),
+                      let tile = sheet.tiles.first else { return check(false, "the measured value supplies an OCR crop") }
+                let box = tile.expected.insetBy(dx: 2, dy: 3)
+                    .applying(CGAffineTransform(scaleX: 1 / CGFloat(sheet.image.width), y: 1 / CGFloat(sheet.image.height)))
+                let reading = LiveScreenAccurateOCR.Line(text: "Detailed view", normalizedBounds: box, confidence: 0.95)
+                let correction = LiveScreenVisualCaptions.corrections(in: sheet, reply: [reading]).first
+                let refined = correction?.observed(as: menu)
+                expect(refined?.displayValue, .text("Detailed view"))
+                expect(refined?.value, .text("Detailed"), "the observed raw value still verifies actions")
+                var replaced = menu
+                replaced.value = .text("Compact")
+                check(correction?.observed(as: replaced) == nil, "an older reading cannot overwrite a changed selection")
+            }
+            expect(entry?.label, chevron && !masked ? "Display name" : nil)
+            expect(entry?.value, nil)
+            if let target = entry?.hitRect { check(field.contains(target), "click remains inside the blank field") }
+        }
     }
 
     test("live screen detection: a backed list recovers omitted rows and reads each selection") {
         let panel = rect(42, 46, 205, 129)
         let font = CTFontCreateWithName("HelveticaNeue-Medium" as CFString, 15, nil)
         let labels = ["Local", "Remote", "Archive"]
-        let image = pixels(scale: 2) { context in
-            context.setFillColor(gray: 0.92, alpha: 1)
-            context.fill(frame)
-            context.setFillColor(gray: 1, alpha: 1)
-            context.fill(panel)
-            context.setFillColor(gray: 0.75, alpha: 1)
-            context.fill(rect(42, 70, 205, 1))
-            func paintText(_ label: String, at y: CGFloat, gray: CGFloat) {
-                let caption = CFAttributedStringCreate(nil, label as CFString, [
-                    kCTFontAttributeName: font,
-                    kCTForegroundColorAttributeName: CGColor(gray: gray, alpha: 1)
-                ] as CFDictionary)!
-                context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-                context.textPosition = rect(51, y, 0, 0).origin
-                CTLineDraw(CTLineCreateWithAttributedString(caption), context)
-            }
-            paintText("Places", at: 64, gray: 0.23)
-            for (index, label) in labels.enumerated() {
-                let top = 71 + CGFloat(index) * 26
-                let selected = index != 1
-                if selected {
-                    context.setFillColor(red: 0.22, green: 0.45, blue: 0.87, alpha: 1)
-                    context.fill(rect(42, top, 205, 26))
+        @MainActor func raster(_ selection: Set<Int>, stripe: Bool = false) -> CGImage? {
+            pixels(scale: 2) { context in
+                context.setFillColor(gray: 0.92, alpha: 1)
+                context.fill(frame)
+                context.setFillColor(gray: 1, alpha: 1)
+                context.fill(panel)
+                context.setFillColor(gray: 0.75, alpha: 1)
+                context.fill(rect(42, 70, 205, 1))
+                func paintText(_ label: String, at y: CGFloat, gray: CGFloat) {
+                    let caption = CFAttributedStringCreate(nil, label as CFString, [
+                        kCTFontAttributeName: font,
+                        kCTForegroundColorAttributeName: CGColor(gray: gray, alpha: 1)
+                    ] as CFDictionary)!
+                    context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+                    context.textPosition = rect(51, y, 0, 0).origin
+                    CTLineDraw(CTLineCreateWithAttributedString(caption), context)
                 }
-                paintText(label, at: top + 18, gray: selected ? 1 : 0)
+                paintText("Places", at: 64, gray: 0.23)
+                for (index, label) in labels.enumerated() {
+                    let top = 71 + CGFloat(index) * 26
+                    let selected = selection.contains(index)
+                    if selected {
+                        context.setFillColor(red: 0.22, green: 0.45, blue: 0.87, alpha: 1)
+                        context.fill(rect(42, top, 205, 26))
+                    } else if stripe && index == 0 {
+                        context.setFillColor(red: 0.22, green: 0.45, blue: 0.87, alpha: 1)
+                        context.fill(rect(42, top + 13, 205, 1))
+                    }
+                    paintText(label, at: top + 18, gray: selected ? 1 : 0)
+                }
             }
         }
         let seed = [Text(labels[0], rect(51, 78, 35, 13))]
-        let result = LiveScreenDetection.classify(lines: seed, contours: [], pixels: image, frame: frame, originalText: seed)
-        let list = result.first { $0.role == .list }
-        let rows = result.filter { $0.role == .listItem }
-        expect(list?.multiSelect, true)
-        expect(rows.count, 3)
-        expect(rows.map(\.state.isSelected), [true, false, true])
-        check(rows.allSatisfy { $0.hitRect.map($0.bounds.contains) == true && $0.parentKey == list?.key },
-              "each measured row has a pointer route within the list")
+        func scan(_ image: CGImage) -> [LiveScreenObservation] {
+            LiveScreenDetection.classify(lines: seed, contours: [], pixels: image, frame: frame, originalText: seed)
+        }
+        guard let before = raster([0]) else { check(false, "could not draw the list"); return }
+        let initial = scan(before)
+        guard let oldList = initial.first(where: { $0.role == .list }) else { check(false, "initial list was missed"); return }
+        let oldRows = initial.filter { $0.role == .listItem }
+        expect(oldRows.map(\.state.isSelected), [true, false, false])
+        let selections: [Set<Int>] = [[0, 2], [0, 1]]
+        for selection in selections {
+            guard let image = raster(selection) else { check(false, "could not draw the updated list"); return }
+            let fresh = scan(image)
+            let updated = LiveScreenListRows.recoverKnown(oldList, rows: oldRows, image: image, frame: frame) ?? []
+            for result in [fresh, updated] {
+                let list = result.first { $0.role == .list }
+                let rows = result.filter { $0.role == .listItem }
+                expect(list?.multiSelect, true)
+                expect(rows.count, 3)
+                expect(rows.map(\.state.isSelected), labels.indices.map { Optional(selection.contains($0)) })
+                check(rows.allSatisfy { $0.hitRect.map($0.bounds.contains) == true && $0.parentKey == list?.key },
+                      "each measured row has a pointer route within the list")
+            }
+            expect(updated.first?.key, oldList.key)
+            expect(updated.dropFirst().map(\.label), oldRows.map(\.label))
+        }
+        guard let thin = raster([], stripe: true) else { check(false, "could not draw the thin stripe"); return }
+        check(!scan(thin).contains { $0.state.isSelected == true }, "a thin colored rule does not select a row")
     }
 
     test("live screen detection: visible list rows with zero or one selected keep capability unknown") {

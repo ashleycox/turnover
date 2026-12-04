@@ -515,7 +515,7 @@ package final class LiveScreenNavigation {
         let item = withReadName(current)
         switch item.role {
         case .editableText, .searchField:
-            if case .text(let text) = item.value, !text.isEmpty { return (item.id, text) }
+            if case .text(let text) = item.observation.displayValue, !text.isEmpty { return (item.id, text) }
         case .staticText, .label, .heading, .textFrame, .document, .terminal:
             if case .text(let text) = item.value, !text.isEmpty { return (item.id, text) }
             let label = Speech.withoutIconGlyphs(item.displayLabel)
@@ -1105,7 +1105,7 @@ package final class LiveScreenNavigation {
     }
 
     private func iconDescription(for item: LiveScreenNode) -> String? {
-        guard item.label.isEmpty, let description = session.knownIconHint(for: item) else { return nil }
+        guard item.displayLabel.isEmpty, let description = session.knownIconHint(for: item) else { return nil }
         return String(localized: "Icon description, \(description)", comment: "A generated description of the control's visible shape")
     }
 
@@ -1217,7 +1217,7 @@ package final class LiveScreenNavigation {
     package static func details(of item: LiveScreenNode) -> (value: String?, states: [String]) {
         let role = item.role, state = item.state
         let value: String?
-        switch item.value {
+        switch item.observation.displayValue {
         case .text(let text) where role != .passwordEdit && text != item.displayLabel: value = text
         case .approximatePosition(let fraction) where fraction.isFinite:
             let percent = Phrases.percent(Int((max(0, min(1, fraction)) * 100).rounded()))

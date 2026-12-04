@@ -294,6 +294,9 @@ nonisolated enum LiveScreenNative {
                 observation.hitRect = visual.hitRect
                 observation.evidenceRect = visual.evidenceRect
                 observation.slider = visual.slider
+                observation.measurementScale = visual.measurementScale
+                observation.clickWithoutHover = visual.clickWithoutHover
+                observation.numericInputCaption = visual.numericInputCaption
                 observation.multiSelect = observation.multiSelect ?? visual.multiSelect
             }
             if observation.role == .passwordEdit {

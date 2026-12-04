@@ -57,8 +57,10 @@ if let path = opt("--exercise-live-screen") {
 
 if let folder = opt("--live-screen-fixtures") {
     // Replay public control captures through Vision and optionally Core ML.
-    // --with-caption-refinement rereads uncertain labels backed by a control.
+    // --with-caption-refinement rereads uncertain labels and measured values.
     // --prepare-accurate-ocr waits for the worker before timing individual frames.
+    // --with-pointer-recheck replays action-time validation at each recovered control's scale.
+    // --follow-fixture-sequence retains reading identities across successive frames of one window.
     struct Fixture: Decodable {
         let name: String
         let width: Double
@@ -66,6 +68,8 @@ if let folder = opt("--live-screen-fixtures") {
         let frameSource: String?
         let knownAreas: [[Double]]?
         let popupAnchor: [Double]?
+        let popupMeasurementScale: Double?
+        let verificationFrame: String?
     }
     Task { @MainActor in
         do {
@@ -86,6 +90,10 @@ if let folder = opt("--live-screen-fixtures") {
                 print("--control-model-layout must be grid, density, scheduled, or known, with --control-model-only")
                 exit(2)
             }
+            let followSequence = args.contains("--follow-fixture-sequence")
+            var previousWindow: [LiveScreenNode] = []
+            var previousBounds: CGRect?
+            var nextID: UInt64 = 0
             for fixture in fixtures {
                 let url = directory.appendingPathComponent(fixture.name + ".png")
                 guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -136,11 +144,20 @@ if let folder = opt("--live-screen-fixtures") {
                 let detection = await LiveScreenDetection.detectProfiled(image, frame: frame,
                                                                           popupAnchor: anchor,
                                                                           includeDetail: accurate || args.contains("--with-detail"),
-                                                                          accurateDetail: accurate, detector: detector)
+                                                                          accurateDetail: accurate, detector: detector,
+                                                                          popupMeasurementScale: fixture.popupMeasurementScale ?? 1)
                 var observations = detection.observations
+                if followSequence, previousBounds == frame, anchor == nil {
+                    let lists = previousWindow.filter { $0.role == .list }
+                    if lists.count == 1, let list = lists.first {
+                        let rows = previousWindow.filter { $0.role == .listItem && $0.parentID == list.id }
+                        observations = LiveScreenListRows.recover(list.observation, rows: rows.map(\.observation),
+                                                                  in: observations, image: image, frame: frame)
+                    }
+                }
                 if refineCaptions, anchor == nil {
-                    let targets = observations.enumerated().map {
-                        LiveScreenVisualCaptions.Target(id: UInt64($0.offset), observation: $0.element)
+                    let targets = observations.enumerated().flatMap {
+                        LiveScreenVisualCaptions.targets(id: UInt64($0.offset), for: $0.element)
                     }
                     let protected = observations.filter { $0.role == .passwordEdit }.map(\.bounds)
                     let corrections = await LiveScreenVisualCaptions.reread(image, frame: frame,
@@ -151,13 +168,36 @@ if let folder = opt("--live-screen-fixtures") {
                     }
                 }
                 let elapsed = started.duration(to: .now).components
-                let detected: [[String: Any]] = observations.map { item in
+                var pointerChecks: [Int: Bool] = [:]
+                if args.contains("--with-pointer-recheck") {
+                    let fresh: CGImage
+                    if let file = fixture.verificationFrame {
+                        let url = directory.appendingPathComponent(file + ".png") as CFURL
+                        guard let source = CGImageSourceCreateWithURL(url, nil),
+                              let screenshot = CGImageSourceCreateImageAtIndex(source, 0, nil) else { exit(2) }
+                        fresh = screenshot
+                    } else { fresh = image }
+                    for (index, item) in observations.enumerated() where item.hitRect != nil {
+                        pointerChecks[index] = await LiveScreenActionConfirmation.replayPointerCheck(item, before: image,
+                                                                                                    fresh: fresh, bounds: frame)
+                    }
+                }
+                let detected: [[String: Any]] = observations.enumerated().map { index, item in
                     var report: [String: Any] = [
                         "role": item.role.rawValue, "label": item.displayLabel, "x": item.bounds.minX, "y": item.bounds.minY,
                         "width": item.bounds.width, "height": item.bounds.height, "hasHitRect": item.hitRect != nil
                     ]
                     if let hit = item.hitRect {
                         report["hitRect"] = ["x": hit.minX, "y": hit.minY, "width": hit.width, "height": hit.height]
+                    }
+                    if item.measurementScale != 1 { report["measurementScale"] = item.measurementScale }
+                    if let verified = pointerChecks[index] { report["pointerRechecked"] = verified }
+                    if args.contains("--with-pointer-recheck"), let slider = item.slider {
+                        func points(_ increase: Bool) -> [CGFloat]? {
+                            slider.movement(increase: increase).map { [$0.from.x, $0.from.y, $0.to.x, $0.to.y] }
+                        }
+                        if let step = points(true) { report["increaseDrag"] = step }
+                        if let step = points(false) { report["decreaseDrag"] = step }
                     }
                     if let checked = item.state.isChecked { report["checked"] = checked }
                     if let enabled = item.state.isEnabled { report["enabled"] = enabled }
@@ -174,7 +214,7 @@ if let folder = opt("--live-screen-fixtures") {
                         report["allowsVisualVerification"] = item.allowsVisualVerification
                     }
                     if let parent = item.parentKey { report["parentKey"] = parent }
-                    switch item.value {
+                    switch item.displayValue {
                     case .text(let value) where item.role != .passwordEdit: report["value"] = value
                     case .approximatePosition(let position): report["position"] = position
                     default: break
@@ -195,8 +235,16 @@ if let folder = opt("--live-screen-fixtures") {
                         let panes = LiveScreenPaneLayout.division(in: image, frame: frame, observations: observations)
                         LiveScreenPaneLayout.group(&candidates, by: panes, surface: 1)
                     }
-                    var id: UInt64 = 0
-                    let window = LiveScreenTree.update([], with: LiveScreenPaneLayout.ordered(candidates), nextID: &id)
+                    if !followSequence { nextID = 0 }
+                    let resize = previousBounds.flatMap { bounds in
+                        bounds == frame ? nil : LiveScreenTree.Resize(surface: 1, from: bounds, to: frame)
+                    }
+                    let window = LiveScreenTree.update(previousWindow, with: LiveScreenPaneLayout.ordered(candidates),
+                                                       resize: resize, nextID: &nextID)
+                    if followSequence {
+                        previousWindow = window
+                        previousBounds = frame
+                    }
                     let opened = window.filter { $0.role == .menu || $0.role == .popupMenu }
                     let dialog = LiveScreenPaneLayout.activeDialog(in: window)
                     let scoped = anchor != nil && opened.count == 1 ? opened.first :

@@ -224,6 +224,16 @@ func liveScreenNavigationTests() {
             expect(focused(from: [0], to: [0]), nil)
             expect(focused(from: [], to: [0, 1]), nil)
             expect(focused(from: [], to: [1], movedLabel: true), nil)
+            func outline(from old: Set<Int>, to new: Set<Int>, movedLabel: Bool = false) -> CGRect? {
+                guard let before = picture(scale: scale, outlines: old),
+                      let after = picture(scale: scale, outlines: new, movedLabel: movedLabel) else { return nil }
+                return LiveScreenFocusEvidence.newOutline(before: before, after: after, frame: frame)
+            }
+            check(outline(from: [0], to: [1]).map { $0.insetBy(dx: -1, dy: -1).contains(fields[1]) } == true,
+                  "find the arriving focus outline where there is no previously recognised control")
+            expect(outline(from: [0], to: []), nil, "a departing outline cannot locate the new focus")
+            expect(outline(from: [], to: [0, 1]), nil, "two arriving outlines are ambiguous")
+            expect(outline(from: [], to: [1], movedLabel: true), nil, "a changing interior is not a focus outline")
         }
     }
 

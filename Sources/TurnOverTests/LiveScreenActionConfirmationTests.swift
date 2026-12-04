@@ -3,6 +3,24 @@ import CoreGraphics
 import TurnOverCore
 
 func liveScreenActionConfirmationTests() {
+    test("live screen measurement: scaled slider and evidence return to the owning display") {
+        let map = LiveScreenMeasurement(scale: 2, origin: CGPoint(x: -1152, y: 64))
+        let track = CGRect(x: 38, y: 82, width: 100, height: 16)
+        let slider = LiveScreenSlider(start: CGPoint(x: 38, y: 90), end: CGPoint(x: 138, y: 90),
+                                      thumb: CGPoint(x: 88, y: 90))
+        let sample = LiveScreenObservation(role: .slider, label: "Volume", bounds: track, hitRect: track,
+                                           value: .approximatePosition(0.5), slider: slider,
+                                           evidenceRect: track.insetBy(dx: -8, dy: -2))
+        let screen = map.screen(sample)
+        expect(screen.bounds, CGRect(x: -1076, y: 228, width: 200, height: 32))
+        expect(screen.evidenceRect, CGRect(x: -1092, y: 224, width: 232, height: 40))
+        expect(screen.measurementScale, 2)
+        expect(screen.value, .approximatePosition(0.5))
+        expect(screen.slider?.movement(increase: true)?.from, CGPoint(x: -976, y: 244))
+        expect(screen.slider?.movement(increase: true)?.to, CGPoint(x: -966, y: 244))
+        expect(map.analysis(screen), sample, "the verification crop sees the original track and hit geometry")
+    }
+
     test("live screen action: dispatch alone and OCR churn cannot confirm button activation") {
         func candidate(_ role: Role, _ label: String, at y: CGFloat, interactive: Bool = true) -> LiveScreenTree.Candidate {
             let bounds = CGRect(x: 10, y: y, width: 80, height: 20)

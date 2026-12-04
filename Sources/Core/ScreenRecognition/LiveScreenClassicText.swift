@@ -14,8 +14,19 @@ nonisolated enum LiveScreenClassicText {
     }
 
     static func readRows(in area: CGRect, selected: CGRect?, pixels: LiveScreenPixels) -> [LiveScreenDetection.TextLine] {
+        func menuRaster(in bounds: CGRect) -> Raster? {
+            // Keep the source sampling grid for menu captions. The raster discards
+            // the blank columns before sending a row to Vision.
+            let step = pixels.sampleSpacing
+            let reduction = max(1, bounds.width / (1200 * step), bounds.height / (410 * step))
+            return raster(in: bounds, pixels: pixels, reduction: reduction, columnLimit: 1200)
+        }
+        func readBody() -> [LiveScreenDetection.TextLine] {
+            guard let whole = menuRaster(in: area) else { return [] }
+            return recognize([whole], correction: true)
+        }
         guard let selected, selected.height >= pixels.sampleSpacing * 7, area.contains(selected) else {
-            return read(in: area, pixels: pixels)
+            return readBody()
         }
         // A measured highlight supplies the row pitch. Read complete strips separately so Vision
         // does not join captions across the highlight or mistake guest bitmap spacing for columns.
@@ -25,10 +36,10 @@ nonisolated enum LiveScreenClassicText {
         let end = min(area.maxY, start + pitch * 24)
         let strips = stride(from: start, through: end - pitch + pixels.sampleSpacing / 2, by: pitch).compactMap { y in
             let row = CGRect(x: area.minX, y: y, width: area.width, height: pitch).intersection(area)
-            return raster(in: row, pixels: pixels)
+            return menuRaster(in: row)
         }
         let rows = recognize(strips, correction: true)
-        return rows.count >= 2 ? rows : read(in: area, pixels: pixels)
+        return rows.count >= 2 ? rows : readBody()
     }
 
     static func read(in area: CGRect, pixels: LiveScreenPixels) -> [LiveScreenDetection.TextLine] {
@@ -47,15 +58,24 @@ nonisolated enum LiveScreenClassicText {
         return recognize(strips, correction: true)
     }
 
+    struct ValueReading {
+        let text: String
+        let inkBounds: CGRect?
+    }
+
     static func value(in area: CGRect, focused: Bool, pixels: LiveScreenPixels) -> String? {
+        valueReading(in: area, focused: focused, pixels: pixels)?.text
+    }
+
+    static func valueReading(in area: CGRect, focused: Bool, pixels: LiveScreenPixels) -> ValueReading? {
         let margin = focused ? pixels.sampleSpacing : 0
         let inner = area.insetBy(dx: margin, dy: margin)
-        func label(_ readings: [LiveScreenDetection.TextLine]) -> String? {
+        func label(_ readings: [LiveScreenDetection.TextLine]) -> ValueReading? {
             let value = readings.sorted(by: { $0.rect.minX < $1.rect.minX }).map(\.text).joined(separator: " ")
             guard (1...120).contains(value.count), !value.contains("....") else { return nil }
-            return value
+            return .init(text: value, inkBounds: readings.count == 1 ? readings.first?.rect : nil)
         }
-        func readValue(reduction: CGFloat) -> String? {
+        func readValue(reduction: CGFloat) -> ValueReading? {
             guard let strip = raster(in: inner, pixels: pixels, preserveShades: !focused,
                                      trimHeight: true, reduction: reduction) else { return nil }
             return label(recognize([strip], correction: true))
@@ -68,11 +88,12 @@ nonisolated enum LiveScreenClassicText {
     }
 
     private static func raster(in area: CGRect, pixels: LiveScreenPixels,
-                               preserveShades: Bool = false, trimHeight: Bool = false, reduction: CGFloat = 1) -> Raster? {
+                               preserveShades: Bool = false, trimHeight: Bool = false, reduction: CGFloat = 1,
+                               columnLimit: Int = 560) -> Raster? {
         let step = pixels.sampleSpacing * reduction
         let columns = Int((area.width / step).rounded(.down))
         let rows = Int((area.height / step).rounded(.down))
-        guard !Task.isCancelled, (6...560).contains(columns), (6...420).contains(rows) else { return nil }
+        guard !Task.isCancelled, (6...columnLimit).contains(columns), (6...420).contains(rows) else { return nil }
 
         var raster = [UInt8](repeating: 255, count: rows * columns)
         for y in 0..<rows {

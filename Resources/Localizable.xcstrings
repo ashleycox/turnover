@@ -9533,6 +9533,9 @@
         }
       }
     },
+    "Focused control" : {
+      "comment" : "Visible keyboard focus with an unknown control type"
+    },
     "Font name" : {
       "localizations" : {
         "ru" : {
@@ -33602,6 +33605,12 @@
         }
       }
     },
+    "downward chevron" : {
+      "comment" : "The visible shape of an icon"
+    },
+    "downward triangle" : {
+      "comment" : "The visible shape of an icon"
+    },
     "drawer" : {
       "comment" : "A role, spoken after an item's name",
       "localizations" : {
@@ -36497,6 +36506,12 @@
           }
         }
       }
+    },
+    "left-pointing chevron" : {
+      "comment" : "The visible shape of an icon"
+    },
+    "left-pointing triangle" : {
+      "comment" : "The visible shape of an icon"
     },
     "level %@" : {
       "comment" : "How deep an item is, in an outline or a nested list",
@@ -41759,6 +41774,12 @@
         }
       }
     },
+    "right-pointing chevron" : {
+      "comment" : "The visible shape of an icon"
+    },
+    "right-pointing triangle" : {
+      "comment" : "The visible shape of an icon"
+    },
     "rotor" : {
       "comment" : "A braille chord's command, as braille help says it\nVoiceOver's rotor, as it opens",
       "localizations" : {
@@ -45782,6 +45803,12 @@
         }
       }
     },
+    "two horizontal bars" : {
+      "comment" : "The visible shape of an icon"
+    },
+    "two vertical bars" : {
+      "comment" : "The visible shape of an icon"
+    },
     "typing echo characters" : {
       "comment" : "Copying VoiceOver's settings",
       "localizations" : {
@@ -46166,6 +46193,12 @@
           }
         }
       }
+    },
+    "upward chevron" : {
+      "comment" : "The visible shape of an icon"
+    },
+    "upward triangle" : {
+      "comment" : "The visible shape of an icon"
     },
     "value indicator" : {
       "comment" : "A role, spoken after an item's name",

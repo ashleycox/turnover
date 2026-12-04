@@ -5,12 +5,28 @@ import Foundation
 /// Improves the text of backed controls without changing their navigation or action evidence.
 nonisolated package enum LiveScreenVisualCaptions {
     package struct Target: Sendable {
+        package enum Component: Sendable, Equatable { case caption, value }
         package let id: UInt64
         package let observation: LiveScreenObservation
+        let component: Component
 
-        package init(id: UInt64, observation: LiveScreenObservation) {
+        package init(id: UInt64, observation: LiveScreenObservation, component: Component = .caption) {
             self.id = id
             self.observation = observation
+            self.component = component
+        }
+
+        var text: String? {
+            if component == .caption { return observation.label }
+            if case .text(let value) = observation.value { return value }
+            return nil
+        }
+
+        var area: CGRect? {
+            if component == .caption { return LiveScreenVisualCaptions.caption(of: observation) }
+            guard [.editableText, .popUpButton].contains(observation.role), observation.state.isEnabled != false,
+                  observation.refinedTextValue == nil else { return nil }
+            return observation.valueInkBounds
         }
     }
 
@@ -27,7 +43,11 @@ nonisolated package enum LiveScreenVisualCaptions {
                   current.evidenceRect == original.evidenceRect,
                   current.role != .listItem || current.parentKey == original.parentKey else { return nil }
             var changed = current
-            changed.refinedCaption = label
+            if target.component == .caption { changed.refinedCaption = label }
+            else {
+                guard current.value == original.value, current.valueInkBounds == original.valueInkBounds else { return nil }
+                changed.refinedTextValue = label
+            }
             return changed
         }
     }
@@ -45,10 +65,17 @@ nonisolated package enum LiveScreenVisualCaptions {
 
     @concurrent package static func reread(_ image: CGImage, frame: CGRect, targets: [Target], protected: [CGRect],
                                    onPreparation: @Sendable (Task<Bool, Never>) -> Void = { _ in }) async -> [Correction] {
-        guard !Task.isCancelled, let sheet = makeSheet(image, frame: frame, targets: targets, protected: protected) else { return [] }
-        let reply = await LiveScreenAccurateOCR.read(sheet.image, onPreparation: onPreparation)
-        guard !Task.isCancelled else { return [] }
-        return corrections(in: sheet, reply: reply)
+        var output: [Correction] = []
+        // Value refinements receive a separate batch so they cannot displace names elsewhere in the window.
+        for component: Target.Component in [.caption, .value] {
+            guard !Task.isCancelled else { return [] }
+            let candidates = targets.filter { $0.component == component }
+            guard let sheet = makeSheet(image, frame: frame, targets: candidates, protected: protected) else { continue }
+            let reply = await LiveScreenAccurateOCR.read(sheet.image, onPreparation: onPreparation)
+            guard !Task.isCancelled else { return [] }
+            output += corrections(in: sheet, reply: reply)
+        }
+        return output
     }
 
     package static func makeSheet(_ image: CGImage, frame: CGRect, targets: [Target], protected: [CGRect]) -> Sheet? {
@@ -60,26 +87,29 @@ nonisolated package enum LiveScreenVisualCaptions {
         var patches: [CGImage] = []
         for target in targets where tiles.count < 8 {
             guard !Task.isCancelled else { return nil }
-            guard let area = caption(of: target.observation), frame.contains(area),
+            guard let area = target.area, frame.contains(area),
                   let box = transform.pixelCrop(forScreenRect: area) else { continue }
             let capture = transform.screenRect(forPixels: box)
             guard !protected.contains(where: { $0.intersects(capture) }),
                   let crop = image.cropping(to: box), (8...1004).contains(crop.width),
-                  (6...80).contains(crop.height), height + crop.height + 2 * padding <= 512 else { continue }
-            let expected = CGRect(x: padding, y: height + padding, width: crop.width, height: crop.height)
+                  (6...80).contains(crop.height) else { continue }
+            let scale = target.component == .value && crop.width <= 502 && crop.height < 24 ? 2 : 1
+            let patchHeight = crop.height * scale
+            guard height + patchHeight + 2 * padding <= 512 else { continue }
+            let expected = CGRect(x: padding, y: height + padding, width: crop.width * scale, height: patchHeight)
             patches.append(crop)
             tiles.append(Tile(target: target, original: capture, expected: expected))
-            width = max(width, crop.width + 2 * padding)
-            height += crop.height + 2 * padding
+            width = max(width, crop.width * scale + 2 * padding)
+            height += patchHeight + 2 * padding
         }
         guard !tiles.isEmpty,
               let canvas = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
         canvas.setFillColor(gray: 1, alpha: 1)
         canvas.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        canvas.interpolationQuality = .none
         for (tile, crop) in zip(tiles, patches) {
             let box = tile.expected
+            canvas.interpolationQuality = box.width > CGFloat(crop.width) ? .high : .none
             canvas.draw(crop, in: CGRect(x: box.minX, y: CGFloat(height) - box.maxY, width: box.width, height: box.height))
         }
         return canvas.makeImage().map { Sheet(image: $0, tiles: tiles) }
@@ -106,8 +136,9 @@ nonisolated package enum LiveScreenVisualCaptions {
         return canvas.makeImage()?.dataProvider?.data
     }
 
-    static func needsRefinement(_ item: LiveScreenObservation) -> Bool {
-        caption(of: item) != nil
+    package static func targets(id: UInt64, for item: LiveScreenObservation) -> [Target] {
+        [Target(id: id, observation: item), Target(id: id, observation: item, component: .value)]
+            .filter { $0.area != nil }
     }
 
     private static func caption(of item: LiveScreenObservation) -> CGRect? {
@@ -125,7 +156,8 @@ nonisolated package enum LiveScreenVisualCaptions {
             let left = hit.maxX + 1
             return CGRect(x: left, y: evidence.minY - 2, width: evidence.maxX - left + 2, height: evidence.height + 4)
         case .editableText, .popUpButton:
-            guard item.state.isFocused != true, item.hitRect != nil, let evidence = item.evidenceRect,
+            guard item.state.isFocused != true || item.hasIndependentShapeEvidence,
+                  item.hitRect != nil, let evidence = item.evidenceRect,
                   item.bounds.minX - evidence.minX >= 10 else { return nil }
             return CGRect(x: evidence.minX - 2, y: item.bounds.minY,
                           width: item.bounds.minX - evidence.minX, height: item.bounds.height)
@@ -158,10 +190,10 @@ nonisolated package enum LiveScreenVisualCaptions {
                 let box = line.normalizedBounds
                 let rect = CGRect(x: box.minX * width, y: box.minY * height,
                                   width: box.width * width, height: box.height * height)
-                return line.confidence >= 0.65 && matches(rect, in: tile.expected)
+                let threshold: Float = tile.target.component == .value ? 0.86 : 0.65
+                return line.confidence >= threshold && matches(rect, in: tile.expected)
             }
-            let previous = tile.target.observation.label
-            guard readings.count == 1, let result = readings.first,
+            guard readings.count == 1, let result = readings.first, let previous = tile.target.text,
                   result.text.contains(where: { $0.isLetter || $0.isNumber }),
                   (max(2, previous.count / 2)...previous.count * 2 + 4).contains(result.text.count),
                   result.text != previous else { return nil }

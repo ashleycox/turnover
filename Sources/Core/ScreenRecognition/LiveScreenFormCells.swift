@@ -8,20 +8,33 @@ nonisolated struct LiveScreenFormCells {
     let frame: CGRect
     var step: CGFloat { max(0.72, pixels.sampleSpacing) }
 
+    func colour(_ x: CGFloat, _ y: CGFloat) -> LiveScreenPixels.Colour? {
+        pixels.colour(at: CGPoint(x: x, y: y))
+    }
+
     struct Seed {
         let box: CGRect
         let caption: Int
     }
 
-    func columns(in lines: [LiveScreenDetection.TextLine], excluding used: Set<Int>) -> [[Seed]] {
+    func columns(in lines: [LiveScreenDetection.TextLine], excluding used: Set<Int>, wide: Bool = false) -> [[Seed]] {
         var columns: [[Seed]] = []
         for index in lines.indices.prefix(240) where !used.contains(index) {
             guard !Task.isCancelled else { return [] }
             let line = lines[index]
             let h = line.rect.height
             guard (5...24).contains(h), line.rect.width <= 205,
-                  line.text.filter(\.isLetter).count >= 2, line.text.count <= 52,
-                  let box = cell(after: line.rect) else { continue }
+                  line.text.filter(\.isLetter).count >= 2, line.text.count <= 52 else { continue }
+            if wide {
+                // Caption alignment is a cheap prerequisite for searching farther across a window.
+                guard lines.indices.prefix(240).contains(where: { other in
+                    let peer = lines[other].rect
+                    return (h * 1.6...h * 36).contains(abs(peer.midY - line.rect.midY))
+                        && abs(peer.minX - line.rect.minX) <= h * 0.60
+                        && (h * 0.65...h * 1.55).contains(peer.height)
+                }) else { continue }
+            }
+            guard let box = cell(after: line.rect, wide: wide) else { continue }
             if let column = columns.firstIndex(where: { sameColumn($0[0].box, box) }) {
                 if !columns[column].contains(where: { $0.box.intersects(box) }) {
                     columns[column].append(.init(box: box, caption: index))
@@ -57,16 +70,22 @@ nonisolated struct LiveScreenFormCells {
             edge(at: box.minY, along: xs, vertical: false) && edge(at: box.maxY, along: xs, vertical: false)
     }
 
-    func cell(after label: CGRect) -> CGRect? {
+    func cell(after label: CGRect, wide: Bool = false, accepting: (CGRect) -> Bool = { _ in true }) -> CGRect? {
         let h = label.height
         let start = label.maxX + max(4, h * 0.35)
-        let end = min(label.maxX + min(300, h * 20), frame.maxX - 3)
+        let ordinaryWidth = min(270, h * 20)
+        let reach = wide ? min(680, h * 65) : min(300, h * 20)
+        let end = min(label.maxX + reach, frame.maxX - 3)
         let y = label.midY
         let marks = [y - h * 0.36, y, y + h * 0.36]
         let rails = edges(from: start, to: end, along: marks, vertical: true)
         for (index, left) in rails.prefix(8).enumerated() {
-            for right in rails.dropFirst(index + 1) where (max(40, h * 3)...min(270, h * 20)).contains(right - left) {
-                if let cell = cell(between: left, and: right, around: y), cell.height >= h * 1.05 { return cell }
+            for right in rails.dropFirst(index + 1) {
+                let width = right - left
+                let measuredWidth = wide ? width > ordinaryWidth && width <= reach
+                    : (max(40, h * 3)...ordinaryWidth).contains(width)
+                guard measuredWidth else { continue }
+                if let cell = cell(between: left, and: right, around: y), cell.height >= h * 1.05, accepting(cell) { return cell }
             }
         }
         return nil

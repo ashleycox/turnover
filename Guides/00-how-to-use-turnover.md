@@ -64,15 +64,17 @@ VoiceOver does better can stay VoiceOver's: Command Control Shift T.
   item there moves the reading cursor. VO-Space requests its default action, and VO-Shift-Space can click a
   visible control at the reading cursor. VO-Shift-M opens Actions for that item, and VO-Shift-H reads its help
   or tooltip. TurnOver groups controls into toolbars and panes when it can see the divisions between them.
-  It can use a clearly bounded toolbar to recognise icon buttons that have no captions. When the on-device
-  model can describe an unnamed icon, you can hear its shape after pausing on it or through **Describe icon**.
+  It can use a clearly bounded toolbar to recognise icon buttons that have no captions. Pause on an unnamed
+  icon or choose **Describe icon** to hear a possible description. TurnOver can describe some simple shapes
+  directly and can use Apple's on-device image model for other icons when the model is available.
   Find, text review and the window-part commands use the recognised window. When TurnOver can identify an open
   menu or a modal dialog, navigation stays inside it until it closes. Tab starts from your current reading position.
   When TurnOver recognises a keyboard-only menu, Up and Down move the application's highlight. Press Return
   on the highlighted choice to activate it.
   If an app or a virtual machine has its own keyboard navigation, choose **Use application keyboard
   navigation** from Actions. Tab, the arrows, Space and Return go to the app. TurnOver follows its focus when
-  it can identify the focused control. Use your TurnOver navigation keys to read around it, or choose
+  it can see the new focus outline after Tab, even if it cannot identify the kind of control. Use your
+  TurnOver navigation keys to read around it, or choose
   **Use screen recognition navigation** from Actions to have Tab move through the recognised controls again.
   If TurnOver has yet to find a control it can tab to, each Tab goes to the application until recognised controls appear.
   Press Command Control Comma, then O, or choose **Inspect current control** from Actions to hear the item’s
@@ -80,9 +82,7 @@ VoiceOver does better can stay VoiceOver's: Command Control Shift T.
   open the TurnOver menu, then Keys, My own keys, Give a key to a command.
   Choose **Find nearby controls** from Actions to scan more closely around your current item while keeping your
   place. When you pause on a small unlabelled control, TurnOver can briefly hover to get the app’s tooltip.
-  **Read tooltip** also lets you request the caption drawn by
-  the app, then restores the pointer. On Macs with Apple's on-device image model available, **Describe icon**
-  can offer a possible description of an unlabelled icon.
+  **Read tooltip** also lets you request the caption drawn by the app, then restores the pointer.
 - **Plugins** teach TurnOver an app: its names for things, its keys, what to read. Anyone can write one, as data, no
   programming needed, and share it. See [Plugins](plugins.html).
 - **Give the app to VoiceOver** with Command Control Shift T.

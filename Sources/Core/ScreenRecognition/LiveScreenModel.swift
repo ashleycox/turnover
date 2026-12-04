@@ -60,6 +60,9 @@ nonisolated package struct LiveScreenObservation: Sendable, Equatable {
     package var hitRect: CGRect? = nil
     package var state: LiveScreenState = .init()
     package var value: LiveScreenValue? = nil
+    var refinedTextValue: String?
+    var valueInkBounds: CGRect?
+    package var displayValue: LiveScreenValue? { refinedTextValue.map(LiveScreenValue.text) ?? value }
     /// Keys link a container and its children in one publication. The tree assigns persistent identities.
     package var key: String? = nil
     package var parentKey: String? = nil
@@ -80,6 +83,10 @@ nonisolated package struct LiveScreenObservation: Sendable, Equatable {
     var clickWithoutHover: Bool = false
     /// Layout-only hints can be read and reconciled with native controls without inviting pointer input.
     package var allowsVisualVerification: Bool = true
+    /// Screen points per point used to classify this control. Pointer geometry is always in screen points.
+    package internal(set) var measurementScale: CGFloat = 1
+    /// The text physically beside an independently measured numeric input, including a short axis suffix.
+    var numericInputCaption: String?
 
     package init(role: Role, label: String, bounds: CGRect, hitRect: CGRect? = nil,
                  state: LiveScreenState = .init(), value: LiveScreenValue? = nil, key: String? = nil,
@@ -105,6 +112,21 @@ nonisolated package struct LiveScreenObservation: Sendable, Equatable {
         self.glyphBounds = glyphBounds
         self.allowsVisualVerification = allowsVisualVerification
         self.clickWithoutHover = clickWithoutHover
+    }
+
+    func projecting(_ transform: CGAffineTransform, measurementScale: CGFloat) -> Self {
+        var result = self
+        result.bounds = bounds.applying(transform)
+        result.hitRect = hitRect?.applying(transform)
+        result.glyphBounds = glyphBounds?.applying(transform)
+        result.evidenceRect = evidenceRect?.applying(transform)
+        result.valueInkBounds = valueInkBounds?.applying(transform)
+        if let slider {
+            result.slider = .init(start: slider.start.applying(transform), end: slider.end.applying(transform),
+                                  thumb: slider.thumb.applying(transform))
+        }
+        result.measurementScale = measurementScale
+        return result
     }
 }
 

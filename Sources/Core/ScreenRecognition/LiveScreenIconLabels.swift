@@ -7,8 +7,10 @@ import FoundationModels
 
 nonisolated enum LiveScreenIconLabels {
     static func canDescribe(_ target: LiveScreenObservation) -> Bool {
-        guard target.label.isEmpty, [.image, .button].contains(target.role),
+        guard target.displayLabel.isEmpty, [.image, .button].contains(target.role),
               (5...100).contains(target.bounds.width), (5...100).contains(target.bounds.height) else { return false }
+        // An already located glyph can yield a precise shape on systems without Foundation Models.
+        if target.glyphBounds != nil { return true }
         #if canImport(FoundationModels)
         if #available(macOS 27.0, *) {
             let model = SystemLanguageModel.default
@@ -20,6 +22,8 @@ nonisolated enum LiveScreenIconLabels {
 
     /// This describes the visible marks. The model never supplies a control's role or action.
     @concurrent static func label(for crop: CGImage) async -> String? {
+        guard !Task.isCancelled else { return nil }
+        if let geometry = LiveScreenIconGeometry.shape(in: crop) { return geometry.description }
         #if canImport(FoundationModels)
         if #available(macOS 27.0, *) {
             let model = SystemLanguageModel.default

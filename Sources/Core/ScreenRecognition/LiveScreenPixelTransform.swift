@@ -2,6 +2,36 @@
 import CoreGraphics
 import Foundation
 
+/// Changes the units used to measure the capture without resampling it or moving its on-screen targets.
+nonisolated package struct LiveScreenMeasurement: Sendable {
+    let toAnalysis: CGAffineTransform
+    let toScreen: CGAffineTransform
+    let scale: CGFloat
+
+    package init(scale: CGFloat, origin: CGPoint) {
+        self.scale = scale
+        let rate = 1 / scale
+        toAnalysis = scale == 1 ? .identity
+            : CGAffineTransform(a: rate, b: 0, c: 0, d: rate, tx: -origin.x * rate, ty: -origin.y * rate)
+        toScreen = toAnalysis.inverted()
+    }
+
+    func analysis(_ frame: LiveScreenFrame) -> LiveScreenFrame {
+        // Keep the original window and timestamp for same-window checks. Only the image's measuring grid changes.
+        .init(image: frame.image, imageBounds: frame.imageBounds.applying(toAnalysis), window: frame.window,
+              dirty: frame.dirty.map { $0.applying(toAnalysis) }, receivedAt: frame.receivedAt,
+              sequence: frame.sequence, streamSize: frame.streamSize)
+    }
+
+    package func analysis(_ item: LiveScreenObservation) -> LiveScreenObservation {
+        item.projecting(toAnalysis, measurementScale: 1)
+    }
+
+    package func screen(_ item: LiveScreenObservation) -> LiveScreenObservation {
+        item.projecting(toScreen, measurementScale: scale)
+    }
+}
+
 /// Both spaces start at their top left. The pixel rectangle can be a portion of a padded buffer.
 nonisolated package struct LiveScreenPixelTransform: Sendable {
     let pixels: CGRect

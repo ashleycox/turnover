@@ -4,7 +4,7 @@ import Foundation
 import Vision
 
 /// Reads a filled track only when its enclosure, texture or adjacent text establishes its purpose.
-nonisolated enum LiveScreenLinearControls {
+nonisolated package enum LiveScreenLinearControls {
     struct Match {
         let observation: LiveScreenObservation
         let consumedText: Set<Int>
@@ -67,6 +67,49 @@ nonisolated enum LiveScreenLinearControls {
                 && text.allSatisfy { $0.isNumber || "+−-.,%٪٫".contains($0) }
         }
         return values.count == 1 ? values.first : nil
+    }
+
+    package static func sliderCaptionArea(for slider: LiveScreenSlider, bounds: CGRect,
+                                          beside items: [LiveScreenObservation], frame: CGRect) -> CGRect? {
+        let h = bounds.height
+        guard abs(slider.start.y - slider.end.y) < 2, (10...42).contains(h),
+              bounds.width >= max(80, h * 4) else { return nil }
+        let formRoles: Set<Role> = [.editableText, .searchField, .popUpButton, .comboBox]
+        let peers = items.filter { item in
+            guard formRoles.contains(item.role), item.hitRect != nil, item.bounds.width >= item.bounds.height * 4,
+                  item.label.contains(where: \.isLetter), let evidence = item.evidenceRect else { return false }
+            let inset = bounds.minX - item.bounds.minX
+            return (-h * 0.3...h * 1.3).contains(inset)
+                && (h * 1.8...h * 6).contains(item.bounds.minX - evidence.minX)
+                && (h * 1.3...h * 7).contains(abs(item.bounds.midY - bounds.midY))
+        }
+        guard let above = peers.filter({ $0.bounds.midY < bounds.midY }).max(by: { $0.bounds.midY < $1.bounds.midY }),
+              let below = peers.filter({ $0.bounds.midY > bounds.midY }).min(by: { $0.bounds.midY < $1.bounds.midY }),
+              let aboveX = above.evidenceRect?.minX, let belowX = below.evidenceRect?.minX,
+              abs(aboveX - belowX) <= h * 0.25, abs(above.bounds.minX - below.bounds.minX) <= h * 0.3 else { return nil }
+        // The GTK guest form on 4 Dec 2026 aligned its label origins with neighbouring labels,
+        // leaving a gutter between the word and the matching column of inset fields.
+        let left = min(aboveX, belowX) - h * 0.15
+        let right = min(above.bounds.minX, below.bounds.minX, bounds.minX) - h * 0.52
+        let area = CGRect(x: left, y: bounds.midY - h * 0.6, width: right - left, height: h * 1.2)
+        guard area.width >= h * 1.6, frame.contains(area),
+              !items.contains(where: { $0.hitRect?.intersects(area) == true }) else { return nil }
+        return area
+    }
+
+    static func sliderCaption(for slider: LiveScreenSlider, bounds: CGRect, beside items: [LiveScreenObservation],
+                              pixels: LiveScreenPixels, frame: CGRect) -> LiveScreenDetection.TextLine? {
+        guard let area = sliderCaptionArea(for: slider, bounds: bounds, beside: items, frame: frame) else { return nil }
+        let binary = LiveScreenClassicText.read(in: area, pixels: pixels)
+        let shaded = LiveScreenClassicText.readPreservingShades(in: area, pixels: pixels)
+        guard binary.count == 1, shaded.count == 1, let first = binary.first, let second = shaded.first,
+              first.rect.intersects(second.rect), first.rect.minX - area.minX < bounds.height * 0.5,
+              first.rect.height >= bounds.height * 0.3 else { return nil }
+        let trim = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        let label = first.text.trimmingCharacters(in: trim)
+        guard (2...48).contains(label.count), label.filter(\.isLetter).count >= 2,
+              label.caseInsensitiveCompare(second.text.trimmingCharacters(in: trim)) == .orderedSame else { return nil }
+        return .init(label, first.rect.union(second.rect))
     }
 
     private static func enclosedTrack(_ bounds: CGRect, pixels: LiveScreenPixels) -> Track? {

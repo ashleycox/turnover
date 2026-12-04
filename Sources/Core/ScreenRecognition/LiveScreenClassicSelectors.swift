@@ -61,9 +61,11 @@ nonisolated package enum LiveScreenClassicSelectors {
                       abs(value.rect.midY - arrow.midY) <= h * 0.25,
                       value.rect.minX - arrow.maxX <= h * 0.9 else { continue }
                 let label = lines[seed.caption]
-                output.append(.init(role: .popUpButton, label: label.text, bounds: box,
-                                    hitRect: arrow.insetBy(dx: 0, dy: -2), value: .text(value.text),
-                                    evidenceRect: box.union(label.rect)))
+                var item = LiveScreenObservation(role: .popUpButton, label: label.text, bounds: box,
+                                                 hitRect: arrow.insetBy(dx: 0, dy: -2), value: .text(value.text),
+                                                 evidenceRect: box.union(label.rect))
+                item.valueInkBounds = value.rect.insetBy(dx: -4 * scan.step, dy: -3 * scan.step).intersection(valueLane)
+                output.append(item)
                 if output.count >= 10 { return output }
             }
         }
@@ -109,11 +111,17 @@ nonisolated package enum LiveScreenClassicSelectors {
 
     private static func center(_ rect: CGRect) -> CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
 
+    /// This distinguishes a menu taking the opener's place from a classic list attached below it.
+    package static func overlapsOpener(_ menu: CGRect, opener: CGRect) -> Bool {
+        menu.contains(center(opener))
+    }
+
     /// The caller supplies the previously verified opener. The current frame
     /// must independently show an attached panel with its own closed edges.
     static func expanded(below opener: CGRect, in pixels: LiveScreenPixels, frame: CGRect) -> Panel? {
         guard frame.contains(opener), !opener.isEmpty else { return nil }
-        return Scan(pixels: pixels, frame: frame).panel(below: opener)
+        let scan = Scan(pixels: pixels, frame: frame)
+        return scan.panel(below: opener) ?? scan.panel(overlapping: opener)
     }
 
     private struct Arrow {
@@ -376,6 +384,86 @@ nonisolated package enum LiveScreenClassicSelectors {
             guard frame.contains(bounds), !body.isEmpty else { return nil }
             return Panel(bounds: bounds, contentBounds: body,
                          selectedBounds: panelSelection(in: body, scale: height))
+        }
+
+        /// Some selectors cover their own button while open. Reconstruct all four rails around
+        /// the retained opener, then require the uniquely coloured row inside that same enclosure.
+        func panel(overlapping opener: CGRect) -> Panel? {
+            let height = opener.height
+            guard (12...64).contains(height), opener.width >= height * 2.3 else { return nil }
+            let reach = max(step * 2, height * 0.088)
+            let y = grid(opener.midY, origin: frame.minY)
+            func side(near edge: CGFloat) -> (x: CGFloat, top: CGFloat, bottom: CGFloat)? {
+                for x in samples(from: edge - height * 0.24, through: edge + height * 0.24, origin: frame.minX) {
+                    func follows(at row: CGFloat) -> Bool {
+                        // The same thin rail can pick up the adjacent selection colour at reduced scale.
+                        guard let current = colour(x, row),
+                              let left = colour(x - reach, row), let right = colour(x + reach, row) else { return false }
+                        return min(current.distance(to: left), current.distance(to: right)) >= 0.078
+                    }
+                    guard follows(at: y), follows(at: y - height * 0.2), follows(at: y + height * 0.2) else { continue }
+                    var top = y, bottom = y
+                    while y - top <= height * 10, follows(at: top - step) { top -= step }
+                    while bottom - y <= height * 10, follows(at: bottom + step) { bottom += step }
+                    guard bottom - top >= height * 1.18 else { continue }
+                    return (x, top, bottom)
+                }
+                return nil
+            }
+            guard let left = side(near: opener.minX), let right = side(near: opener.maxX),
+                  right.x - left.x >= height * 2,
+                  abs(left.top - right.top) <= height * 0.22,
+                  abs(left.bottom - right.bottom) <= height * 0.22 else { return nil }
+            let lane = [0.17, 0.37, 0.59, 0.79].map { left.x + (right.x - left.x) * $0 }
+            func hasRail(at row: CGFloat) -> Bool {
+                guard let shade = colour(lane[1], row) else { return false }
+                return lane.lazy.filter { x in
+                    guard let rail = colour(x, row), let before = colour(x, row - reach),
+                          let after = colour(x, row + reach) else { return false }
+                    return rail.distance(to: shade) <= 0.08 && min(rail.distance(to: before), rail.distance(to: after)) >= 0.092
+                }.prefix(3).count == 3
+            }
+            let first = min(left.top, right.top), last = max(left.bottom, right.bottom)
+            guard let top = samples(from: first - height * 0.30, through: first + step, origin: frame.minY).first(where: hasRail),
+                  let bottom = samples(from: last - step, through: last + height * 0.30, origin: frame.minY).first(where: hasRail),
+                  bottom - top >= height * 1.56, bottom - top <= min(490, height * 14),
+                  top < opener.minY - height * 0.37 || bottom > opener.maxY + height * 0.37 else { return nil }
+            let bounds = CGRect(x: left.x - step / 2, y: top - step / 2,
+                                width: right.x - left.x + step, height: bottom - top + step)
+            let content = bounds.insetBy(dx: step, dy: step)
+            guard frame.contains(bounds), bounds.contains(center(opener)),
+                  let selected = overlappingSelection(in: content, scale: height) else { return nil }
+            return Panel(bounds: bounds, contentBounds: content, selectedBounds: selected)
+        }
+
+        private func overlappingSelection(in body: CGRect, scale: CGFloat) -> CGRect? {
+            let probes = [0.30, 0.50, 0.69, 0.89].map { body.minX + body.width * $0 }
+            func shade(at y: CGFloat) -> LiveScreenPixels.Colour? {
+                let colours = probes.compactMap { colour($0, y) }
+                return colours.first { candidate in
+                    colours.lazy.filter { $0.distance(to: candidate) <= 0.075 }.prefix(3).count == 3
+                }
+            }
+            let padding = max(step, scale * 0.055)
+            guard let plain = shade(at: body.minY + padding), let last = shade(at: body.maxY - padding),
+                  plain.distance(to: last) <= 0.078 else { return nil }
+            let rows = Array(samples(from: body.minY, through: body.maxY, origin: frame.minY))
+            var bands: [CGRect] = []
+            var start: Int? = nil
+            var fill: LiveScreenPixels.Colour?
+            for index in 0...rows.count {
+                let current = index < rows.count ? shade(at: rows[index]) : nil
+                let highlight = current.map { $0.distance(to: plain) >= 0.22 } == true
+                if let from = start, !highlight || current.map({ fill?.distance(to: $0) ?? 1 }) ?? 1 > 0.08 {
+                    let height = CGFloat(index - from) * step
+                    if (scale * 0.48...scale * 1.28).contains(height) {
+                        bands.append(CGRect(x: body.minX, y: rows[from] - step / 2, width: body.width, height: height))
+                    }
+                    start = nil
+                }
+                if highlight, start == nil { start = index; fill = current }
+            }
+            return bands.count == 1 ? bands.first : nil
         }
 
         private func panelSelection(in body: CGRect, scale: CGFloat) -> CGRect? {

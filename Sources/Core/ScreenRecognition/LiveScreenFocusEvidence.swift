@@ -6,7 +6,7 @@ import CoreGraphics
 nonisolated package enum LiveScreenFocusEvidence {
     package static func newlyFocused(in targets: [CGRect], before: CGImage, beforeBounds: CGRect,
                                      after: CGImage, afterBounds: CGRect) -> Int? {
-        guard !Task.isCancelled, let old = LiveScreenPixels(image: before, frame: beforeBounds),
+        guard !targets.isEmpty, !Task.isCancelled, let old = LiveScreenPixels(image: before, frame: beforeBounds),
               let fresh = LiveScreenPixels(image: after, frame: afterBounds) else { return nil }
         let common = beforeBounds.intersection(afterBounds)
         var result: Int?
@@ -19,6 +19,103 @@ nonisolated package enum LiveScreenFocusEvidence {
             result = index
         }
         return result
+    }
+
+    /// Locate a newly painted focus enclosure when the reading tree has no matching control.
+    /// Use only after a real navigation key, and confirm the result in a subsequent frame.
+    package static func newOutline(before: CGImage, after: CGImage, frame: CGRect) -> CGRect? {
+        guard !Task.isCancelled, frame.width.isFinite, frame.height.isFinite,
+              before.width == after.width, before.height == after.height,
+              let old = LiveScreenPixels(image: before, frame: frame),
+              let fresh = LiveScreenPixels(image: after, frame: frame) else { return nil }
+        let step = max(1, old.sampleSpacing, fresh.sampleSpacing, max(frame.width, frame.height) / 1_024)
+        let width = Int(frame.width / step), height = Int(frame.height / step)
+        guard width > 0, height > 0 else { return nil }
+        var changed = [Bool](repeating: false, count: width * height)
+        var changes = 0
+        for row in 0..<height {
+            guard !Task.isCancelled else { return nil }
+            let y = frame.minY + (CGFloat(row) + 0.5) * step
+            for column in 0..<width {
+                let point = CGPoint(x: frame.minX + (CGFloat(column) + 0.5) * step, y: y)
+                guard let a = old.colour(at: point), let b = fresh.colour(at: point), a.distance(to: b) >= 0.085 else {
+                    continue
+                }
+                changes += 1
+                if changes > min(width * height / 9, 42_000) { return nil }
+                changed[row * width + column] = true
+            }
+        }
+        guard changes >= 22 else { return nil }
+
+        var result: CGRect?
+        for seed in changed.indices where changed[seed] {
+            guard !Task.isCancelled else { return nil }
+            let limits = component(from: seed, in: &changed, width: width, height: height)
+            let candidate = CGRect(x: frame.minX + limits.minX * step, y: frame.minY + limits.minY * step,
+                                   width: limits.width * step, height: limits.height * step)
+            guard (15...420).contains(candidate.width), (10...110).contains(candidate.height),
+                  frame.contains(candidate.insetBy(dx: -6, dy: -6)),
+                  interiorStayed(candidate, old: old, fresh: fresh),
+                  outlineAppeared(candidate, old: old, fresh: fresh, step: step) else { continue }
+            guard result == nil else { return nil }
+            result = candidate
+        }
+        return result
+    }
+
+    private static func component(from seed: Int, in changed: inout [Bool], width: Int, height: Int) -> CGRect {
+        var minX = seed % width, maxX = minX, minY = seed / width, maxY = minY
+        var pending = [seed]
+        changed[seed] = false
+        // Bridge a one-sample gap between dots without filling gaps between nearby controls.
+        while let index = pending.popLast() {
+            let x = index % width, y = index / width
+            minX = min(x, minX)
+            maxX = max(x, maxX)
+            minY = min(y, minY)
+            maxY = max(y, maxY)
+            for row in max(0, y - 2)...min(height - 1, y + 2) {
+                for column in max(0, x - 2)...min(width - 1, x + 2) {
+                    let neighbour = row * width + column
+                    if changed[neighbour] {
+                        changed[neighbour] = false
+                        pending.append(neighbour)
+                    }
+                }
+            }
+        }
+        return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+    }
+
+    private static func outlineAppeared(_ rect: CGRect, old: LiveScreenPixels, fresh: LiveScreenPixels, step: CGFloat) -> Bool {
+        func edge(horizontal: Bool, far: Bool) -> Bool {
+            let direction: CGFloat = far ? 1 : -1
+            let line = horizontal ? (far ? rect.maxY : rect.minY) : (far ? rect.maxX : rect.minX)
+            let start = horizontal ? rect.minX : rect.minY
+            let length = horizontal ? rect.width : rect.height
+            let spacing = max(step, length / 200)
+            let along = stride(from: start + length * 0.12 + spacing / 2, to: start + length * 0.88, by: spacing)
+            return [-1.5, -0.5, 0.5].contains { offset in
+                var arrived = 0, departed = 0, count = 0
+                for position in along {
+                    count += 1
+                    func point(_ flank: CGFloat) -> CGPoint {
+                        let cross = line + direction * (offset * step + flank)
+                        return horizontal ? CGPoint(x: position, y: cross) : CGPoint(x: cross, y: position)
+                    }
+                    guard let before = old.colour(at: point(0)), let after = fresh.colour(at: point(0)),
+                          let oldFlank = old.colour(at: point(step * 2.5)), let newFlank = fresh.colour(at: point(step * 2.5)),
+                          before.distance(to: after) >= 0.085, oldFlank.distance(to: newFlank) <= 0.085 else { continue }
+                    let contrast = after.distance(to: newFlank) - before.distance(to: oldFlank)
+                    if contrast >= 0.10 { arrived += 1 }
+                    if contrast <= -0.10 { departed += 1 }
+                }
+                return arrived >= max(3, Int(Double(count) * 0.30)) && arrived > departed * 2
+            }
+        }
+        return [edge(horizontal: true, far: false), edge(horizontal: true, far: true),
+                edge(horizontal: false, far: false), edge(horizontal: false, far: true)].filter { $0 }.count >= 3
     }
 
     private static func interiorStayed(_ target: CGRect, old: LiveScreenPixels, fresh: LiveScreenPixels) -> Bool {

@@ -62,4 +62,28 @@ func liveScreenLinearControlTests() {
         let decoration = LiveScreenDetection.classify(lines: lines, contours: [contours[0]], pixels: image, frame: frame)
         check(!decoration.contains { $0.role == .slider || $0.role == .progressBar }, "a decorative fill offers no control")
     }
+
+    test("live screen detection: a slider caption needs aligned measured form rows and an empty caption lane") {
+        let bounds = rect(91, 120, 280, 20)
+        let slider = LiveScreenSlider(start: CGPoint(x: bounds.minX, y: bounds.midY),
+                                      end: CGPoint(x: bounds.maxX, y: bounds.midY),
+                                      thumb: CGPoint(x: bounds.midX, y: bounds.midY))
+        let row: (Role, CGFloat, CGFloat, CGFloat) -> LiveScreenObservation = { role, x, y, caption in
+            let box = rect(x, y, 250, 32)
+            return .init(role: role, label: "Setting", bounds: box, hitRect: box,
+                         evidenceRect: box.union(rect(caption, y + 10, 40, 12)), hasIndependentShapeEvidence: true)
+        }
+        let upper = row(.popUpButton, 79, 38, 14)
+        let lower = row(.editableText, 80, 166, 15)
+        func captionArea(_ peers: [LiveScreenObservation]) -> CGRect? {
+            LiveScreenLinearControls.sliderCaptionArea(for: slider, bounds: bounds, beside: peers, frame: frame)
+        }
+        let caption = captionArea([upper, lower])
+        check(caption?.contains(rect(14, 122, 41, 12)) == true, "the caption area follows both neighbouring rows")
+        expect(captionArea([lower]), nil)
+        expect(captionArea([upper, row(.editableText, 95, 166, 31)]), nil)
+        let adjacent = rect(14, 122, 41, 12)
+        let button = LiveScreenObservation(role: .button, label: "Other", bounds: adjacent, hitRect: adjacent)
+        expect(captionArea([upper, lower, button]), nil)
+    }
 }

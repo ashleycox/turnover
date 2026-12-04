@@ -16,7 +16,8 @@ func liveScreenMenuBandTests() {
     }
 
     func image(at scale: CGFloat, hasEdge: Bool, labels: [LiveScreenDetection.TextLine] = [],
-               edgeY: CGFloat = 41, clearTop: Bool = false) -> CGImage? {
+               edgeY: CGFloat = 41, clearTop: Bool = false, titleFill: Bool = false,
+               separatorY: CGFloat? = nil, cellDivider: Bool = false) -> CGImage? {
         guard let context = CGContext(data: nil, width: Int(frame.width * scale), height: Int(frame.height * scale),
                                       bitsPerComponent: 8, bytesPerRow: 0, space: clearTop ? CGColorSpaceCreateDeviceRGB() : CGColorSpaceCreateDeviceGray(),
                                       bitmapInfo: clearTop ? CGImageAlphaInfo.premultipliedLast.rawValue : CGImageAlphaInfo.none.rawValue) else { return nil }
@@ -27,9 +28,21 @@ func liveScreenMenuBandTests() {
         if clearTop {
             context.clear(CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: edgeY - frame.minY))
         }
+        if titleFill {
+            context.setFillColor(gray: 0.73, alpha: 1)
+            context.fill(CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: edgeY - frame.minY))
+        }
         if hasEdge {
             context.setFillColor(gray: 0.56, alpha: 1)
             context.fill(CGRect(x: frame.minX, y: edgeY, width: frame.width, height: 1))
+        }
+        if let separatorY {
+            context.setFillColor(gray: 0.56, alpha: 1)
+            context.fill(CGRect(x: frame.minX, y: separatorY, width: frame.width, height: 1))
+        }
+        if cellDivider {
+            context.setFillColor(gray: 0.60, alpha: 1)
+            context.fill(CGRect(x: 45, y: edgeY, width: 2, height: 20))
         }
         context.setFillColor(gray: 0.11, alpha: 1)
         for (index, _) in labels.enumerated() {
@@ -95,5 +108,29 @@ func liveScreenMenuBandTests() {
               "the menu must have an independently observed icon row below it")
         check(LiveScreenMenuBand.read(in: marks, lines: captions, image: empty, frame: frame).isEmpty,
               "each caption requires its own visible ink")
+    }
+
+    test("live screen menu band: a title and a content separator can corroborate a flat menu strip") {
+        let entries = captions + [LiveScreenDetection.TextLine("Help", captionBounds(4))]
+        let chrome = [440.0, 468.0].map { x -> LiveScreenObservation in
+            let glyph = CGRect(x: x, y: 18, width: 9, height: 9)
+            return .init(role: .image, label: "", bounds: glyph, visualCandidateRole: .button, glyphBounds: glyph)
+        }
+        for scale: CGFloat in [1, 2] {
+            guard let strip = image(at: scale, hasEdge: false, labels: entries, titleFill: true, separatorY: 65),
+                  let noSeparator = image(at: scale, hasEdge: false, labels: entries, titleFill: true),
+                  let tabbed = image(at: scale, hasEdge: false, labels: entries, titleFill: true, separatorY: 65,
+                                     cellDivider: true) else { return check(false, "render the title and menu examples") }
+            let item = LiveScreenMenuBand.read(in: chrome, lines: titles + entries, image: strip, frame: frame)
+            expect(item.first?.role, .menuBar)
+            expect(item.dropFirst().map(\.label), names + ["Help"])
+            expect(item.dropFirst().compactMap(\.hitRect), (0...4).map(captionBounds))
+            check(LiveScreenMenuBand.read(in: [], lines: titles + entries, image: strip, frame: frame).isEmpty,
+                  "title text alone cannot corroborate the row")
+            check(LiveScreenMenuBand.read(in: chrome, lines: titles + entries, image: noSeparator, frame: frame).isEmpty,
+                  "the document boundary is required")
+            check(LiveScreenMenuBand.read(in: chrome, lines: titles + entries, image: tabbed, frame: frame).isEmpty,
+                  "a visible divider separates tab cells")
+        }
     }
 }

@@ -13,6 +13,10 @@ nonisolated enum LiveScreenBackedChoices {
             pixels.colour(at: CGPoint(x: x, y: y))
         }
 
+        func sampleCentre(_ coordinate: CGFloat, origin: CGFloat) -> CGFloat {
+            origin + (floor((coordinate - origin) / step) + 0.5) * step
+        }
+
         func span(_ coordinate: CGFloat, limit: CGFloat, contains: (CGFloat) -> Bool) -> ClosedRange<CGFloat> {
             var start = coordinate
             var end = coordinate
@@ -32,11 +36,14 @@ nonisolated enum LiveScreenBackedChoices {
             let text = line.rect
             guard (6...28).contains(text.height), text.width <= text.height * 14,
                   line.text.contains(where: \.isLetter), !examined.contains(where: { $0.intersects(text) }) else { continue }
-            let x = text.maxX + text.height * 0.85
-            guard let accent = scan.colour(x, text.midY), accent.chroma >= 0.27,
-                  let panel = backing(near: text, sample: x, accent: accent, scan: scan) else { continue }
-            examined.append(panel.bounds)
-            if let result = choices(in: panel, scan: scan, lines: lines) { return result }
+            for offset in [0.85, 3.0] {
+                let x = text.maxX + text.height * offset
+                guard let accent = scan.colour(x, text.midY), accent.chroma >= 0.27,
+                      let panel = backing(near: text, sample: x, accent: accent, scan: scan) else { continue }
+                examined.append(panel.bounds)
+                if let result = choices(in: panel, scan: scan, lines: lines) { return result }
+                if examined.count >= 4 { break }
+            }
             if examined.count >= 4 { break }
         }
         return nil
@@ -47,28 +54,34 @@ nonisolated enum LiveScreenBackedChoices {
         let band: CGRect
         let accent: LiveScreenPixels.Colour
         let fill: LiveScreenPixels.Colour
+        let adjacent: Bool
     }
 
     private static func backing(near label: CGRect, sample x: CGFloat, accent: LiveScreenPixels.Colour, scan: Scan) -> Panel? {
-        let vertical = scan.span(label.midY, limit: label.height * 3) { y in
-            scan.colour(x, y).map { $0.distance(to: accent) <= 0.075 } == true
+        func run(at x: CGFloat, startingRow y: CGFloat) -> ClosedRange<CGFloat> {
+            scan.span(y, limit: label.height * 22) { row in
+                scan.colour(x, row).map { $0.distance(to: accent) <= 0.075 } == true
+            }
         }
-        let pitch = vertical.upperBound - vertical.lowerBound
-        guard (label.height * 1.35...label.height * 3.35).contains(pitch) else { return nil }
-        let y = vertical.lowerBound + pitch * 0.14
-        let horizontal = scan.span(x, limit: min(900, scan.frame.width * 0.84)) { column in
+        let initial = run(at: x, startingRow: label.midY)
+        let mightCoverMoreRows = initial.upperBound - initial.lowerBound > label.height * 3.35
+        let column = mightCoverMoreRows ? scan.sampleCentre(x, origin: scan.frame.minX) : x
+        let vertical = mightCoverMoreRows
+            ? run(at: column, startingRow: scan.sampleCentre(label.midY, origin: scan.frame.minY)) : initial
+        let runHeight = vertical.upperBound - vertical.lowerBound
+        guard runHeight >= label.height * 1.35 else { return nil }
+        let y = vertical.lowerBound + (mightCoverMoreRows ? label.height * 0.30 : runHeight * 0.14)
+        let horizontal = scan.span(column, limit: min(900, scan.frame.width * 0.84)) { column in
             scan.colour(column, y).map { $0.distance(to: accent) <= 0.075 } == true
         }
         let left = horizontal.lowerBound
         let width = horizontal.upperBound - left
         let right = horizontal.upperBound
+        guard let pitch = pitch(of: vertical, near: label, left: left, right: right, accent: accent, scan: scan) else { return nil }
         guard width >= max(pitch * 3, label.width + pitch), left <= label.minX, label.minX - left <= pitch * 0.6,
               scan.frame.contains(CGPoint(x: right, y: y)) else { return nil }
         let quiet = [0.39, 0.63, 0.82].map { left + width * $0 }
         let outside = max(scan.step, pitch * 0.11)
-        guard let fill = [vertical.upperBound + 2 * scan.step, vertical.lowerBound - 2 * scan.step].compactMap({ row in
-            scan.colour(quiet[1], row)
-        }).first(where: { $0.chroma <= 0.12 && $0.distance(to: accent) >= 0.24 }) else { return nil }
         let middle = (vertical.lowerBound + vertical.upperBound) / 2
         let extent = scan.span(middle, limit: min(scan.frame.height * 0.58, pitch * 18)) { row in
             // Require distinct panel edges on both sides, including outside the selected row.
@@ -77,13 +90,47 @@ nonisolated enum LiveScreenBackedChoices {
                   min(a.distance(to: colour), b.distance(to: colour)) >= 0.026 else { return false }
             return quiet.allSatisfy { scan.colour($0, row).map { $0.distance(to: colour) <= 0.06 } == true }
         }
+        guard let fill = [vertical.upperBound + 2 * scan.step, vertical.lowerBound - 2 * scan.step].compactMap({ row in
+            extent.contains(row) ? scan.colour(quiet[1], row) : nil
+        }).first(where: { $0.chroma <= 0.12 && $0.distance(to: accent) >= 0.24 }) else { return nil }
         let top = extent.lowerBound
         let height = extent.upperBound - top
         let band = CGRect(x: left, y: vertical.lowerBound, width: width, height: pitch)
         let bounds = CGRect(x: left, y: top, width: width, height: height)
         guard (pitch * 3...pitch * 19).contains(height), scan.frame.contains(bounds),
               bounds.contains(band) else { return nil }
-        return Panel(bounds: bounds, band: band, accent: accent, fill: fill)
+        return Panel(bounds: bounds, band: band, accent: accent, fill: fill, adjacent: runHeight >= pitch * 1.6)
+    }
+
+    private static func pitch(of run: ClosedRange<CGFloat>, near label: CGRect, left: CGFloat, right: CGFloat,
+                              accent: LiveScreenPixels.Colour, scan: Scan) -> CGFloat? {
+        let height = run.upperBound - run.lowerBound
+        if height <= label.height * 3.35 { return height }
+        // Adjacent selected rows can share one uninterrupted fill. The gaps between their
+        // foreground glyphs still show the row cadence (GTK guest replay, 4 Dec 2026).
+        let start = max(left + scan.step * 2, label.minX - label.height * 0.55)
+        let end = min(right - scan.step * 2, start + label.height * 17)
+        guard end > start + label.height else { return nil }
+        let columns = Array(stride(from: start, to: end, by: scan.step))
+        var spans: [ClosedRange<CGFloat>] = []
+        for y in stride(from: run.lowerBound + scan.step, to: run.upperBound - scan.step, by: scan.step) {
+            guard !Task.isCancelled else { return nil }
+            let ink = columns.lazy.filter { x in scan.colour(x, y).map { $0.distance(to: accent) >= 0.25 } == true }
+            guard ink.prefix(3).count == 3 else { continue }
+            if let last = spans.last, y - last.upperBound <= max(label.height * 0.28, scan.step * 2) {
+                spans[spans.count - 1] = last.lowerBound...y
+            } else { spans.append(y...y) }
+        }
+        let glyphs = spans.filter { $0.upperBound - $0.lowerBound >= max(scan.step * 2, label.height * 0.30) }
+        guard (2...12).contains(glyphs.count) else { return nil }
+        let pitch = height / CGFloat(glyphs.count)
+        guard (label.height * 1.35...label.height * 3.35).contains(pitch),
+              glyphs.enumerated().allSatisfy({ index, ink in
+                  let expected = run.lowerBound + (CGFloat(index) + 0.5) * pitch
+                  let middle = (ink.lowerBound + ink.upperBound) / 2
+                  return abs(middle - expected) <= pitch * 0.25 && ink.upperBound - ink.lowerBound <= pitch * 0.70
+              }) else { return nil }
+        return pitch
     }
 
     private static func choices(in panel: Panel, scan: Scan, lines: [LiveScreenDetection.TextLine]) -> LiveScreenTextChoices.Match? {
@@ -132,14 +179,21 @@ nonisolated enum LiveScreenBackedChoices {
             let row = CGRect(x: body.minX, y: panel.band.minY + offset * pitch, width: body.width, height: pitch)
             guard body.insetBy(dx: 0, dy: -scan.step * 2).contains(row),
                   !items.contains(where: { $0.bounds.intersects(row.insetBy(dx: 1, dy: 1)) }) else { return nil }
-            let fill = columns.compactMap { scan.colour($0, row.midY) }
-            let checked = fill.count == columns.count && fill.allSatisfy { $0.distance(to: panel.accent) <= 0.085 }
-            let empty = fill.count == columns.count && fill.allSatisfy { $0.distance(to: panel.fill) <= 0.075 }
+            let samples = [0.23, 0.50, 0.77].flatMap { fraction in
+                columns.compactMap { scan.colour($0, row.minY + row.height * fraction) }
+            }
+            let checked = samples.count == 9 && samples.allSatisfy { $0.distance(to: panel.accent) <= 0.085 }
+            let empty = samples.count == 9 && samples.allSatisfy { $0.distance(to: panel.fill) <= 0.075 }
             let hit = row.insetBy(dx: scan.step, dy: scan.step).intersection(line.rect)
             guard checked || empty, hit.width >= 4, hit.height >= 3 else { return nil }
-            var item = LiveScreenObservation(role: .listItem, label: line.text, bounds: row, hitRect: hit,
+            let labelled = panel.adjacent ? lines.first { candidate in
+                let span = line.rect.intersection(candidate.rect)
+                return row.contains(CGPoint(x: candidate.rect.midX, y: candidate.rect.midY))
+                    && span.width >= line.rect.width * 0.72 && CGFloat(candidate.text.count) >= CGFloat(line.text.count) * 0.85
+            } : nil
+            var item = LiveScreenObservation(role: .listItem, label: labelled?.text ?? line.text, bounds: row, hitRect: hit,
                                              state: .init(isSelected: checked), parentKey: key)
-            item.captionNeedsReview = recaptured.contains(line.rect) && !lines.contains {
+            item.captionNeedsReview = (panel.adjacent || recaptured.contains(line.rect)) && !lines.contains {
                 row.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY))
                     && $0.text.caseInsensitiveCompare(line.text) == .orderedSame
             }

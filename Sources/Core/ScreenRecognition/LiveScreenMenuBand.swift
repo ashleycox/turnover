@@ -3,14 +3,20 @@ import CoreGraphics
 import Foundation
 import Vision
 
-/// A compact strip of captions on a common backing can describe a menu bar when
-/// a separate icon toolbar corroborates the window chrome immediately below it.
+/// Recognises menu captions on a reserved strip of window chrome.
 nonisolated package enum LiveScreenMenuBand {
     /// Returns a menu bar and its OCR-backed children. An individual caption is the strongest
     /// measured hit because the gap around it borders another menu's independent target.
     package static func read(in observations: [LiveScreenObservation], lines: [LiveScreenDetection.TextLine],
                              image: CGImage, frame: CGRect) -> [LiveScreenObservation] {
         guard frame.width >= 240, frame.height >= 100, !Task.isCancelled else { return [] }
+        let existing = corroboratedCaptions(in: observations, lines: lines, image: image, frame: frame)
+        if !existing.isEmpty { return existing }
+        return captionsBelowTitle(in: observations, lines: lines, image: image, frame: frame)
+    }
+
+    private static func corroboratedCaptions(in observations: [LiveScreenObservation], lines: [LiveScreenDetection.TextLine],
+                                             image: CGImage, frame: CGRect) -> [LiveScreenObservation] {
         let header = CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: min(120, frame.height))
         let captions = lines.filter { line in
             header.contains(line.rect) && line.rect.midY < frame.minY + 75 && isCaption(line)
@@ -92,17 +98,107 @@ nonisolated package enum LiveScreenMenuBand {
                       containsInk(line.rect, pixels: pixels, backing: backing) else { continue }
                 items.append(line)
             }
-            let key = "visual-menu-band"
-            let parent = LiveScreenObservation(role: .menuBar, label: "", bounds: strip, key: key,
-                                               allowsVisualVerification: false)
-            let children = items.sorted { $0.rect.minX < $1.rect.minX }.map { line in
-                LiveScreenObservation(role: .menuButton, label: line.text, bounds: line.rect, hitRect: line.rect,
-                                      parentKey: key, evidenceRect: line.rect, allowsVisualVerification: false,
-                                      clickWithoutHover: true)
-            }
-            return [parent] + children
+            return menu(items, strip: strip)
         }
         return []
+    }
+
+    private static func captionsBelowTitle(in observations: [LiveScreenObservation], lines: [LiveScreenDetection.TextLine],
+                                           image: CGImage, frame: CGRect) -> [LiveScreenObservation] {
+        // In the headless Debian capture on 4 Dec 2026, the compositor title bar and the
+        // continuous rule above the document independently bounded the rendered menu row.
+        guard let title = lines.first(where: { line in
+            let h = line.rect.height
+            return (8...25).contains(h) && (h * 0.55...h * 2.1).contains(line.rect.midY - frame.minY)
+                && line.rect.width >= h * 4 && line.rect.width <= frame.width * 0.6
+                && (0.26...0.74).contains((line.rect.midX - frame.minX) / frame.width)
+                && line.text.contains(where: \.isLetter)
+        })?.rect else { return [] }
+        let h = title.height
+        let chromeMarks = observations.compactMap { item -> CGRect? in
+            guard item.visualCandidateRole == .button, let mark = item.glyphBounds,
+                  mark.minX > title.maxX + h, frame.maxX - mark.maxX <= h * 9,
+                  abs(mark.midY - title.midY) <= h * 0.47, (h * 0.4...h * 1.45).contains(mark.width),
+                  (h * 0.35...h * 1.45).contains(mark.height) else { return nil }
+            return mark
+        }.sorted { $0.midX < $1.midX }
+        guard zip(chromeMarks, chromeMarks.dropFirst()).contains(where: { first, second in
+            !first.intersects(second) && (h * 0.75...h * 3.2).contains(second.midX - first.midX)
+        }) else { return [] }
+        let header = CGRect(x: frame.minX, y: frame.minY, width: frame.width,
+                            height: min(frame.height, title.maxY - frame.minY + h * 5))
+        guard let transform = LiveScreenPixelTransform(pixels: CGRect(x: 0, y: 0, width: image.width, height: image.height),
+                                                       points: frame),
+              let crop = transform.pixelCrop(forScreenRect: header), let headerImage = image.cropping(to: crop),
+              let pixels = LiveScreenPixels(image: headerImage, frame: transform.screenRect(forPixels: crop)),
+              let (band, backing) = stripBelow(title, in: header, pixels: pixels) else { return [] }
+        let boundary = band.insetBy(dx: h * 0.44, dy: h * 0.14)
+        let safeRoles: Set<Role> = [.tab, .checkBox, .radioButton, .editableText, .searchField, .slider, .popUpButton, .comboBox]
+        guard !observations.contains(where: { item in
+            boundary.contains(center(item.bounds)) &&
+                (safeRoles.contains(item.role) || item.role == .button && item.hasIndependentShapeEvidence)
+        }) else { return [] }
+        let visible = lines.filter { boundary.contains($0.rect) && isCaption($0) }
+        let captured = visible.count >= 5 ? visible : reread(boundary, image: image, transform: transform)
+        let items = captured.filter { line in
+            isCaption(line) && boundary.contains(line.rect) && containsInk(line.rect, pixels: pixels, backing: backing)
+        }.sorted { $0.rect.minX < $1.rect.minX }
+        guard (5...12).contains(items.count), let first = items.first, let last = items.last,
+              first.rect.minX - frame.minX <= h * 3, last.rect.maxX - first.rect.minX >= h * 12 else { return [] }
+        let ink = first.rect.height
+        let gapsArePlain = zip(items, items.dropFirst()).allSatisfy { left, right in
+            let gap = right.rect.minX - left.rect.maxX
+            guard (ink * 0.78...ink * 3.0).contains(gap), abs(right.rect.midY - first.rect.midY) <= ink * 0.23
+            else { return false }
+            let step = pixels.sampleSpacing
+            return stride(from: left.rect.maxX + gap * 0.24, through: right.rect.minX - gap * 0.24, by: step).allSatisfy { x in
+                stride(from: boundary.minY, through: boundary.maxY - step, by: step).allSatisfy { y in
+                    pixels.colour(at: CGPoint(x: x, y: y)).map { $0.distance(to: backing) <= 0.045 } == true
+                }
+            }
+        }
+        guard gapsArePlain else { return [] }
+        return menu(items, strip: items.reduce(CGRect.null) { $0.union($1.rect) }, anchorBand: band)
+    }
+
+    private static func stripBelow(_ title: CGRect, in header: CGRect, pixels: LiveScreenPixels)
+        -> (CGRect, LiveScreenPixels.Colour)? {
+        let h = title.height
+        let sample = pixels.sampleSpacing
+        let xs = (0..<24).map { header.minX + header.width * (0.08 + 0.84 * (CGFloat($0) + 0.5) / 24) }
+        func quietRow(_ y: CGFloat) -> LiveScreenPixels.Colour? {
+            let colours = xs.compactMap { pixels.colour(at: CGPoint(x: $0, y: y)) }
+            guard colours.count == xs.count else { return nil }
+            let value = colours.sorted { $0.r + $0.g + $0.b < $1.r + $1.g + $1.b }[colours.count / 2]
+            return colours.filter { $0.distance(to: value) <= 0.036 }.count >= 20 ? value : nil
+        }
+        for top in stride(from: title.maxY + h * 0.14, through: title.maxY + h * 1.15, by: sample) {
+            guard let before = quietRow(top - sample * 0.6), let fill = quietRow(top + sample * 0.65),
+                  fill.chroma <= 0.15, fill.distance(to: before) >= 0.072,
+                  quietRow(top + h * 0.30).map({ $0.distance(to: fill) <= 0.035 }) == true else { continue }
+            for bottom in stride(from: top + h * 1.40, through: min(header.maxY, top + h * 2.65), by: sample) {
+                guard let edge = quietRow(bottom + sample * 0.5), edge.distance(to: fill) >= 0.066,
+                      quietRow(bottom - sample * 1.5).map({ $0.distance(to: fill) <= 0.035 }) == true else { continue }
+                return (CGRect(x: header.minX, y: top, width: header.width, height: bottom - top), fill)
+            }
+        }
+        return nil
+    }
+
+    private static func menu(_ items: [LiveScreenDetection.TextLine], strip: CGRect,
+                             anchorBand: CGRect? = nil) -> [LiveScreenObservation] {
+        let key = "visual-menu-band"
+        let parent = LiveScreenObservation(role: .menuBar, label: "", bounds: strip, key: key,
+                                           allowsVisualVerification: false)
+        let children = items.sorted { $0.rect.minX < $1.rect.minX }.map { line in
+            // A menu can attach to the bottom of the measured band, below the caption's visible ink.
+            let bounds = anchorBand.map { CGRect(x: line.rect.minX, y: $0.minY, width: line.rect.width, height: $0.height) }
+                ?? line.rect
+            return LiveScreenObservation(role: .menuButton, label: line.text, bounds: bounds, hitRect: line.rect,
+                                  parentKey: key, evidenceRect: line.rect, allowsVisualVerification: false,
+                                  clickWithoutHover: true)
+        }
+        return [parent] + children
     }
 
     private static func twoDocks(below strip: CGRect, height: CGFloat, controls: [LiveScreenObservation]) -> Bool {

@@ -20,9 +20,14 @@ nonisolated enum LiveScreenNumericFields {
     private struct Reading {
         let name: String
         let box: CGRect
-        let caption: CGRect
+        let caption: LiveScreenDetection.TextLine
         let quantity: Quantity
         var consumedText: Set<Int> = []
+    }
+
+    private struct VisibleInput {
+        let reading: Quantity
+        let focused: Bool
     }
 
     private typealias Axis = (prefix: String, token: String, y: CGFloat)
@@ -39,38 +44,52 @@ nonisolated enum LiveScreenNumericFields {
     }
 
     static func isMeasuredInput(_ target: LiveScreenObservation) -> Bool {
-        guard target.role == .editableText, !target.label.isEmpty, case .text(let value) = target.value,
+        guard target.role == .editableText, target.numericInputCaption != nil, case .text(let value) = target.value,
               quantity(value) != nil, let hit = target.hitRect, let evidence = target.evidenceRect else { return false }
-        return evidence.contains(hit) && hit.minX - evidence.minX >= 10 && evidence.maxX - hit.maxX >= 10
+        let margin = 10 * target.measurementScale
+        return evidence.contains(hit) && hit.minX - evidence.minX >= margin && evidence.maxX - hit.maxX >= margin
     }
 
     /// A hover redraw can change the border. Re-establish the same visible value and caption in both frames.
     static func matchesInput(_ target: LiveScreenObservation, in old: LiveScreenFrame, against fresh: LiveScreenFrame) -> Bool {
         guard old.window == fresh.window, isMeasuredInput(target), let hit = target.hitRect,
-              let evidence = target.evidenceRect,
-              let previous = observedInput(hit: hit, evidence: evidence, label: target.label, in: old),
-              let current = observedInput(hit: hit, evidence: evidence, label: target.label, in: fresh) else { return false }
+              let evidence = target.evidenceRect, let label = target.numericInputCaption,
+              let previous = observedInput(hit: hit, evidence: evidence, label: label, in: old),
+              let current = observedInput(hit: hit, evidence: evidence, label: label, in: fresh) else { return false }
         // An AX provider may omit the unit. The freshly measured visual reading is the evidence for this click.
-        return current.text == previous.text
+        return current.reading.text == previous.reading.text
     }
 
-    private static func observedInput(hit: CGRect, evidence: CGRect, label: String, in frame: LiveScreenFrame) -> Quantity? {
+    /// Recover a changed value or a painted focus ring after the original hit was established.
+    static func refreshedInput(_ target: LiveScreenObservation, in frame: LiveScreenFrame) -> LiveScreenObservation? {
+        guard isMeasuredInput(target), let hit = target.hitRect, let evidence = target.evidenceRect,
+              let label = target.numericInputCaption,
+              let input = observedInput(hit: hit, evidence: evidence, label: label, in: frame) else { return nil }
+        var result = target
+        result.bounds = input.reading.rect
+        result.value = .text(input.reading.text)
+        result.state.isFocused = input.focused ? true : nil
+        return result
+    }
+
+    private static func observedInput(hit: CGRect, evidence: CGRect, label: String, in frame: LiveScreenFrame) -> VisibleInput? {
         let area = evidence.insetBy(dx: -6, dy: -7).intersection(frame.imageBounds)
         guard let crop = frame.cropWithBounds(area), crop.bounds.contains(evidence),
               let pixels = LiveScreenPixels(image: crop.image, frame: crop.bounds) else { return nil }
         let scan = LiveScreenFormCells(pixels: pixels, frame: crop.bounds)
         let margin = max(2, hit.height * 0.14 / 0.72)
         guard let box = scan.cell(between: hit.minX - margin, and: evidence.maxX, around: hit.midY),
-              let reading = readQuantity(in: box, pixels: pixels),
-              scan.hasOutline(box) else { return nil }
+              let reading = readQuantity(in: box, pixels: pixels) else { return nil }
+        let focused = pixels.hasFieldFocusRing(in: box)
+        guard focused || scan.hasOutline(box) else { return nil }
         let observed = recoverUnit(for: reading, in: box, pixels: pixels) ?? reading
-        guard let fresh = inputTarget(in: box, for: observed, scan: scan),
+        guard let fresh = inputTarget(in: box, for: observed, outlined: true),
               LiveScreenGeometry.near(fresh, hit, within: 3) else { return nil }
         let caption = CGRect(x: evidence.minX - 3, y: box.minY - 1,
                              width: box.minX - evidence.minX + 1, height: box.height + 2).intersection(crop.bounds)
         let labels = LiveScreenClassicText.read(in: caption, pixels: pixels)
         guard labels.count == 1, labels[0].text.compare(label, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame else { return nil }
-        return observed
+        return VisibleInput(reading: observed, focused: focused)
     }
 
     /// Short numbers and single-letter labels can drop out of the fast pass. Reread
@@ -139,7 +158,7 @@ nonisolated enum LiveScreenNumericFields {
                 text += unit.text == "°" || unit.text == "%" ? unit.text : " " + unit.text
                 suffix = unit
             }
-            result.append(.init(name: name, box: box, caption: label.rect,
+            result.append(.init(name: name, box: box, caption: label,
                                 quantity: .init(text: text, rect: value.rect, unit: suffix, amount: amount)))
         }
         return observations(result, scan: scan).map(\.observation)
@@ -175,7 +194,7 @@ nonisolated enum LiveScreenNumericFields {
                 !used.contains(index) && (box.contains(centre(lines[index].rect)) ||
                     measured.rect.insetBy(dx: -2, dy: -2).contains(centre(lines[index].rect)))
             })
-            result.append(.init(name: name, box: box, caption: measured.rect, quantity: quantity, consumedText: consumed))
+            result.append(.init(name: name, box: box, caption: measured, quantity: quantity, consumedText: consumed))
         }
         return observations(result, scan: scan)
     }
@@ -189,17 +208,22 @@ nonisolated enum LiveScreenNumericFields {
                     && abs(box.midY - rows[other].box.midY) <= box.height * 3
             }
         }
-        let initialTargets = rows.map { inputTarget(in: $0.box, for: $0.quantity, scan: scan) }
+        let outlines = rows.map { scan.hasOutline($0.box) }
+        let initialTargets = rows.enumerated().map { index, row in
+            inputTarget(in: row.box, for: row.quantity, outlined: outlines[index])
+        }
         let recovered = rows.enumerated().map { index, row -> Quantity? in
             let peers = neighbors(of: index)
-            guard !peers.isEmpty, hasLeadingAmount(row.quantity, in: row.box), scan.hasOutline(row.box) else { return nil }
+            guard !peers.isEmpty, hasLeadingAmount(row.quantity, in: row.box), outlines[index] else { return nil }
             if initialTargets[index] != nil, peers.contains(where: {
                 initialTargets[$0] != nil && rows[$0].quantity.unit?.text == row.quantity.unit?.text
             }) { return nil }
             return recoverUnit(for: row.quantity, in: row.box, pixels: scan.pixels)
         }
         let readings = rows.enumerated().map { recovered[$0.offset] ?? $0.element.quantity }
-        let targets = rows.enumerated().map { inputTarget(in: $0.element.box, for: readings[$0.offset], scan: scan) }
+        let targets = rows.enumerated().map { index, row in
+            inputTarget(in: row.box, for: readings[index], outlined: outlines[index])
+        }
         return rows.enumerated().map { index, row in
             // A nearby matching input gives stronger evidence than the outline of a single value.
             let reading = readings[index]
@@ -208,9 +232,10 @@ nonisolated enum LiveScreenNumericFields {
                     || reading.unit?.text == readings[other].unit?.text)
             }
             let hit = corroborated ? targets[index] : nil
-            let observation = LiveScreenObservation(role: .editableText, label: row.name, bounds: reading.rect,
+            var observation = LiveScreenObservation(role: .editableText, label: row.name, bounds: reading.rect,
                                                      hitRect: hit, value: .text(reading.text),
-                                                     evidenceRect: row.box.union(row.caption), allowsVisualVerification: hit != nil)
+                                                     evidenceRect: row.box.union(row.caption.rect), allowsVisualVerification: hit != nil)
+            if hit != nil { observation.numericInputCaption = row.caption.text }
             return Match(observation: observation, box: row.box, consumedText: row.consumedText)
         }
     }
@@ -308,10 +333,10 @@ nonisolated enum LiveScreenNumericFields {
             && abs(unit.midY - amount.midY) <= box.height * 0.24
     }
 
-    private static func inputTarget(in box: CGRect, for quantity: Quantity, scan: LiveScreenFormCells) -> CGRect? {
+    private static func inputTarget(in box: CGRect, for quantity: Quantity, outlined: Bool) -> CGRect? {
         let h = box.height
         guard let unit = quantity.unit?.rect, hasLeadingAmount(quantity, in: box),
-              isSeparateUnit(unit, from: quantity.rect, in: box), scan.hasOutline(box) else { return nil }
+              isSeparateUnit(unit, from: quantity.rect, in: box), outlined else { return nil }
         // The trailing unit can be a separate drawing. Keep input inside the leading text lane.
         let margin = max(2, h * 0.14)
         return CGRect(x: box.minX + margin, y: box.minY + margin,

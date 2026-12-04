@@ -8,13 +8,17 @@ nonisolated package enum LiveScreenCheckboxChange {
         let mark: CGRect
         let caption: CGRect
         let checked: Bool
+        private let measurement: LiveScreenMeasurement
 
         init?(frame: LiveScreenFrame, node: LiveScreenNode) {
             guard node.native == nil else { return nil }
             self.init(frame: frame, observation: node.observation)
         }
 
-        init?(frame: LiveScreenFrame, observation item: LiveScreenObservation) {
+        init?(frame original: LiveScreenFrame, observation target: LiveScreenObservation) {
+            let measurement = LiveScreenMeasurement(scale: target.measurementScale, origin: original.imageBounds.origin)
+            let item = measurement.analysis(target)
+            let frame = measurement.analysis(original)
             guard item.role == .checkBox, !item.keyboardChoiceUsesSpace,
                   item.state.isEnabled != false, let checked = item.state.isChecked,
                   !item.label.isEmpty, let mark = item.hitRect,
@@ -25,9 +29,10 @@ nonisolated package enum LiveScreenCheckboxChange {
             guard (10...300).contains(caption.width), (5...48).contains(caption.height),
                   frame.imageBounds.contains(caption), frame.imageBounds.contains(Self.region(for: mark)) else { return nil }
             self.frame = frame
-            self.mark = mark
+            self.mark = mark.applying(measurement.toScreen)
             self.caption = caption
             self.checked = checked
+            self.measurement = measurement
         }
 
         static func region(for mark: CGRect) -> CGRect { mark.insetBy(dx: -6, dy: -6) }
@@ -41,7 +46,9 @@ nonisolated package enum LiveScreenCheckboxChange {
             return current
         }
 
-        func visibleMark(in fresh: LiveScreenFrame) -> Bool? {
+        func visibleMark(in original: LiveScreenFrame) -> Bool? {
+            let fresh = measurement.analysis(original)
+            let mark = mark.applying(measurement.toAnalysis)
             guard !Task.isCancelled, fresh.window == frame.window,
                   fresh.imageBounds.contains(caption), fresh.imageBounds.contains(Self.region(for: mark)),
                   captionMatches(in: fresh),

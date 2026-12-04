@@ -119,8 +119,9 @@ nonisolated enum LiveScreenDetail {
             // Ignore group IDs generated inside a crop. The full window owns the grouped reading order.
             item.key = nil
             item.parentKey = nil
+            let caption = item.evidenceRect ?? item.bounds
             result.removeAll {
-                ($0.role == .staticText && item.bounds.contains(center($0.bounds)) && namesMatch($0.label, item.label)) ||
+                ($0.role == .staticText && caption.contains(center($0.bounds)) && namesMatch($0.label, item.label)) ||
                     ($0.role == .image && hit.contains(center($0.glyphBounds ?? $0.bounds))) ||
                     (item.role == .editableText && isNumericReading($0) &&
                         hit.contains(center($0.bounds)) && namesMatch($0.label, item.label))

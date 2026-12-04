@@ -17,6 +17,12 @@ nonisolated package enum LiveScreenAccurateOCR {
         /// Top-left coordinates in the unit rectangle of the supplied crop.
         package let normalizedBounds: CGRect
         package let confidence: Float
+
+        package init(text: String, normalizedBounds: CGRect, confidence: Float) {
+            self.text = text
+            self.normalizedBounds = normalizedBounds
+            self.confidence = confidence
+        }
     }
 
     package static let workerArgument = "--live-screen-accurate-ocr-worker"

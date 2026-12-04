@@ -1,19 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CoreGraphics
+import Foundation
 import Vision
 
-nonisolated enum LiveScreenListRows {
+nonisolated package enum LiveScreenListRows {
+    package static func recover(_ group: LiveScreenObservation, rows: [LiveScreenObservation],
+                                in observations: [LiveScreenObservation], image: CGImage, frame: CGRect) -> [LiveScreenObservation] {
+        let centre = CGPoint(x: group.bounds.midX, y: group.bounds.midY)
+        if let fresh = observations.first(where: { $0.role == .list && $0.bounds.contains(centre) }), let key = fresh.key {
+            let items = observations.filter { $0.role == .listItem && $0.parentKey == key }
+            guard let list = reconcileBacked(group, rows: rows, with: [fresh] + items) else {
+                return observations
+            }
+            // The current capture determines selection. Keep the reading identity
+            // when a highlight changes OCR's spelling of the same backed row.
+            return observations.filter { $0 != fresh && !items.contains($0) } + list
+        }
+        guard let list = recoverKnown(group, rows: rows, image: image, frame: frame)
+        else { return observations }
+        let verifiedRows = list.filter { $0.role == .listItem }
+        let rest = observations.filter { observation in
+            guard [.staticText, .editableText, .searchField].contains(observation.role) else { return true }
+            let point = CGPoint(x: observation.bounds.midX, y: observation.bounds.midY)
+            return !verifiedRows.contains { $0.bounds.contains(point) }
+        }
+        return rest + list
+    }
+
     /// A prior list supplies search coordinates. Its outline, row dividers, labels, selection,
     /// and hit regions must be read from the current frame before the list can be published again.
-    static func recoverKnown(_ group: LiveScreenObservation, rows: [LiveScreenObservation],
-                             image: CGImage, frame: CGRect) -> [LiveScreenObservation]? {
+    package static func recoverKnown(_ group: LiveScreenObservation, rows: [LiveScreenObservation],
+                                     image: CGImage, frame: CGRect) -> [LiveScreenObservation]? {
         let previous = group.bounds
         guard !Task.isCancelled, group.role == .list, let key = group.key, (3...12).contains(rows.count),
-              (44...480).contains(previous.width), (57...420).contains(previous.height),
               frame.contains(previous.insetBy(dx: -6, dy: -6)),
               rows.allSatisfy({ $0.role == .listItem && $0.parentKey == key && (1...80).contains($0.label.count) }),
               let pixels = LiveScreenPixels(image: image, frame: frame) else { return nil }
         let prior = rows.sorted { $0.bounds.midY < $1.bounds.midY }
+        if let backed = recoverBacked(group, rows: prior, pixels: pixels, frame: frame) { return backed }
+        guard (44...480).contains(previous.width), (57...420).contains(previous.height) else { return nil }
         let centers = prior.map { ($0.hitRect ?? $0.bounds).midY }
         let intervals = zip(centers, centers.dropFirst())
         let distances = intervals.map { $1 - $0 }
@@ -73,6 +98,60 @@ nonisolated enum LiveScreenListRows {
                                    evidenceRect: strips[index]))
         }
         return [.init(role: .list, label: "", bounds: pane, key: key, multiSelect: selected >= 2 ? true : nil)] + recovered
+    }
+
+    private static func recoverBacked(_ group: LiveScreenObservation, rows: [LiveScreenObservation],
+                                      pixels: LiveScreenPixels, frame: CGRect) -> [LiveScreenObservation]? {
+        guard rows.allSatisfy({ $0.state.isSelected != nil && $0.hitRect != nil }),
+              Set(rows.map(\.label)).count == rows.count else { return nil }
+        let seeds: [LiveScreenDetection.TextLine] = rows.compactMap { row in
+            row.hitRect.map { .init(row.label, $0) }
+        }
+        // The old text only puts the search alongside an ink row. The new panel's
+        // backing, caption strips and selection states are all observed again.
+        guard let match = LiveScreenBackedChoices.read(lines: seeds, excluding: [], pixels: pixels, frame: frame)
+        else { return nil }
+        return reconcileBacked(group, rows: rows, with: match.observations)
+    }
+
+    static func reconcileBacked(_ group: LiveScreenObservation, rows: [LiveScreenObservation],
+                                with current: [LiveScreenObservation]) -> [LiveScreenObservation]? {
+        guard rows.allSatisfy({ $0.state.isSelected != nil && $0.hitRect != nil }),
+              Set(rows.map(\.label)).count == rows.count,
+              current.count == rows.count + 1,
+              let currentGroup = current.first, currentGroup.role == .list,
+              LiveScreenGeometry.near(group.bounds, currentGroup.bounds, within: 2.5) else { return nil }
+        var list = group
+        list.bounds = currentGroup.bounds
+        list.multiSelect = currentGroup.multiSelect
+        if !captionMatches(currentGroup.label, group.label) {
+            list.label = currentGroup.label
+            list.evidenceRect = currentGroup.evidenceRect
+            list.refinedCaption = nil
+        }
+        var result = [list]
+        let before = rows.sorted { $0.bounds.midY < $1.bounds.midY }
+        let after = current.dropFirst().sorted { $0.bounds.midY < $1.bounds.midY }
+        for (prior, current) in zip(before, after) {
+            guard current.role == .listItem, current.state.isSelected != nil, let hit = current.hitRect,
+                  let previous = prior.hitRect, LiveScreenGeometry.near(prior.bounds, current.bounds, within: 2.5),
+                  current.bounds.contains(hit),
+                  captionMatches(current.label, prior.label) || captionMatches(current.label, prior.displayLabel),
+                  hit.insetBy(dx: -2, dy: -2).contains(CGPoint(x: previous.midX, y: previous.midY)) else { return nil }
+            var row = prior
+            row.bounds = current.bounds
+            row.hitRect = hit
+            row.state = current.state
+            result.append(row)
+        }
+        return result
+    }
+
+    private static func captionMatches(_ fresh: String, _ previous: String) -> Bool {
+        func canonical(_ label: String) -> String {
+            label.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).filter { !$0.isWhitespace }
+        }
+        return matches(canonical(fresh), canonical(previous))
     }
 
     /// Fast OCR can omit a row when several adjacent selections use the same fill. The existing

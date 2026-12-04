@@ -3,6 +3,51 @@ import Foundation
 import CoreGraphics
 
 nonisolated package enum LiveScreenActionConfirmation {
+    /// Offline replay of the same pointer check. This helper never posts input.
+    @concurrent package static func replayPointerCheck(_ target: LiveScreenObservation, before: CGImage,
+                                                         fresh: CGImage, bounds: CGRect) async -> Bool {
+        guard let hit = target.hitRect, bounds.contains(hit) else { return false }
+        let window = LiveScreenWindow(id: 1, pid: 1, bounds: bounds, layer: 0)
+        let original = LiveScreenFrame(image: before, imageBounds: bounds, window: window, dirty: [], receivedAt: .now)
+        let current = LiveScreenFrame(image: fresh, imageBounds: bounds, window: window, dirty: [], receivedAt: .now)
+        let region = (target.evidenceRect ?? target.bounds).union(hit).insetBy(dx: -2, dy: -2).intersection(bounds)
+        return await pointedTarget(target, in: original, against: current, region: region)
+    }
+
+    /// Recheck the target at the scale that established its outline and hit region.
+    @concurrent static func pointedTarget(_ item: LiveScreenObservation, in old: LiveScreenFrame,
+                                           against fresh: LiveScreenFrame, region: CGRect) async -> Bool {
+        guard !Task.isCancelled, old.window == fresh.window else { return false }
+        let measurement = LiveScreenMeasurement(scale: item.measurementScale, origin: old.imageBounds.origin)
+        let target = measurement.analysis(item)
+        let old = measurement.analysis(old)
+        let fresh = measurement.analysis(fresh)
+        let region = region.applying(measurement.toAnalysis)
+        if target.keyboardChoiceUsesSpace {
+            // A text-mode pointer target depends on the surrounding dialog, beyond this checkbox row.
+            let observations = LiveScreenDetection.scan(fresh.image, frame: fresh.imageBounds, contourScope: .window).observations
+            return !Task.isCancelled && sameNamedTarget(target, in: observations)
+        }
+        if LiveScreenNumericFields.isMeasuredInput(target) {
+            return LiveScreenNumericFields.matchesInput(target, in: old, against: fresh)
+        }
+        if old.matches(fresh, in: region) { return true }
+        if let previous = target.slider,
+           let current = LiveScreenDetection.refreshControl(target, in: fresh)?.slider {
+            // A thumb can change colour under the pointer. A drag still needs the original thumb position.
+            return !Task.isCancelled && hypot(previous.thumb.x - current.thumb.x, previous.thumb.y - current.thumb.y) <= 2
+        }
+        if LiveScreenClassicSelectors.matchesLeading(target, in: old, against: fresh) { return !Task.isCancelled }
+        if let checkbox = LiveScreenCheckboxChange.Evidence(frame: old, observation: target),
+           checkbox.matches(in: fresh) { return true }
+        // Hover can recolor a real control. Verify the named target in place before sending the press.
+        let bounds = region.insetBy(dx: -30, dy: -22).intersection(fresh.imageBounds)
+        guard !target.label.isEmpty, let crop = fresh.cropWithBounds(bounds) else { return false }
+        let references = LiveScreenDetection.ToggleReference(target).map { [$0] } ?? []
+        let local = LiveScreenDetection.scan(crop.image, frame: crop.bounds, previousToggles: references).observations
+        return !Task.isCancelled && sameNamedTarget(target, in: local)
+    }
+
     package static func sameHighlightedChoice(_ prior: LiveScreenObservation, _ fresh: [LiveScreenObservation]) -> Bool {
         let active = fresh.filter { $0.keyboardChoiceIndex != nil && $0.state.isFocused == true }
         guard active.count == 1, let current = active.first, let index = prior.keyboardChoiceIndex,
