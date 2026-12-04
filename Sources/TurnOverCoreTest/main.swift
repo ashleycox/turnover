@@ -20,6 +20,25 @@ func opt(_ name: String) -> String? { args.firstIndex(of: name).flatMap { args.i
 let bundle = opt("--bundle") ?? "com.microsoft.Word"
 let allowMoves = args.contains("--move")
 
+if args.dropFirst().first == LiveScreenAccurateOCR.workerArgument {
+    exit(args.count == 2 ? LiveScreenAccurateOCR.runWorker() : 2)
+}
+LiveScreenAccurateOCR.configure(executable: Bundle.main.executableURL)
+
+if let file = opt("--read-accurate-ocr") {
+    Task {
+        let url = URL(fileURLWithPath: file) as CFURL
+        guard let source = CGImageSourceCreateWithURL(url, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { exit(2) }
+        await LiveScreenAccurateOCR.prepare()
+        let lines = await LiveScreenAccurateOCR.read(image)
+        guard let output = try? JSONEncoder().encode(lines) else { exit(2) }
+        print(String(decoding: output, as: UTF8.self))
+        exit(lines.isEmpty ? 1 : 0)
+    }
+    RunLoop.main.run()
+    exit(1)
+}
+
 if let path = opt("--exercise-live-screen") {
     Task { @MainActor in
         do {
@@ -38,6 +57,7 @@ if let path = opt("--exercise-live-screen") {
 
 if let folder = opt("--live-screen-fixtures") {
     // Replay public control captures through Vision and optionally Core ML.
+    // --with-detail --prepare-accurate-ocr waits for numeric OCR before timing individual frames.
     struct Fixture: Decodable {
         let name: String
         let width: Double
@@ -48,6 +68,7 @@ if let folder = opt("--live-screen-fixtures") {
     }
     Task { @MainActor in
         do {
+            if args.contains("--with-detail"), args.contains("--prepare-accurate-ocr") { await LiveScreenAccurateOCR.prepare() }
             let directory = URL(fileURLWithPath: folder, isDirectory: true)
             let fixtures = try JSONDecoder().decode([Fixture].self, from: Data(contentsOf: directory.appendingPathComponent("fixtures.json")))
             let units: MLComputeUnits = args.contains("--control-model-cpu") ? .cpuOnly : .cpuAndNeuralEngine

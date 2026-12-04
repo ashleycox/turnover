@@ -368,7 +368,7 @@ package final class LiveScreenNavigation {
             self.inspection = nil
             guard self.sessionGeneration == generation, self.isReading, let item = self.current, item.id == id else { return }
             let actions = self.actions(for: item).map(\.title)
-            self.speak(Self.inspectionWords(for: item, observed: observation, actions: actions))
+            self.speak(Self.inspectionWords(for: self.withReadName(item), observed: observation, actions: actions))
             Braille.refreshSoon()
         }
         return true
@@ -409,6 +409,7 @@ package final class LiveScreenNavigation {
             self.inspection = nil
             guard self.sessionGeneration == generation, self.isReading, self.currentID == id else { return }
             self.speak([tooltip ?? String(localized: "No tooltip could be read", comment: "Spoken after checking the current icon for a tooltip")])
+            if tooltip != nil { Braille.refreshSoon() }
         }
     }
 
@@ -431,7 +432,12 @@ package final class LiveScreenNavigation {
             speak([String(localized: "Scanning near current item", comment: "Started a local screen recognition scan")])
             return true
         }
-        guard Self.isTabStop(current) else { Tones.edge(); return true }
+        guard Self.isTabStop(current) else {
+            if Self.isReadOnlyControl(current) {
+                speak([String(localized: "no actions", comment: "No actions for this item")])
+            } else { Tones.edge() }
+            return true
+        }
         if popupID != nil, !Self.isPopupItem(current) { Tones.edge(); return true }
         if current.isKeyboardChoice {
             session.perform(.activate, on: current.id)
@@ -650,7 +656,7 @@ package final class LiveScreenNavigation {
         guard gesture.modifiers.isEmpty else { return nil }
         switch key {
         case "space", "enter", "numpadEnter":
-            guard let current, Self.isTabStop(current) || current.state.isEnabled == false else { return nil }
+            guard let current, Self.handlesActivationKey(for: current) else { return nil }
             return gesture.isRepeat ? .held : .activation(current.id)
         case "leftArrow", "downArrow", "rightArrow", "upArrow":
             if let adjustingID { return .adjust(key == "rightArrow" || key == "upArrow", target: adjustingID) }
@@ -724,13 +730,23 @@ package final class LiveScreenNavigation {
             item.state.isEnabled != false && item.role != .passwordEdit
     }
 
+    package static func handlesActivationKey(for item: LiveScreenNode) -> Bool {
+        isTabStop(item) || item.state.isEnabled == false || isReadOnlyControl(item)
+    }
+
+    private static func isReadOnlyControl(_ item: LiveScreenNode) -> Bool {
+        // An activation key while reading one of these would otherwise reach the app's unrelated current focus.
+        item.native == nil && !item.canActivate && (LiveScreenDetail.isNumericReading(item.observation) ||
+            item.role == .menuButton || item.observation.visualCandidateRole == .popUpButton)
+    }
+
     private static func isPopupItem(_ item: LiveScreenNode) -> Bool {
         [.menuItem, .checkMenuItem, .radioMenuItem, .listItem].contains(item.role)
     }
 
     package func brailleItem() -> (id: UInt64, words: [String], role: Role)? {
         guard isReading, let current else { return nil }
-        return (current.id, Self.words(for: current), current.role)
+        return (current.id, Self.words(for: withReadName(current)), current.role)
     }
 
     private func speak(_ words: [String]) {
@@ -739,13 +755,26 @@ package final class LiveScreenNavigation {
     }
 
     private func report(_ item: LiveScreenNode) {
-        speak(Self.words(for: item))
+        speak(Self.words(for: withReadName(item)))
         Braille.recognizedItemChanged()
     }
 
+    private func withReadName(_ item: LiveScreenNode) -> LiveScreenNode {
+        guard let name = session.knownTooltipName(for: item) else { return item }
+        var observation = item.observation
+        observation.label = name
+        return .init(id: item.id, parentID: item.parentID, observation: observation, native: item.native, surface: item.surface)
+    }
+
     private static func roleDescription(for node: LiveScreenNode) -> String {
+        if node.native == nil, LiveScreenDetail.isNumericReading(node.observation) {
+            return String(localized: "read-only text field", comment: "A field whose displayed value was recognised without an editing action")
+        }
         if node.role == .image, node.observation.visualCandidateRole == .button {
             return String(localized: "possible button", comment: "A visual icon that may respond to activation")
+        }
+        if node.role == .image, node.observation.visualCandidateRole == .popUpButton {
+            return String(localized: "possible pop-up button", comment: "A separate visual dropdown arrow with no confirmed action")
         }
         return node.role.displayString
     }

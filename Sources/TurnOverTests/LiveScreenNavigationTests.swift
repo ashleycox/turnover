@@ -13,6 +13,28 @@ func liveScreenNavigationTests() {
                                                            state: state, value: value, key: key, parentKey: parent), surface: surface)
     }
 
+    test("live screen navigation: a read-only control retains its activation key without supplying input") {
+        let bounds = CGRect(x: 10, y: 10, width: 75, height: 15)
+        let observations: [LiveScreenObservation] = [
+            .init(role: .menuButton, label: "File", bounds: bounds, allowsVisualVerification: false),
+            .init(role: .image, label: "", bounds: bounds, visualCandidateRole: .popUpButton,
+                  allowsVisualVerification: false),
+            .init(role: .editableText, label: "Layer height", bounds: bounds, value: .text("0.2 mm"),
+                  evidenceRect: bounds, allowsVisualVerification: false)
+        ]
+        let text = LiveScreenObservation(role: .staticText, label: "Title", bounds: bounds)
+        var nextID: UInt64 = 0
+        let nodes = LiveScreenTree.update([], with: (observations + [text]).map { .init(observation: $0, surface: 1) },
+                                          nextID: &nextID)
+        for node in nodes.dropLast() {
+            check(LiveScreenNavigation.handlesActivationKey(for: node), "the app's unrelated focus must not receive the key")
+            check(!node.canActivate, "reading evidence supplies no action")
+        }
+        if let regularText = nodes.last {
+            check(!LiveScreenNavigation.handlesActivationKey(for: regularText), "ordinary recognised text keeps the existing keyboard fallback")
+        }
+    }
+
     test("live screen navigation: renamed controls keep the cursor; a removed control yields to its next sibling") {
         let list = candidate("Display", role: .list, y: 10, key: "list")
         let former = candidate("Small", y: 40, parent: "list")

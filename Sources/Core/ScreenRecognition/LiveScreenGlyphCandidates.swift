@@ -64,7 +64,14 @@ nonisolated package enum LiveScreenGlyphCandidates {
                                    obscuredAreas: textAreas, existing: existing, recognized: recognized)
         let rail = readRail(from: contours, pixels: pixels, frame: frame, grid: grid,
                             existing: existing + recognized + related)
-        return recognized + related + rail
+        let candidates = recognized + related + rail
+        let thinStrokes = LiveScreenToolbarInk.read(in: image, frame: frame, known: existing + candidates,
+                                                    contours: contours.prefix(40).map(\.bounds)) { ink in
+            grid?.contains(bounds: ink, ink: ink) != true &&
+                !textAreas.contains(where: { $0.contains(center(ink)) }) &&
+                !existing.contains(where: { obscures(ink, observation: $0) })
+        }
+        return candidates + thinStrokes
     }
 
     private static func relatedMarks(_ marks: [CGRect], in pixels: LiveScreenPixels, frame: CGRect, grid: TextGrid?,

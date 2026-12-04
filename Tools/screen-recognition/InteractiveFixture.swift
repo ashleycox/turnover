@@ -499,7 +499,8 @@ private final class FixtureView: NSView {
                 let highlight = NSColor(white: dark ? 0.34 : 0.82, alpha: 1)
                 box(item.bounds.insetBy(dx: 2, dy: 2), fill: highlight, outline: border, radius: 2, lineWidth: 1)
                 let tooltip = CGRect(x: item.bounds.minX, y: item.bounds.maxY + 15, width: 78, height: 22)
-                box(tooltip, fill: paper, outline: border, radius: 2, lineWidth: 1)
+                let tooltipBacking = NSColor(white: dark ? 0.35 : 0.80, alpha: 1)
+                box(tooltip, fill: tooltipBacking, outline: border, radius: 2, lineWidth: 1)
                 text(item.name, at: CGPoint(x: tooltip.minX + 5, y: tooltip.minY + 3), size: 12)
             }
             let configuration = NSImage.SymbolConfiguration(pointSize: 17, weight: .medium)

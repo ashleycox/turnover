@@ -23,7 +23,9 @@ python3 Tools/screen-recognition/run-live-fixture.py "$build/release/turnover-co
 The glyph trial checks that the marks are navigable with no click target before activation. A toolbar glyph and
 the separate search glyph each draw a hover background, receive exactly one click after the hover, and keep the
 reading cursor. The decorative glyph draws no hover background. TurnOver refuses its requested activation
-without sending a click. Run this case in the default light appearance.
+without sending a click. The trial also reads the toolbar glyph’s visible tooltip without clicking. When the
+reader returns to the same glyph, its braille presentation includes the tooltip name. Run this case in the
+default light appearance.
 
 The canvas and hybrid resize check moves the same window, changes the size and letterboxing of its drawn guest surface, and restores its original size. It checks that TurnOver retains the reading cursor, publishes the new target bounds, and delivers one click and one observed checkbox change at the new position.
 

@@ -201,7 +201,10 @@ final class LiveScreenTrial {
             availableAction() != nil && candidate("Decoration") != nil
         }
         guard let (name, control) = availableAction() else { throw Failure("The toolbar candidate disappeared.") }
-        try await checkGlyphPress(name, at: control)
+        try await checkGlyphTooltip(name, at: control)
+        try await until("The app's toolbar returned to its normal state") { candidate(name) != nil }
+        guard let restored = candidate(name) else { throw Failure("The toolbar candidate disappeared after hover.") }
+        try await checkGlyphPress(name, at: restored)
         try await until("An isolated search glyph is independently recognised") { candidate("Isolated Search") != nil }
         guard let isolated = candidate("Isolated Search") else { throw Failure("The isolated glyph disappeared.") }
         try await checkGlyphPress("Isolated Search", at: isolated)
@@ -222,6 +225,26 @@ final class LiveScreenTrial {
             throw Failure("TurnOver clicked the decoration or moved the reading cursor.")
         }
         print("PASS toolbar and isolated glyphs each verified one click, and decoration stayed read-only.")
+    }
+
+    private func checkGlyphTooltip(_ name: String, at item: LiveScreenNode) async throws {
+        try focus(item)
+        let before = try ledger().events.last?.sequence ?? 0
+        let label = await session.tooltip(for: item.id)
+        guard label?.localizedCaseInsensitiveCompare(name) == .orderedSame else {
+            throw Failure("The app's \(name) tooltip was not read. Observed \(label ?? "no tooltip").")
+        }
+        _ = navigation.edge(last: false, wholeWindow: true)
+        try focus(item)
+        guard navigation.brailleItem()?.words.contains(label ?? "") == true else {
+            throw Failure("The verified tooltip name did not survive rereading the glyph.")
+        }
+        let events = try ledger().events.filter { $0.sequence > before }
+        guard events.contains(where: { $0.kind == "hover" && $0.value == name }),
+              !events.contains(where: { ["pointerDown", "pointerUp", "activate"].contains($0.kind) }) else {
+            throw Failure("Reading the tooltip did not stay within a pointer hover.")
+        }
+        print("PASS the tooltip named the same glyph on revisit without a click.")
     }
 
     private func checkGlyphPress(_ name: String, at control: LiveScreenNode) async throws {

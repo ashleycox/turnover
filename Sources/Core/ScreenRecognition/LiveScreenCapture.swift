@@ -112,6 +112,16 @@ nonisolated struct LiveScreenCrop: Sendable {
 }
 
 nonisolated struct LiveScreenFrame: Sendable {
+    struct Appearance: Sendable {
+        fileprivate let samples: [UInt8]
+
+        func resembles(_ other: Self) -> Bool {
+            let differences = zip(samples, other.samples).map { abs(Int($0) - Int($1)) }
+            return differences.reduce(0, +) <= 5 * differences.count &&
+                differences.lazy.filter { $0 > 28 }.prefix(10).count < 10
+        }
+    }
+
     let image: CGImage
     let imageBounds: CGRect
     let window: LiveScreenWindow
@@ -141,11 +151,13 @@ nonisolated struct LiveScreenFrame: Sendable {
     func matches(_ other: LiveScreenFrame, in rect: CGRect) -> Bool {
         guard window.id == other.window.id, window.pid == other.window.pid,
               LiveScreenGeometry.near(window.bounds, other.window.bounds, within: 1),
-              let a = cropWithBounds(rect), let b = other.cropWithBounds(rect),
-              let first = Self.samples(a, in: rect), let second = Self.samples(b, in: rect) else { return false }
-        let differences = zip(first, second).map { abs(Int($0) - Int($1)) }
-        return differences.reduce(0, +) <= 5 * differences.count &&
-            differences.lazy.filter { $0 > 28 }.prefix(10).count < 10
+              let first = appearance(in: rect), let second = other.appearance(in: rect) else { return false }
+        return first.resembles(second)
+    }
+
+    func appearance(in rect: CGRect) -> Appearance? {
+        guard !rect.isEmpty, let crop = cropWithBounds(rect), let samples = Self.samples(crop, in: rect) else { return nil }
+        return Appearance(samples: samples)
     }
 
     private static func samples(_ crop: LiveScreenCrop, in rect: CGRect) -> [UInt8]? {

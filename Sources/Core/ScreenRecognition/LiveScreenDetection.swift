@@ -65,11 +65,13 @@ nonisolated package enum LiveScreenDetection {
                     observations = LiveScreenDetail.merge(observations, adding: detail)
                 }
             }
+            let quantities = await LiveScreenNumericFields.reread(image, frame: frame, existing: observations)
+            observations = LiveScreenDetail.merge(observations, adding: quantities)
         }
         if let detector, popupAnchor == nil {
             let guided = await LiveScreenControlFusion.reread(using: detector, image: image, frame: frame,
                                                               plan: plan, existing: observations, previousToggles: [])
-            observations = LiveScreenDetail.merge(observations, adding: guided)
+            observations = recognizingMenu(in: LiveScreenDetail.merge(observations, adding: guided), image: image, frame: frame)
         }
         return (observations, result.timings)
     }
@@ -318,6 +320,12 @@ nonisolated package enum LiveScreenDetection {
                     usedText.formUnion(match.consumedText)
                     occupied.append(match.observation.bounds)
                 }
+                for match in LiveScreenNumericFields.detect(lines: text, excluding: usedText, pixels: pixels, frame: frame)
+                    where usedText.isDisjoint(with: match.consumedText) && !occupied.contains(where: { $0.intersects(match.box) }) {
+                    result.append(match.observation)
+                    usedText.formUnion(match.consumedText)
+                    occupied.append(match.box)
+                }
             }
             // A published radio hit can guide another read while confirming the press. Re-read
             // the outline and its state immediately, without waiting for a second model pass.
@@ -524,6 +532,7 @@ nonisolated package enum LiveScreenDetection {
         for index in text.indices where !usedText.contains(index) {
             result.append(LiveScreenObservation(role: .staticText, label: text[index].text, bounds: text[index].rect))
         }
+        if popupAnchor == nil, let image { result = recognizingMenu(in: result, image: image, frame: frame) }
         addRadioGroups(to: &result)
         return result.sorted {
             let first = Int(($0.key == nil ? $0.bounds.midY : $0.bounds.minY) / 12)
@@ -532,6 +541,20 @@ nonisolated package enum LiveScreenDetection {
             if $0.bounds.minX != $1.bounds.minX { return $0.bounds.minX < $1.bounds.minX }
             return $0.key != nil && $1.key == nil
         }
+    }
+
+    static func recognizingMenu(in observations: [LiveScreenObservation], image: CGImage,
+                               frame: CGRect) -> [LiveScreenObservation] {
+        guard !observations.contains(where: { $0.role == .menuBar }) else { return observations }
+        let lines = observations.compactMap { item in
+            item.role == .staticText ? TextLine(item.label, item.bounds) : nil
+        }
+        let menu = LiveScreenMenuBand.read(in: observations, lines: lines, image: image, frame: frame)
+        guard !menu.isEmpty else { return observations }
+        let captions = menu.filter { $0.role == .menuButton }.map(\.bounds)
+        return observations.filter { item in
+            item.role != .staticText || !captions.contains { $0.contains(center(item.bounds)) }
+        } + menu
     }
 
     private static func classicChoices(in pixels: LiveScreenPixels, image: CGImage?, frame: CGRect, text: [TextLine], used: Set<Int>,

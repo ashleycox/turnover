@@ -360,6 +360,11 @@ if CommandLine.arguments.dropFirst().contains("--check-trust-keeper") {
     print("trust keeper: ok"); exit(0)
 }
 
+if CommandLine.arguments.dropFirst().first == LiveScreenAccurateOCR.workerArgument {
+    exit(CommandLine.arguments.count == 2 ? LiveScreenAccurateOCR.runWorker() : 2)
+}
+LiveScreenAccurateOCR.configure(executable: Bundle.main.executableURL)
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

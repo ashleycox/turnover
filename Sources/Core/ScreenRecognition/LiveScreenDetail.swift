@@ -88,6 +88,19 @@ nonisolated enum LiveScreenDetail {
                 mergeGlyph(item, into: &result)
                 continue
             }
+            if isNumericReading(item), let evidence = item.evidenceRect {
+                let point = center(item.bounds)
+                guard !result.contains(where: { existing in
+                    existing.hitRect?.contains(point) == true ||
+                        (isNumericReading(existing) && existing.bounds.contains(point))
+                }) else { continue }
+                result.removeAll { existing in
+                    existing.role == .staticText && evidence.contains(center(existing.bounds)) &&
+                        abs(existing.bounds.midY - point.y) <= max(existing.bounds.height, item.bounds.height)
+                }
+                result.append(item)
+                continue
+            }
             guard let hit = item.hitRect, !hit.isEmpty,
                   [.checkBox, .radioButton, .slider, .button, .popUpButton, .editableText, .searchField].contains(item.role),
                   !base.contains(where: { original in
@@ -116,6 +129,11 @@ nonisolated enum LiveScreenDetail {
         if addedRadio { LiveScreenDetection.addRadioGroups(to: &result) }
         LiveScreenToolbarLayout.group(&result)
         return result
+    }
+
+    static func isNumericReading(_ item: LiveScreenObservation) -> Bool {
+        item.role == .editableText && item.hitRect == nil && !item.allowsVisualVerification &&
+            item.value != nil && item.evidenceRect != nil
     }
 
     private static func mergeGlyph(_ glyph: LiveScreenObservation, into result: inout [LiveScreenObservation]) {

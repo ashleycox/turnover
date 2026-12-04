@@ -23,9 +23,11 @@ The measured geometry uses window points from the recorded ScreenCaptureKit stre
 
 The scorer matches each expected target to at most one observation per stage. Discovery requires box overlap regardless of role. The role result requires the correct published role. A read-only hint needs an explicit proposed role and its own geometry. Target state can require a Boolean, a literal displayed value, or a track position within 3.5 percentage points of the annotation. An omitted observation field stays unknown. Pointer geometry requires a proposed hit centre inside the annotated control. Keyboard geometry requires a corresponding published Return or Space route and index. For read-only targets, the geometry check verifies that the observation offers neither route. JSON output lists missing checks and related observations by target.
 
+Keep the static scores separate from live outcomes. A recognised numeric field can earn credit for its role and visible value while remaining read-only. The pointer geometry score measures where the recognizer would aim. Live traces record whether input reached the intended window and how the control responded. For a text focus trial, retain the frames around the action so readers can check for a caret, selection or focus styling alongside the displayed value.
+
 A full window can contain unreviewed controls. Unmatched hints are proposals outside the reviewed target set. A reviewed exclusion marks an area where a pointer hit was judged inappropriate, such as decorative setup indicators. Source image coordinates and optional caption bounds permit comparison with controls whose visible mark is much narrower than the spoken row.
 
-The Vision pass includes detailed bitmap rereads. The standalone model pass allows eight tiles and uses a 0.30 confidence threshold. Its raw boxes show what the model proposed in that pass. The combined pass may choose different crops using the Vision results. Use the two to locate discrepancies for review. The offline timings include recognition on the stored frame. Live session traces are needed to measure actual keyboard or pointer dispatch, retention of reading position, and the time until a change is spoken.
+The Vision pass includes detailed bitmap rereads. Pass `--prepare-accurate-ocr` to `replay` to prepare the numeric OCR worker before timing each detailed scan. The standalone model pass allows eight tiles and uses a 0.30 confidence threshold. Its raw boxes show what the model proposed in that pass. The combined pass may choose different crops using the Vision results. Use the two to locate discrepancies for review. The offline timings include recognition on the stored frame. Live session traces are needed to measure actual keyboard or pointer dispatch, retention of reading position, and the time until a change is spoken.
 
 ## Baseline on e598552
 
@@ -92,6 +94,41 @@ The independent WinMerge Options capture had seven checkboxes with ground truth 
 full and cropped scans each published four correct checkbox states with tightly bounded hit regions, up from
 zero on the prior replay. Some captions remained incomplete or garbled. The checkbox audit matches the hit
 to the visible square, then checks its centre against the separately annotated clickable row.
+
+## Native-resolution toolbar and field replay
+
+The same trained model was used in both arms. The reviewed full windows were held out of its training and used
+to diagnose the visual scan. The updated scan reads sharp toolbar strokes in their original pixels. It also
+looks for separate arrows alongside repeated split buttons and confirms menu captions against a distinct band
+of chrome and the toolbar below it. The replay prepared the numeric OCR worker before timing recognition.
+
+| Measured full window | Discovery before | Discovery after | Reading hints before | Reading hints after | Matching published roles after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Blender | 13/39 | 25/39 | 11/39 | 20/39 | 4/39 |
+| OrcaSlicer | 13/45 | 30/45 | 7/45 | 22/45 | 2/45 |
+| Wine WinMerge | 17/34 | 31/34 | 11/34 | 23/34 | 8/34 |
+| Total | 43/118 | 86/118 | 29/118 | 65/118 | 14/118 |
+
+The added roles include eight WinMerge menu captions and the two OrcaSlicer layer heights, both `0.2 mm`.
+In Blender, the scan read Location X and Y as `0 m`, Rotation X and Y as `0°`, and Scale X and Y as `1.000`.
+The reviewed full-window target set covers the location and rotation rows. No direct pointer geometry matched
+the 103 reviewed pointer targets. All 24 hit regions and four magnifier hints matched in the controlled light
+and dark AppKit and canvas fixtures.
+
+On the separate Krita capture, crops matched eight of 29 reading hints, up from four. Its full window still
+matched four. The older Blender and OrcaSlicer full windows still missed the reviewed targets at simulated
+1× point geometry. The recorded Debian installer retained all 15 highlighted menu states and Return routes, and
+the full DOSZIP capture retained all 11 checkbox states and pointer regions.
+
+## Numeric field focus trial
+
+The fast scan supplies a candidate column only after finding repeated cell edges and readable captions. A worker can reread that crop with Vision’s accurate recogniser. TurnOver checks the returned captions, values and cell edges in the original capture pixels, then checks the value and its immediate surroundings again before publishing it in a live window.
+
+On an M1 Max running macOS 27.2.1, cold accurate OCR in the reader delayed a concurrent fast Vision request for about 61 seconds. The separate process prepared on a synthetic image in about 60 seconds and returned 13 small sample readings correctly after preparation, with a median of 175 ms and p95 of 333 ms. The first read of the full Blender field crop after preparation took 462 ms. A deliberately stalled worker was stopped at the 850 ms deadline. The reader can publish the fast results while Vision prepares.
+
+Use a disposable document or isolated profile for live checks. Confirm the process, foreground window and target before posting input. Compare before and after frames and record the app or guest response separately where available. [Live trial instructions](LIVE-TRIAL.md)
+
+On 4 December 2026, the Blender 5.2.0 LTS trial used a disposable copy of the generated Test Cube scene. A single direct click targeted the visible Location X value. Both post-click captures were pixel-identical to the pre-click frame. The field still displayed `0 m` with no visible caret, selection or focus styling. The Accessibility title acquired a modified marker, while the `.blend` file hash stayed the same. The trial supports reading the visible value. It leaves edit focus and the in-memory value unverified.
 
 ## Apple research applied here
 

@@ -40810,6 +40810,9 @@
     "possible button" : {
       "comment" : "A visual icon that may respond to activation"
     },
+    "possible pop-up button" : {
+      "comment" : "A separate visual dropdown arrow with no confirmed action"
+    },
     "press keys" : {
       "comment" : "Part of the reason a plugin needs a higher review"
     },
@@ -41180,6 +41183,9 @@
     },
     "read what you copy" : {
       "comment" : "Part of the reason a plugin needs the highest review"
+    },
+    "read-only text field" : {
+      "comment" : "A field whose displayed value was recognised without an editing action"
     },
     "reading on" : {
       "comment" : "Spoken message: the bottom of a long page is being read on before it is said"

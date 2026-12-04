@@ -119,6 +119,79 @@ func liveScreenControlFusionTests() {
         }
     }
 
+    test("live recognition: thin strokes extend a witnessed toolbar without inventing actions") {
+        let frame = CGRect(x: -20, y: 14, width: 300, height: 90)
+        let row = (0..<5).map { CGRect(x: 12 + 25 * $0, y: 33, width: 14, height: 14) }
+        let detached = CGRect(x: 208, y: 33, width: 14, height: 14)
+        let anchors = row.prefix(3).map { ink in
+            LiveScreenObservation(role: .image, label: "", bounds: ink, visualCandidateRole: .button, glyphBounds: ink)
+        }
+        let caption = LiveScreenObservation(role: .staticText, label: "Caption", bounds: row[4])
+        for backing: CGFloat in [1, 2] {
+            guard let context = CGContext(data: nil, width: Int(frame.width * backing), height: Int(frame.height * backing),
+                                          bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                return check(false, "create the toolbar strip")
+            }
+            context.translateBy(x: -frame.minX * backing, y: frame.maxY * backing)
+            context.scaleBy(x: backing, y: -backing)
+            context.setFillColor(gray: 0.2, alpha: 1)
+            context.fill(frame)
+            context.setStrokeColor(gray: 0.9, alpha: 1)
+            context.setLineWidth(1)
+            for ink in row + [detached] {
+                context.strokeEllipse(in: ink.insetBy(dx: 0.5, dy: 0.5))
+                context.move(to: CGPoint(x: ink.midX - 2, y: ink.midY - 4))
+                context.addLine(to: CGPoint(x: ink.midX + 2, y: ink.midY + 4))
+                context.strokePath()
+            }
+            guard let image = context.makeImage() else { return check(false, "draw the toolbar marks") }
+            let result = LiveScreenGlyphCandidates.read([], image: image, frame: frame, existing: anchors + [caption])
+            expect(result.count, 1)
+            check(result.first?.glyphBounds?.intersects(row[3]) == true, "the adjacent stroke supplies measured ink")
+            expect(result.first?.hitRect, nil)
+            expect(result.first?.allowsVisualVerification, false)
+        }
+    }
+
+    test("live recognition: repeated split arrows are separate read-only pop-up hints") {
+        let frame = CGRect(x: -20, y: 14, width: 180, height: 90)
+        let row = (0..<3).map { CGRect(x: 12 + 35 * $0, y: 33, width: 15, height: 14) }
+        let anchors = row.map { ink in
+            LiveScreenObservation(role: .image, label: "", bounds: ink, visualCandidateRole: .button, glyphBounds: ink)
+        }
+        for backing: CGFloat in [1, 2] {
+            guard let context = CGContext(data: nil, width: Int(frame.width * backing), height: Int(frame.height * backing),
+                                          bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                return check(false, "create the split toolbar")
+            }
+            context.translateBy(x: -frame.minX * backing, y: frame.maxY * backing)
+            context.scaleBy(x: backing, y: -backing)
+            context.setFillColor(gray: 0.90, alpha: 1)
+            context.fill(frame)
+            context.setFillColor(gray: 0.14, alpha: 1)
+            for ink in row { context.fillEllipse(in: ink) }
+            let centers = row.map { CGPoint(x: $0.midX + 17.5, y: $0.midY) }
+            for (index, point) in centers.enumerated() {
+                for y in 0..<4 {
+                    let dx = CGFloat(3 - y)
+                    let y = point.y + CGFloat(y) - 1
+                    context.fill(CGRect(x: point.x - dx, y: y, width: 1, height: 1))
+                    context.fill(CGRect(x: point.x + dx, y: y, width: 1, height: 1))
+                }
+                guard let image = context.makeImage() else { return check(false, "draw the toolbar arrows") }
+                let result = LiveScreenGlyphCandidates.read([], image: image, frame: frame, existing: anchors)
+                    .filter { $0.visualCandidateRole == .popUpButton }
+                expect(result.count, index == 2 ? 3 : 0)
+                check(result.allSatisfy { item in
+                    item.role == .image && item.hitRect == nil && !item.allowsVisualVerification &&
+                        centers.contains { item.bounds.contains($0) }
+                }, "each separate chevron provides only reading evidence")
+            }
+        }
+    }
+
     test("live recognition: two independent icons anchor a read-only toolbar neighbour") {
         let frame = CGRect(x: -25, y: 12, width: 140, height: 96)
         let marks = (0..<4).map { CGRect(x: -8 + 24 * $0, y: 29, width: 12, height: 12) }

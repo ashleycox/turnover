@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import CoreGraphics
+import TurnOverCore
+
+func liveScreenMenuBandTests() {
+    let frame = CGRect(x: -32, y: 8, width: 540, height: 250)
+    let names = ["Project", "Build", "Inspect", "Window"]
+    func captionBounds(_ index: Int) -> CGRect { CGRect(x: CGFloat(index) * 64, y: 48, width: 34, height: 10) }
+    let captions = names.enumerated().map { index, name in
+        LiveScreenDetection.TextLine(name, captionBounds(index))
+    }
+    let titles = [LiveScreenDetection.TextLine("Project Window", CGRect(x: 87, y: 16, width: 95, height: 13))]
+    let marks = (0..<5).map { index in
+        let bounds = CGRect(x: CGFloat(index) * 29 + 12, y: 63, width: 16, height: 16)
+        return LiveScreenObservation(role: .image, label: "", bounds: bounds, visualCandidateRole: .button)
+    }
+
+    func image(at scale: CGFloat, hasEdge: Bool, labels: [LiveScreenDetection.TextLine] = []) -> CGImage? {
+        guard let context = CGContext(data: nil, width: Int(frame.width * scale), height: Int(frame.height * scale),
+                                      bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+                                      bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        context.translateBy(x: -frame.minX * scale, y: frame.maxY * scale)
+        context.scaleBy(x: scale, y: -scale)
+        context.setFillColor(gray: 0.92, alpha: 1)
+        context.fill(frame)
+        if hasEdge {
+            context.setFillColor(gray: 0.56, alpha: 1)
+            context.fill(CGRect(x: frame.minX, y: 41, width: frame.width, height: 1))
+        }
+        context.setFillColor(gray: 0.11, alpha: 1)
+        for (index, _) in labels.enumerated() {
+            for column in 0..<6 {
+                context.fill(CGRect(x: CGFloat(index * 64 + column * 5), y: 49, width: 2, height: 7))
+            }
+        }
+        for mark in marks { context.fillEllipse(in: mark.bounds) }
+        return context.makeImage()
+    }
+
+    test("live screen menu band: chrome and the independent icon row corroborate read-only menu buttons") {
+        for scale: CGFloat in [1, 2] {
+            guard let capture = image(at: scale, hasEdge: true, labels: captions) else {
+                return check(false, "render the menu strip")
+            }
+            let items = LiveScreenMenuBand.read(in: marks, lines: captions, image: capture, frame: frame)
+            expect(items.first?.role, .menuBar)
+            expect(items.dropFirst().map(\.label), names)
+            check(items.dropFirst().allSatisfy { $0.role == .menuButton && $0.parentKey == items.first?.key },
+                  "the observed captions form one menu bar")
+            check(items.allSatisfy { $0.hitRect == nil && !$0.allowsVisualVerification },
+                  "menu layouts do not provide input targets")
+        }
+    }
+
+    test("live screen menu band: a title, a plain text toolbar and an uncorroborated row stay text") {
+        guard let withEdge = image(at: 2, hasEdge: true, labels: captions),
+              let withoutEdge = image(at: 2, hasEdge: false, labels: captions),
+              let empty = image(at: 2, hasEdge: true) else { return check(false, "render separate chrome examples") }
+        check(LiveScreenMenuBand.read(in: marks, lines: titles, image: withEdge, frame: frame).isEmpty,
+              "a window title is not a menu bar")
+        check(LiveScreenMenuBand.read(in: marks, lines: captions, image: withoutEdge, frame: frame).isEmpty,
+              "row alignment and nearby marks cannot replace a backing edge")
+        let buttons = names.enumerated().map { index, name in
+            LiveScreenObservation(role: .button, label: name, bounds: captionBounds(index).insetBy(dx: -4, dy: -4))
+        }
+        check(LiveScreenMenuBand.read(in: marks + buttons, lines: captions, image: withEdge, frame: frame).isEmpty,
+              "existing text toolbar buttons are not menu captions")
+        check(LiveScreenMenuBand.read(in: [], lines: captions, image: withEdge, frame: frame).isEmpty,
+              "the menu must have an independently observed icon row below it")
+        check(LiveScreenMenuBand.read(in: marks, lines: captions, image: empty, frame: frame).isEmpty,
+              "each caption requires its own visible ink")
+    }
+}

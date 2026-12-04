@@ -144,11 +144,14 @@ def prepare(manifest, images, output):
                                          for record in records])
 
 
-def replay(probe, fixtures, output, model, timeout, layouts=False):
+def replay(probe, fixtures, output, model, timeout, layouts=False, prepare_accurate_ocr=False):
     output.mkdir(parents=True, exist_ok=True)
-    scans = {"vision": ["--with-detail"]}
+    detail = ["--with-detail"]
+    if prepare_accurate_ocr:
+        detail.append("--prepare-accurate-ocr")
+    scans = {"vision": detail}
     if model is not None:
-        scans["combined"] = ["--with-detail", "--control-model", str(model.resolve())]
+        scans["combined"] = [*detail, "--control-model", str(model.resolve())]
         scans["model"] = ["--control-model", str(model.resolve()), "--control-model-only",
                           "--control-model-tiles", "8", "--control-model-confidence", "0.30"]
         if layouts:
@@ -405,6 +408,8 @@ def main():
     replay_args.add_argument("--model", type=Path)
     replay_args.add_argument("--timeout", type=int, default=600)
     replay_args.add_argument("--layouts", action="store_true", help="Also compare scheduled and reviewed panel crops")
+    replay_args.add_argument("--prepare-accurate-ocr", action="store_true",
+                             help="Warm the isolated numeric OCR worker before timing the detailed scans")
     score_args = commands.add_parser("score", help="Compare recognition stages to the same reviewed targets")
     score_args.add_argument("fixtures", type=Path)
     score_args.add_argument("report", type=Path)
@@ -423,7 +428,8 @@ def main():
         elif args.command == "replay":
             if args.layouts and args.model is None:
                 parser.error("--layouts requires --model")
-            replay(args.probe, args.fixtures, args.output, args.model, args.timeout, args.layouts)
+            replay(args.probe, args.fixtures, args.output, args.model, args.timeout,
+                   layouts=args.layouts, prepare_accurate_ocr=args.prepare_accurate_ocr)
         elif args.command == "funnel" and 0 < args.iou <= 1:
             funnel(args.fixtures, args.results, args.json, args.iou)
         elif 0 < args.iou <= 1:
