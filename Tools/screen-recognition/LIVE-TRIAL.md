@@ -110,6 +110,8 @@ displaced the reading cursor in the first trial. The session now keeps its readi
 neighbourhood scan looks for the same control. A repeat trial completed both presses in the same session
 and retained the reading ID through both redraws. The reverse press waited for a fresh visual observation
 of the viewport glyph, then sent one separate activation. The test scene file had the same bytes before and after.
+An overlapping build and test run delayed the nearby reread beyond the original effect deadline. TurnOver now
+keeps the cursor through that bounded reread. The same concurrent trial then completed both projection changes.
 
 Wine's desktop-independent WinMerge Options capture contained a scaled copy of the parent window with a
 transparent margin. Capturing the single dialog through a display filter recovered all seven reviewed

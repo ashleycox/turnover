@@ -1861,12 +1861,20 @@ package final class LiveScreenSession {
                     self.receive(frame)
                 }
             }
-            let wait = watch.node.observation.visualCandidateRole == .button ? Duration.milliseconds(2_800) : .seconds(2)
+            let graphical = watch.node.observation.visualCandidateRole == .button
+            let wait = graphical ? Duration.milliseconds(2_800) : .seconds(2)
             try? await Task.sleep(until: sentAt + wait, clock: .continuous)
             guard !Task.isCancelled, let self, self.activationWatch?.sentAt == sentAt else { return }
+            if graphical, self.navigation.currentID == watch.node.id, self.isCurrentWindow,
+               self.detailTask != nil || self.pendingDetail != nil {
+                // A busy desktop can finish the nearby reread after the normal effect deadline.
+                // Keep the reading place during that bounded check. Activation still needs a fresh glyph.
+                try? await Task.sleep(until: sentAt + .milliseconds(4_400), clock: .continuous)
+                guard !Task.isCancelled, self.activationWatch?.sentAt == sentAt else { return }
+            }
             self.trace(.effectUnobserved)
             self.stopWatchingActivation()
-            if watch.node.observation.visualCandidateRole == .button { self.publish() }
+            if graphical { self.publish() }
         }
     }
 
