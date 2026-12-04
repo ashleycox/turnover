@@ -2,8 +2,68 @@
 import CoreGraphics
 
 nonisolated package enum LiveScreenContourBudget {
+    enum Scope {
+        case window
+        case local
+    }
+
     static let standardDimension = 1_024
+    private static let windowDimension = 768
     static let texturedDimension = 384
+
+    static func maximumDimension(for image: CGImage, scope: Scope) -> Int {
+        let maximum = maximumDimension(for: image)
+        return scope == .window ? min(windowDimension, maximum) : maximum
+    }
+
+    package static func windowImage(_ image: CGImage, maximumDimension: Int, text: [CGRect]) -> CGImage? {
+        let scale = min(1, CGFloat(maximumDimension) / CGFloat(max(image.width, image.height)))
+        guard scale < 1 || !text.isEmpty else { return nil }
+        let width = max(1, Int((CGFloat(image.width) * scale).rounded()))
+        let height = max(1, Int((CGFloat(image.height) * scale).rounded()))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let samples = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        for box in text.prefix(256) {
+            guard !Task.isCancelled else { return nil }
+            suppressText(box, width: width, height: height, samples: samples, bytesPerRow: context.bytesPerRow)
+        }
+        return context.makeImage()
+    }
+
+    private static func suppressText(_ box: CGRect, width: Int, height: Int, samples: UnsafeMutablePointer<UInt8>,
+                                     bytesPerRow: Int) {
+        let bounds = box.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !bounds.isNull, bounds.width * CGFloat(width) >= 32 else { return }
+        let left = max(1, Int((bounds.minX * CGFloat(width)).rounded(.down)))
+        let right = min(width - 2, Int((bounds.maxX * CGFloat(width)).rounded(.up)))
+        let top = max(1, Int(((1 - bounds.maxY) * CGFloat(height)).rounded(.down)))
+        let bottom = min(height - 2, Int(((1 - bounds.minY) * CGFloat(height)).rounded(.up)))
+        guard left < right, top < bottom else { return }
+
+        // Trace control borders and graphics around the words. Erase a text span only where
+        // the adjacent pixels agree on a flat background.
+        var darkest: UInt8 = 255
+        var lightest: UInt8 = 0
+        func uniform(_ first: UInt8, _ second: UInt8) -> Bool {
+            darkest = min(darkest, first, second)
+            lightest = max(lightest, first, second)
+            return lightest - darkest <= 24
+        }
+        for column in (left - 1)...(right + 1) {
+            guard uniform(samples[(top - 1) * bytesPerRow + column], samples[(bottom + 1) * bytesPerRow + column])
+            else { return }
+        }
+        for row in top...bottom {
+            guard uniform(samples[row * bytesPerRow + left - 1], samples[row * bytesPerRow + right + 1]) else { return }
+        }
+        let fill = UInt8((Int(darkest) + Int(lightest)) / 2)
+        for row in top...bottom {
+            samples.advanced(by: row * bytesPerRow + left).update(repeating: fill, count: right - left + 1)
+        }
+    }
 
     package static func maximumDimension(for image: CGImage) -> Int {
         let longestSide = max(image.width, image.height)

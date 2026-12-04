@@ -4,6 +4,8 @@ import Foundation
 
 /// A sustained column divider can separate reading regions without changing their controls or hit targets.
 nonisolated package enum LiveScreenPaneLayout {
+    package static let activeDialogKey = "visual-active-dialog"
+
     package struct Division: Sendable {
         let left: CGRect
         let right: CGRect
@@ -75,6 +77,7 @@ nonisolated package enum LiveScreenPaneLayout {
     }
 
     package static func group(_ candidates: inout [LiveScreenTree.Candidate], by division: Division?, surface: CGWindowID) {
+        if groupActiveDialog(&candidates, surface: surface) { return }
         guard let division else { return }
         let panes = [
             (division.left, "visual-pane-left", String(localized: "Left", comment: "Name of a recognised pane on the left")),
@@ -96,6 +99,35 @@ nonisolated package enum LiveScreenPaneLayout {
                                              allowsVisualVerification: false)
             candidates.append(.init(observation: pane, surface: surface))
         }
+    }
+
+    package static func activeDialog(in nodes: [LiveScreenNode]) -> UInt64? {
+        let dialogs = nodes.filter { isActiveDialog($0.observation) }
+        return dialogs.count == 1 ? dialogs.first?.id : nil
+    }
+
+    static func activeDialogBounds(in observations: [LiveScreenObservation]) -> CGRect? {
+        let dialogs = observations.filter(isActiveDialog)
+        return dialogs.count == 1 ? dialogs.first?.bounds : nil
+    }
+
+    private static func isActiveDialog(_ observation: LiveScreenObservation) -> Bool {
+        observation.role == .dialog && observation.key == activeDialogKey
+    }
+
+    private static func groupActiveDialog(_ candidates: inout [LiveScreenTree.Candidate], surface: CGWindowID) -> Bool {
+        let roots = candidates.indices.filter { candidates[$0].surface == surface && isActiveDialog(candidates[$0].observation) }
+        guard roots.count == 1, let dialog = roots.first else { return false }
+        let bounds = candidates[dialog].observation.bounds
+        let members = candidates.indices.filter {
+            $0 != dialog && candidates[$0].surface == surface && candidates[$0].native == nil
+                && bounds.contains(candidates[$0].observation.bounds)
+        }
+        let memberParents = Set(members.compactMap { candidates[$0].observation.key })
+        for index in members where candidates[index].observation.parentKey.map(memberParents.contains) != true {
+            candidates[index].observation.parentKey = activeDialogKey
+        }
+        return true
     }
 
     /// Read a group's contents before moving to the next sibling, including when several panes share a row.

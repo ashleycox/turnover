@@ -832,7 +832,7 @@ package final class LiveScreenSession {
             }
         }
         return LiveScreenDetection.scan(frame.image, frame: frame.imageBounds, popupAnchor: popupAnchor,
-                                        previousToggles: previousToggles, findDetail: findDetail)
+                                        previousToggles: previousToggles, findDetail: findDetail, contourScope: .window)
     }
 
     private func publish(displacement: CGPoint = .zero, resize: LiveScreenTree.Resize? = nil) {
@@ -992,8 +992,8 @@ package final class LiveScreenSession {
         applicationFocusRead = nil
     }
 
-    func sendApplicationKey(_ gesture: KeyboardGesture) {
-        guard navigation.usesApplicationKeyboard, actionTask == nil, KeyboardGesture.poster != nil,
+    func sendApplicationKey(_ gesture: KeyboardGesture, transient: Bool = false) {
+        guard (navigation.usesApplicationKeyboard || transient), actionTask == nil, KeyboardGesture.poster != nil,
               let main = primary,
               ready(window: main, target: overlay?.id ?? main.id, windows: LiveScreenWindow.onScreen()) else { return }
         // OCR can still be reading an earlier focus state when the app receives the next Tab.
@@ -1004,14 +1004,16 @@ package final class LiveScreenSession {
         stopWatchingActivation()
         if actionIntent != nil { completeAction(effectObserved: false) }
         gesture.send()
-        refreshApplicationFocus(before: before)
+        refreshApplicationFocus(before: before, reason: transient ? .transientKey : .follow)
     }
 
-    func refreshApplicationFocus(before previous: LiveScreenFrame? = nil) {
-        guard navigation.usesApplicationKeyboard, isCurrentWindow, let main = primary else { return }
+    enum ApplicationFocusRead { case follow, transientKey, query }
+
+    func refreshApplicationFocus(before previous: LiveScreenFrame? = nil, reason: ApplicationFocusRead = .follow) {
+        guard (navigation.usesApplicationKeyboard || reason != .follow), isCurrentWindow, let main = primary else { return }
         cancelApplicationFocus()
         let window = overlay ?? main
-        let before = previous ?? publishedFrames[window.id]
+        let before = reason == .query ? nil : (previous ?? publishedFrames[window.id])
         let cycle = generation
         let oldCursor = navigation.currentID
         let targets = nodes.filter { node in
@@ -1019,12 +1021,14 @@ package final class LiveScreenSession {
                 (node.canActivate || node.observation.visualCandidateRole != nil || node.role == .editableText)
         }
         applicationFocusRead = Task(priority: .userInitiated) { [weak self] in
-            for delay in [80, 155] {
+            for delay in reason == .query ? [0] : [80, 155] {
                 try? await Task.sleep(for: .milliseconds(delay))
-                guard let self, self.applicationFocusIsCurrent(main: main, window: window, cycle: cycle, cursor: oldCursor)
+                guard let self, self.applicationFocusIsCurrent(main: main, window: window, cycle: cycle, cursor: oldCursor,
+                                                              reason: reason)
                 else { return }
                 let found = await Self.applicationFocus(in: window, before: before, candidates: targets)
-                guard self.applicationFocusIsCurrent(main: main, window: window, cycle: cycle, cursor: oldCursor) else { return }
+                guard self.applicationFocusIsCurrent(main: main, window: window, cycle: cycle, cursor: oldCursor,
+                                                     reason: reason) else { return }
                 let id: UInt64?
                 switch found {
                 case .native(let focused):
@@ -1043,18 +1047,19 @@ package final class LiveScreenSession {
                     id = target
                 case nil: id = nil
                 }
-                if let id, id != oldCursor {
-                    self.navigation.followApplicationFocus(id)
-                    break
-                }
+                if let id, self.navigation.followApplicationFocus(id, repeatReport: reason == .query) { return }
+            }
+            if reason == .query {
+                Speech.speakMessage(String(localized: "no focus", comment: "Spoken message"))
             }
         }
     }
 
     private func applicationFocusIsCurrent(main: LiveScreenWindow, window: LiveScreenWindow, cycle: Int,
-                                           cursor: UInt64?) -> Bool {
-        !Task.isCancelled && generation == cycle && primary == main && navigation.usesApplicationKeyboard &&
-            (navigation.currentID == cursor || !nodes.contains { $0.id == cursor }) &&
+                                           cursor: UInt64?, reason: ApplicationFocusRead) -> Bool {
+        let formerVanished = cursor.map { id in !nodes.contains { $0.id == id } } ?? false
+        return !Task.isCancelled && generation == cycle && primary == main && (navigation.usesApplicationKeyboard || reason != .follow) &&
+            (navigation.currentID == cursor || (reason != .query && formerVanished)) &&
             ready(window: main, target: window.id, windows: LiveScreenWindow.onScreen())
     }
 
@@ -1415,7 +1420,7 @@ package final class LiveScreenSession {
         // The menu may have closed after the frame was published. Settle that action before
         // deciding whether the next user command has to wait.
         confirmLatestAction()
-        guard let main = primary, isCurrentWindow,
+        guard let main = primary, isCurrentWindow, navigation.containsActionTarget(id),
               let node = nodes.first(where: { $0.id == id }), node.state.isEnabled != false else { return }
         let explicitHit = pointExplicitly ? node.pointerClickRect : nil
         if pointExplicitly && explicitHit == nil { actionUnavailable(); return }
@@ -1649,7 +1654,7 @@ package final class LiveScreenSession {
         if !choice.keyboardChoiceUsesSpace, old.matches(fresh, in: region) { return true }
         // ScreenCaptureKit's stream and screenshot can sample the same text differently. Accept a second
         // recognition only when its unique highlight still names the same row at the same location.
-        let observations = LiveScreenDetection.scan(fresh.image, frame: fresh.imageBounds).observations
+        let observations = LiveScreenDetection.scan(fresh.image, frame: fresh.imageBounds, contourScope: .window).observations
         return LiveScreenActionConfirmation.sameHighlightedChoice(choice, observations)
     }
 
@@ -2050,7 +2055,7 @@ package final class LiveScreenSession {
         guard !Task.isCancelled, old.window == fresh.window else { return false }
         if target.keyboardChoiceUsesSpace {
             // A text-mode pointer target depends on the surrounding dialog, beyond this checkbox row.
-            let observations = LiveScreenDetection.scan(fresh.image, frame: fresh.imageBounds).observations
+            let observations = LiveScreenDetection.scan(fresh.image, frame: fresh.imageBounds, contourScope: .window).observations
             return !Task.isCancelled && LiveScreenActionConfirmation.sameNamedTarget(target, in: observations)
         }
         if LiveScreenNumericFields.isMeasuredInput(target) {

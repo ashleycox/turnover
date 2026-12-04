@@ -64,7 +64,7 @@ func liveScreenTextChoiceTests() {
         check(!result.contains { $0.keyboardChoiceIndex != nil }, "an app list selection is not a terminal affordance")
     }
 
-    let toggleFrame = CGRect(x: 0, y: 0, width: 250, height: 145)
+    let toggleFrame = CGRect(x: 0, y: 0, width: 260, height: 145)
     func bracketLines(transform: (CGRect) -> CGRect = { $0 }) -> [LiveScreenDetection.TextLine] {
         [
             .init("Ixl Show latency", transform(CGRect(x: 32, y: 33, width: 130, height: 14))),
@@ -78,7 +78,7 @@ func liveScreenTextChoiceTests() {
     }
 
     func bracketFixture(focused: Int?, checked: [Bool], drawBrackets: Bool = true,
-                        chrome: DialogChrome = .none) throws -> CGImage {
+                        chrome: DialogChrome = .none, title: Bool = false, shadow: Bool = false) throws -> CGImage {
         let width = Int(toggleFrame.width), height = Int(toggleFrame.height)
         var bytes = [UInt8](repeating: 255, count: width * height * 4)
         for y in 0..<height {
@@ -93,19 +93,27 @@ func liveScreenTextChoiceTests() {
                 let dy = y - start
                 let mark = line && checked[row] && (3...10).contains(dy)
                     && (abs(x - (42 + dy - 3)) <= 1 || abs(x - (49 - dy + 3)) <= 1)
-                let panel = chrome != .none && (12..<230).contains(x) && (15..<133).contains(y)
+                let panel = chrome != .none && (12..<230).contains(x) && ((title ? 21 : 15)..<133).contains(y)
                 let firstButton = (chrome == .oneButton || chrome == .twoButtons) && (45..<103).contains(x)
                 let secondButton = chrome == .twoButtons && (125..<194).contains(x)
                 let button = (firstButton || secondButton) && (105..<123).contains(y)
                 let ink = y >= 109 && y < 117 && ((59..<80).contains(x) || (142..<177).contains(x))
                     && x % 5 < 2
+                let titleBand = title && (12..<230).contains(x) && (7..<21).contains(y)
+                let titleInk = (85..<161).contains(x) && (11..<17).contains(y) && x % 5 < 2
+                let dropShadow = shadow && ((230..<244).contains(x) && (18..<143).contains(y)
+                    || (22..<244).contains(x) && (133..<143).contains(y))
                 let shade: UInt8
                 if drawBrackets && line && (stem || corner || mark) {
                     shade = focus || panel ? 0 : 255
                 } else if button {
                     shade = ink ? 254 : 52
+                } else if titleBand {
+                    shade = titleInk ? 0 : 240
+                } else if dropShadow {
+                    shade = 14
                 } else {
-                    shade = focus || panel ? 172 : 14
+                    shade = focus || panel ? 172 : title ? 92 : 14
                 }
                 let pixel = (y * width + x) * 4
                 bytes[pixel] = shade
@@ -170,6 +178,45 @@ func liveScreenTextChoiceTests() {
             check((row.hitRect?.maxX ?? 200) < 62, "the target excludes the label and adjacent rows")
             check(row.keyboardChoiceIndex == nil, "the modal chrome supplies no keyboard highlight")
         }
+    }
+
+    test("live screen dialog scope: a proven overlay contains its controls and keeps the background separate") {
+        let states = [true, false, true]
+        let title = LiveScreenDetection.TextLine("Device opt ions", CGRect(x: 85, y: 10, width: 76, height: 8), initialWords: [
+            CGRect(x: 85, y: 10, width: 26, height: 8), CGRect(x: 120, y: 10, width: 13, height: 8),
+            CGRect(x: 135, y: 10, width: 26, height: 8),
+        ])
+        let outside = LiveScreenDetection.TextLine("Sidebar", CGRect(x: 232, y: 41, width: 16, height: 10))
+        let apply = LiveScreenDetection.TextLine("Apply", CGRect(x: 59, y: 109, width: 21, height: 8))
+        let cancel = LiveScreenDetection.TextLine("Cancel", CGRect(x: 142, y: 109, width: 35, height: 8))
+        let labels = bracketLines() + [title, outside, apply, cancel]
+        @MainActor
+        func recognize(chrome: DialogChrome, titleBand: Bool, shadow: Bool) throws -> [LiveScreenObservation] {
+            let image = try bracketFixture(focused: nil, checked: states, chrome: chrome, title: titleBand, shadow: shadow)
+            return LiveScreenDetection.classify(lines: labels, contours: [], pixels: image, frame: toggleFrame)
+        }
+
+        let modal = try recognize(chrome: .twoButtons, titleBand: true, shadow: true)
+        for open in [(DialogChrome.twoButtons, false, true), (.twoButtons, true, false), (.oneButton, true, true)] {
+            let panel = try recognize(chrome: open.0, titleBand: open.1, shadow: open.2)
+            check(!panel.contains { $0.role == .dialog }, "each independent part of the overlay evidence is required")
+        }
+        var candidates = modal.map { LiveScreenTree.Candidate(observation: $0, surface: 1) }
+        LiveScreenPaneLayout.group(&candidates, by: nil, surface: 1)
+        var nextID: UInt64 = 0
+        let tree = LiveScreenTree.update([], with: LiveScreenPaneLayout.ordered(candidates), nextID: &nextID)
+        guard let root = LiveScreenPaneLayout.activeDialog(in: tree),
+              let dialog = tree.first(where: { $0.id == root }) else { return check(false, "an enclosed overlay participates in navigation") }
+        expect(dialog.label, "Device options")
+        expect(tree.filter { $0.label == "Device options" }.count, 1, "the header is the dialog name")
+        let descendants = LiveScreenNavigation.descendants(in: tree, of: root)
+        expect(descendants.filter { $0.role == .checkBox }.map(\.label), ["Show latency", "Keep history", "Play sound"])
+        let buttons = descendants.filter { $0.role == .button }
+        expect(buttons.map(\.label), ["Apply", "Cancel"])
+        check(buttons.allSatisfy { $0.canActivate && $0.parentID == root }, "the footer is available inside the dialog")
+        expect(descendants.filter { $0.label == "Apply" || $0.label == "Cancel" }.count, 2, "speak each button once")
+        check(!descendants.contains { $0.label == "Sidebar" }, "outside text stays outside the dialog")
+        check(tree.contains { $0.label == "Sidebar" && $0.parentID == nil }, "keep the background for when it becomes active")
     }
 
     test("live screen text checkboxes: dense bitmap capture preserves the same pointer targets in fewer points") {

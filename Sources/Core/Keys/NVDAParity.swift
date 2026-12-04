@@ -24,7 +24,7 @@ public enum TextReview {
 
     /// Where the review cursor is now: where it was left, unless the caret has moved since (or it left that text).
     static func current() -> TextInfo? {
-        guard let c = caretInfo() else { return nil }
+        guard !LiveScreenNavigation.shared.isReading, let c = caretInfo() else { return nil }
         if let i = info, i.obj.isSameElement(as: c.obj), !followsCaret || c.start == anchorCaret { return i.copy() }
         return c
     }
@@ -36,6 +36,7 @@ public enum TextReview {
 
     /// NVDA's review_current*: the unit at the review cursor; spelled on a second press.
     static func report(_ unit: TextUnit) {
+        if RecognizedTextReview.report(unit) { return }
         guard let i = current() else { GlobalCommands.reportUnit(unit); return }
         i.expand(unit)
         if ScriptHandler.lastScriptRepeatCount > 0 { Speech.speakSpelling(i.text.trimmingCharacters(in: .newlines)) }
@@ -44,6 +45,7 @@ public enum TextReview {
 
     /// NVDA's review_previous/nextWord and the like: moves by a unit and reads it; at an edge, says so.
     static func move(_ unit: TextUnit, _ by: Int) {
+        if RecognizedTextReview.move(unit, by: by) { return }
         guard let i = current() else { GlobalCommands.reportUnit(unit); return }   // not text: the item's name and value
         i.expand(unit); i.collapse()
         if i.move(unit, by) == 0 {
@@ -57,6 +59,7 @@ public enum TextReview {
 
     /// NVDA's review_top and review_bottom: the first or last line.
     static func edge(last: Bool) {
+        if RecognizedTextReview.edge(last: last) { return }
         guard let c = current(), let i = try? c.obj.makeTextInfo(last ? .last : .first) else { Speech.speakMessage(String(localized: "no text", comment: "Spoken message")); return }
         set(i)
         i.expand(.line)
@@ -89,6 +92,9 @@ extension GlobalCommands {
             guard let t = NSPasteboard.general.string(forType: .string), !t.isEmpty else { Speech.speakMessage(String(localized: "There is no text on the clipboard", comment: "Spoken message")); return }
             if t.count > 1024 { Speech.speakMessage(String(localized: "The clipboard contains a large amount of text. It is \(String(t.count)) characters long", comment: "NVDA+C on a long clipboard")) }
             else { Speech.speakPrivate(t) }
+        }
+        add("elementsList", String(localized: "Lists the items in the recognised window (NVDA+F7)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+f7"], available: { LiveScreenNavigation.shared.isReading }) { _ in
+            _ = GlobalCommands.openRecognizedElements()
         }
         add("readWindow", String(localized: "Reads everything in the window in front (NVDA+B)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+b"]) { _ in ObjectNavigator.shared.readWindow() }
         add("statusBar", String(localized: "Reports the status bar, if the window has one (NVDA+Shift+End)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+shift+end", "kb(desktop):turnover+end"]) { _ in
@@ -168,7 +174,10 @@ extension GlobalCommands {
         add("reviewNextLine", String(localized: "Moves the review cursor to the next line (NVDA+Down Arrow, laptop)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+downArrow"]) { _ in TextReview.move(.line, 1) }
         // In text, NVDA's review by character; elsewhere TurnOver's flattened object moves answer (12 Oct 2026:
         // same key, same purpose, the method adapted to the Mac).
-        let inText: () -> Bool = { (API.focusTreeInterceptor.map { !$0.passThrough } ?? false) || (API.focusObject?.hasNavigableText ?? false) }
+        let inText: () -> Bool = {
+            if let item = LiveScreenNavigation.shared.reviewTextItem() { return item.text?.isEmpty == false }
+            return (API.focusTreeInterceptor.map { !$0.passThrough } ?? false) || (API.focusObject?.hasNavigableText ?? false)
+        }
         add("reviewPreviousCharacter", String(localized: "In text, moves the review cursor to the previous character (NVDA+Left Arrow)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+leftArrow"], available: inText) { _ in TextReview.move(.character, -1) }
         add("reviewNextCharacter", String(localized: "In text, moves the review cursor to the next character (NVDA+Right Arrow)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+rightArrow"], available: inText) { _ in TextReview.move(.character, 1) }
         add("reviewTop", String(localized: "Moves the review cursor to the top line (NVDA+Control+Home)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+control+home"]) { _ in TextReview.edge(last: false) }
@@ -176,6 +185,7 @@ extension GlobalCommands {
         for (name, end, key) in [("reviewLineStart", false, "home"), ("reviewLineEnd", true, "end")] {
             add(name, end ? String(localized: "Moves the review cursor to the end of the line (NVDA+End)", comment: "A command, as the key list and keyboard help say it")
                     : String(localized: "Moves the review cursor to the start of the line (NVDA+Home)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+\(key)"]) { _ in
+                if RecognizedTextReview.edge(ofLine: true, last: end) { return }
                 guard let i = TextReview.current() else { Speech.speakMessage(String(localized: "no text", comment: "Spoken message")); return }
                 i.expand(.line)
                 i.collapse(toEnd: end)
@@ -193,7 +203,7 @@ extension GlobalCommands {
         for (name, end, keys) in [("reviewSelectionStart", false, ["kb:turnover+command+home", "kb:turnover+option+home"]), ("reviewSelectionEnd", true, ["kb:turnover+command+end", "kb:turnover+option+end"])] {
             add(name, end ? String(localized: "Moves the review cursor to the end of the selection (NVDA+Alt+End)", comment: "A command, as the key list and keyboard help say it")
                     : String(localized: "Moves the review cursor to the start of the selection (NVDA+Alt+Home)", comment: "A command, as the key list and keyboard help say it"), keys) { _ in
-                guard let s = API.caretObject.flatMap({ try? $0.makeTextInfo(.selection) }), !s.isCollapsed else { Speech.speakMessage(String(localized: "no selection", comment: "Spoken message")); return }
+                guard !LiveScreenNavigation.shared.isReading, let s = API.caretObject.flatMap({ try? $0.makeTextInfo(.selection) }), !s.isCollapsed else { Speech.speakMessage(String(localized: "no selection", comment: "Spoken message")); return }
                 s.collapse(toEnd: end)
                 if end { _ = s.move(.character, -1) }
                 TextReview.set(s)
@@ -202,6 +212,7 @@ extension GlobalCommands {
             }
         }
         add("reviewSayAll", String(localized: "Reads from the review cursor to the end of the text (NVDA+Shift+A)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+shift+a"]) { _ in
+            if RecognizedTextReview.readRemaining() { return }
             guard let i = TextReview.current() else { Speech.speakMessage(String(localized: "no text", comment: "Spoken message")); return }
             SayAll.readText(info: i) { TextReview.set($0) }
         }
@@ -224,7 +235,7 @@ extension GlobalCommands {
             }
         }
         add("toMarkedStart", String(localized: "Moves the review cursor to the marked start (NVDA+Shift+F9)", comment: "A command, as the key list and keyboard help say it"), ["kb:turnover+shift+f9"]) { _ in
-            guard let m = TextReview.mark else { Speech.speakMessage(String(localized: "no start marker set", comment: "Spoken message")); return }
+            guard !LiveScreenNavigation.shared.isReading, let m = TextReview.mark else { Speech.speakMessage(String(localized: "no start marker set", comment: "Spoken message")); return }
             TextReview.set(m)
             let c = m.copy(); c.expand(.character)
             Speech.speakTextInfo(c, unit: .character, reason: .caret)

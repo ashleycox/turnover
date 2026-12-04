@@ -92,18 +92,69 @@ nonisolated enum LiveScreenTextChoices {
             return (index, band)
         }
         let confirmed = focus.count == 1 ? focus.first : nil
-        let hasDialog = LiveScreenTextToggleDialog.contains(choices, bounds: bounds, pixels: pixels)
+        let enclosure = LiveScreenTextToggleDialog.enclosure(of: choices, bounds: bounds, pixels: pixels)
+        let dialog = enclosure.flatMap { titledDialog($0, lines: lines, pixels: pixels, frame: frame) }
         let items = choices.enumerated().map { index, choice in
             let focused = confirmed.map { $0.0 == index }
             let evidence = focused == true ? confirmed?.1.bounds.union(choice.bounds) : choice.bounds
             return LiveScreenObservation(role: .checkBox, label: choice.label, bounds: choice.bounds,
-                                         hitRect: hasDialog ? choice.brackets : nil,
+                                         hitRect: enclosure == nil ? nil : choice.brackets,
                                          state: .init(isChecked: choice.checked, isFocused: focused), parentKey: key,
                                          evidenceRect: evidence, keyboardChoiceUsesSpace: true,
                                          keyboardChoiceIndex: confirmed == nil ? nil : index)
         }
-        return Match(observations: [LiveScreenObservation(role: .groupBox, label: "", bounds: bounds, key: key)] + items,
-                     usedText: Set(choices.flatMap(\.used)), bounds: bounds)
+        let group = LiveScreenObservation(role: .groupBox, label: "", bounds: bounds,
+                                          key: key, parentKey: dialog?.key)
+        let buttons = dialog.flatMap { _ in enclosure.map { dialogButtons($0, lines: lines, pixels: pixels) } } ?? []
+        let chrome = buttons.map(\.bounds) + [dialog?.evidenceRect].compactMap { $0 }
+        let usedChrome = lines.indices.filter { index in
+            let rect = lines[index].rect
+            return chrome.contains { $0.contains(CGPoint(x: rect.midX, y: rect.midY)) }
+        }
+        let groups = dialog.map { [$0, group] } ?? [group]
+        return Match(observations: groups + items + buttons,
+                     usedText: Set(choices.flatMap(\.used)).union(usedChrome), bounds: bounds)
+    }
+
+    private static func dialogButtons(_ enclosure: LiveScreenTextToggleDialog.Enclosure, lines: [LiveScreenDetection.TextLine],
+                                      pixels: LiveScreenPixels) -> [LiveScreenObservation] {
+        enclosure.buttons.compactMap { button in
+            let visible = lines.filter { button.contains($0.rect) && $0.text.contains(where: \.isLetter) }
+            // Whole-window OCR can miss short text inside small, inverted footer controls.
+            let strip = button.insetBy(dx: enclosure.rowHeight * 0.42, dy: -enclosure.rowHeight * 0.05)
+            let captions = visible.isEmpty ? LiveScreenClassicText.read(in: strip, pixels: pixels) : visible
+            let label = captions.sorted { $0.rect.minX < $1.rect.minX }.map(\.text).joined(separator: " ")
+            guard !label.isEmpty else { return nil }
+            return .init(role: .button, label: label, bounds: button, hitRect: button,
+                         parentKey: LiveScreenPaneLayout.activeDialogKey, evidenceRect: button)
+        }
+    }
+
+    private static func titledDialog(_ enclosure: LiveScreenTextToggleDialog.Enclosure, lines: [LiveScreenDetection.TextLine],
+                                     pixels: LiveScreenPixels, frame: CGRect) -> LiveScreenObservation? {
+        guard let band = LiveScreenTextToggleDialog.titleBand(of: enclosure, pixels: pixels, frame: frame) else { return nil }
+        let captions = lines.filter {
+            band.insetBy(dx: enclosure.rowHeight * 0.5, dy: -1).contains($0.rect)
+                && $0.text.contains(where: \.isLetter)
+        }.sorted { $0.rect.minX < $1.rect.minX }
+        guard !captions.isEmpty else { return nil }
+        let caption = captions.reduce(CGRect.null) { $0.union($1.rect) }
+        guard abs(caption.midX - band.midX) <= band.width * 0.16 else { return nil }
+        let title = captions.map { line -> String in
+            let words = line.text.split(whereSeparator: \.isWhitespace)
+            guard words.count > 1, words.count == line.initialWords.count else { return line.text }
+            // Ignore OCR's inserted spaces within a bitmap word when the empty cell it would occupy is absent.
+            var text = String(words[0])
+            for index in words.indices.dropFirst() {
+                let gap = line.initialWords[index].minX - line.initialWords[index - 1].maxX
+                if gap >= enclosure.rowHeight * 0.54 { text += " " }
+                text += words[index]
+            }
+            return text
+        }.joined(separator: " ")
+        return .init(role: .dialog, label: title,
+                     bounds: band.union(enclosure.bounds), key: LiveScreenPaneLayout.activeDialogKey,
+                     evidenceRect: band, allowsVisualVerification: false)
     }
 
     /// A small, low-density capture can make Vision skip otherwise legible bitmap rows.
@@ -132,9 +183,12 @@ nonisolated enum LiveScreenTextChoices {
         }
         guard let match = recognize(lines: refined, pixels: enlargedPixels, frame: frame, labels: original) else { return nil }
         let rows = match.observations.filter { $0.keyboardChoiceIndex != nil || $0.keyboardChoiceUsesSpace }
+        let chrome = match.observations.filter {
+            $0.key == LiveScreenPaneLayout.activeDialogKey || $0.role == .button
+        }.compactMap(\.evidenceRect)
         let used = lines.indices.filter { index in
             let rect = lines[index].rect
-            return rows.contains { row in
+            return chrome.contains { $0.contains(CGPoint(x: rect.midX, y: rect.midY)) } || rows.contains { row in
                 let overlap = row.bounds.intersection(rect)
                 return !overlap.isNull && overlap.width * overlap.height >= rect.width * rect.height * 0.55
             }

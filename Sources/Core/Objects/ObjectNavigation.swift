@@ -915,7 +915,7 @@ public final class ObjectNavigator {
 
     /// VO-Shift-Escape: out to the top level of the window, on its first item.
     public func topLevel() {
-        if LiveScreenNavigation.shared.edge(last: false, wholeWindow: true) { return }
+        if LiveScreenNavigation.shared.topLevel() { return }
         guard let resolved = resolve({ window(of: $0) }, otherwise: { Tones.edge() }) else { return }
         guard let first = Self.groupItems(resolved.1).first else { Tones.edge(); return }
         if Tones.invented("jump") { Tones.beep(440, 30) }
@@ -953,6 +953,7 @@ public final class ObjectNavigator {
 
     /// VO-J: the linked item (Mail's message list to the message), from the item's AXLinkedUIElements.
     public func jumpLinked() {
+        if LiveScreenNavigation.shared.windowPart(forward: true) { return }
         Self.withinJumpBudget("VO-J") { jumpLinkedNow() }
     }
 

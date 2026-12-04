@@ -71,12 +71,14 @@ public final class GlobalCommands: ScriptableObject {
         // Windows style: Enter presses the focused button, as on a PC ("in windows mode enter should do things",
         // Reminders' Add Reminder, 10 Oct 2026). On the Mac, Return is kept for a window's default button.
         script("pressFocusedWithEnter", String(localized: "Windows style: Enter presses the focused button or link", comment: "A command, as the key list and keyboard help say it"), gestures: ["kb:enter", "kb:numpadEnter"], category: sys) { g in
+            guard !LiveScreenNavigation.shared.isReading else { return }
             guard let f = API.focusObject else { g.send(); return }
             let r = AXUIElementPerformAction(f.element, kAXPressAction as CFString)
             Log.io("Enter pressed the focused \(f.axRole) → \(r.rawValue)")
             if r != .success { g.send() } else { Tones.press() }
         }.isAvailable = {
-            guard config.general.windowsKeys, let f = API.focusObject, API.focusTreeInterceptor == nil || API.focusTreeInterceptor?.passThrough == true,
+            guard config.general.windowsKeys, !LiveScreenNavigation.shared.isReading,
+                  let f = API.focusObject, API.focusTreeInterceptor == nil || API.focusTreeInterceptor?.passThrough == true,
                   ["AXButton", "AXMenuButton", "AXLink", "AXPopUpButton"].contains(f.axRole),
                   (f.element.attr(kAXFocusedAttribute) as? Bool) == true else { return false }
             var names: CFArray?
@@ -215,6 +217,7 @@ public final class GlobalCommands: ScriptableObject {
             else { Speech.mode = .talk; Speech.speakMessage(words); Speech.mode = next }
         }
         script("sayAll", String(localized: "Reads from the caret to the end of the text", comment: "A command, as the key list and keyboard help say it"), gestures: ["kb(laptop):turnover+a", "kb(desktop):turnover+downArrow", "kb:turnover+a", "kb:turnover+downArrow"], category: text) { _ in
+            if RecognizedTextReview.readRemaining() { return }
             guard let obj = API.caretObject else { return }
             SayAll.readText(from: obj)
         }
@@ -234,7 +237,7 @@ public final class GlobalCommands: ScriptableObject {
             GlobalCommands.reportUnit(.paragraph)
         }
         script("reportCurrentSelection", String(localized: "Reports the selected text", comment: "A command, as the key list and keyboard help say it"), gestures: ["kb(laptop):turnover+shift+s", "kb(desktop):turnover+shift+upArrow", "kb:turnover+shift+s"], category: text) { _ in
-            guard let obj = API.caretObject, let info = try? obj.makeTextInfo(.selection), !info.isCollapsed else { Speech.speakMessage(String(localized: "no selection", comment: "Nothing is selected")); return }
+            guard !LiveScreenNavigation.shared.isReading, let obj = API.caretObject, let info = try? obj.makeTextInfo(.selection), !info.isCollapsed else { Speech.speakMessage(String(localized: "no selection", comment: "Nothing is selected")); return }
             let t = info.text
             Speech.speakMessage(t.count > 1000 ? String(localized: "\(Phrases.characters(t.count)) selected", comment: "A long selection: %@ is the count of characters")
                 : String(localized: "selected \(Speech.processed(t))", comment: "Selected text, read: %@ is the text"))
@@ -251,10 +254,14 @@ public final class GlobalCommands: ScriptableObject {
         // 2026's keyboard help: "Moves to the prior line and speaks it"; in Notepad, a letter typed after Caps Lock O
         // went to the next line, 27 Oct 2026). NVDA's review keys on the same letters moved the review cursor only,
         // so typing went on at the old place.
-        for (name, key, what) in GlobalCommands.readingKeys {
-            script(name, what, gestures: [], category: text) { _ in GlobalCommands.pressInstead(key) }
+        for (name, key, unit, forward, what) in GlobalCommands.readingKeys {
+            script(name, what, gestures: [], category: text) { _ in
+                if RecognizedTextReview.move(unit, by: forward ? 1 : -1) { return }
+                GlobalCommands.pressInstead(key)
+            }
         }
         script("jaws_sayCharacter", String(localized: "Reports the current character. Twice, its name; three times, its code (JAWS: Insert+Numpad 5)", comment: "A command, as the key list and keyboard help say it"), gestures: [], category: text) { _ in
+            if RecognizedTextReview.report(.character) { return }
             guard ScriptHandler.lastScriptRepeatCount >= 2 else { GlobalCommands.reportUnit(.character); return }
             guard let obj = API.caretObject, let info = try? obj.makeTextInfo(.caret) else { Speech.speakMessage(String(localized: "no character", comment: "No character at the cursor")); return }
             info.expand(.character)
@@ -302,6 +309,7 @@ public final class GlobalCommands: ScriptableObject {
                      ("jaws_formFieldsList", "Form controls", "Form fields list; lists the page's form fields and buttons; Enter goes there. In Word and Excel, their elements list (JAWS: Insert+F5)")]
         for (name, kind, description) in lists {
             script(name, description, gestures: [], category: "Browse mode") { g in
+                if GlobalCommands.openRecognizedElements(only: kind) { return }
                 if let d = API.focusTreeInterceptor, !d.passThrough { d.elementsList(only: kind); return }
                 // Never one of these lists again: a key of the user's own may name one.
                 let elsewhere = [KeyboardGesture(identifier: "kb:turnover+f7"), g].compactMap { $0.flatMap { ScriptHandler.findScript(for: $0, styleTable: false) } }
@@ -337,7 +345,7 @@ public final class GlobalCommands: ScriptableObject {
         script("reportFormatting", String(localized: "Formatting; reports the formatting at the caret, or of the selection's first character; pressed twice, the detail: colour, background, alignment (on VO-T, in VoiceOverKeys)", comment: "A command, as the key list and keyboard help say it"), gestures: [], category: text) { _ in
             // With text selected, the caret sits at the selection's end (the next line, after Shift Down), so the
             // formatting read was the wrong line's (a tester, 8 Oct 2026): the first selected character's instead.
-            guard let obj = API.caretObject else { Speech.speakMessage(String(localized: "no text", comment: "No text at the cursor")); return }
+            guard !LiveScreenNavigation.shared.isReading, let obj = API.caretObject else { Speech.speakMessage(String(localized: "no text", comment: "No text at the cursor")); return }
             let selection = try? obj.makeTextInfo(.selection)
             let info: TextInfo?
             if let selection, !selection.isCollapsed { info = selection } else { info = try? obj.makeTextInfo(.caret) }
@@ -365,6 +373,8 @@ public final class GlobalCommands: ScriptableObject {
             GlobalCommands.openShortcutsList()
         }
         script("toggleVirtualBufferPassThrough", String(localized: "Switches between browse mode and focus mode in a document", comment: "A command, as the key list and keyboard help say it"), gestures: ["kb:turnover+space"], category: "Browse mode") { _ in
+            let live = LiveScreenNavigation.shared
+            if live.isReading { live.useApplicationKeyboard(!live.usesApplicationKeyboard); return }
             guard let d = API.focusTreeInterceptor else { Speech.speakMessage(String(localized: "not in a document", comment: "Browse mode is only in documents")); return }
             d.disableAutoPassThrough = !d.passThrough   // NVDA: a manual switch to focus mode sticks until focus leaves
             // 14 Nov 2026: retain the familiar Quick Nav sound, with the mode words after the key's speech.
@@ -401,8 +411,26 @@ public final class GlobalCommands: ScriptableObject {
         addNVDAParity()
     }
 
+    static func openRecognizedElements(only kind: String? = nil) -> Bool {
+        guard let entries = LiveScreenNavigation.shared.chooserEntries() else { return false }
+        switch kind {
+        case "Links":
+            TurnOverMenu.shared.openChooser("Links", items: entries.filter { $0.role == .link }.map(\.item))
+        case "Headings":
+            TurnOverMenu.shared.openChooser("Headings", items: entries.filter { $0.role == .heading }.map(\.item))
+        case "Form controls":
+            let formRoles: Set<Role> = [.button, .menuButton, .toggleButton, .switchControl, .checkBox, .radioButton,
+                .editableText, .searchField, .passwordEdit, .comboBox, .dropDownList, .popUpButton, .slider, .spinButton]
+            TurnOverMenu.shared.openChooser("Form controls", items: entries.filter { formRoles.contains($0.role) }.map(\.item))
+        default:
+            TurnOverMenu.shared.openChooser("Items", items: entries.map(\.item))
+        }
+        return true
+    }
+
     /// NVDA's review_current* on the caret: the unit, or spelled on a repeat.
     static func reportUnit(_ unit: TextUnit) {
+        if RecognizedTextReview.report(unit) { return }
         guard let obj = API.caretObject else { Speech.speakMessage(String(localized: "no focus", comment: "Nothing has the keyboard focus")); return }
         guard let info = try? obj.makeTextInfo(.caret) else {
             // Not text: the object's name and value, NVDA's basicText.
@@ -427,6 +455,7 @@ public final class GlobalCommands: ScriptableObject {
 
     /// JAWS's Insert+Home and Insert+Page Up: the line up to the cursor, or from it to the end. Twice spells it.
     static func reportLinePart(toCursor: Bool) {
+        if RecognizedTextReview.reportLinePart(toCursor: toCursor) { return }
         guard let obj = API.caretObject, let caret = try? obj.makeTextInfo(.caret) else { Speech.speakMessage(String(localized: "no text", comment: "No text at the cursor")); return }
         let part = caret.copy()
         part.expand(.line)
@@ -456,13 +485,13 @@ public final class GlobalCommands: ScriptableObject {
 
     /// JAWS's laptop reading keys, Caps Lock U, O, J, L, M and Period in jaws.json: each command, the arrow it presses
     /// instead, and what it does. Where VoiceOver reads, the key layer posts the arrow itself (StyleKeymap.voiceOverStandIns).
-    static let readingKeys: [(name: String, key: String, what: String)] = [
-        ("jaws_sayPriorLine", "upArrow", "Moves to the previous line and reads it, as Up Arrow does (JAWS: Caps Lock U)"),
-        ("jaws_sayNextLine", "downArrow", "Moves to the next line and reads it, as Down Arrow does (JAWS: Caps Lock O)"),
-        ("jaws_sayPriorWord", "option+leftArrow", "Moves to the previous word and reads it, as Option Left Arrow does (JAWS: Insert+Left Arrow, Caps Lock J)"),
-        ("jaws_sayNextWord", "option+rightArrow", "Moves to the next word and reads it, as Option Right Arrow does (JAWS: Insert+Right Arrow, Caps Lock L)"),
-        ("jaws_sayPriorCharacter", "leftArrow", "Moves to the previous character and reads it, as Left Arrow does (JAWS: Caps Lock M)"),
-        ("jaws_sayNextCharacter", "rightArrow", "Moves to the next character and reads it, as Right Arrow does (JAWS: Caps Lock Period)"),
+    static let readingKeys: [(name: String, key: String, unit: TextUnit, forward: Bool, what: String)] = [
+        ("jaws_sayPriorLine", "upArrow", .line, false, "Moves to the previous line and reads it, as Up Arrow does (JAWS: Caps Lock U)"),
+        ("jaws_sayNextLine", "downArrow", .line, true, "Moves to the next line and reads it, as Down Arrow does (JAWS: Caps Lock O)"),
+        ("jaws_sayPriorWord", "option+leftArrow", .word, false, "Moves to the previous word and reads it, as Option Left Arrow does (JAWS: Insert+Left Arrow, Caps Lock J)"),
+        ("jaws_sayNextWord", "option+rightArrow", .word, true, "Moves to the next word and reads it, as Option Right Arrow does (JAWS: Insert+Right Arrow, Caps Lock L)"),
+        ("jaws_sayPriorCharacter", "leftArrow", .character, false, "Moves to the previous character and reads it, as Left Arrow does (JAWS: Caps Lock M)"),
+        ("jaws_sayNextCharacter", "rightArrow", .character, true, "Moves to the next character and reads it, as Right Arrow does (JAWS: Caps Lock Period)"),
     ]
 
     static func changeRate(_ delta: Float) {
@@ -764,6 +793,7 @@ public final class GlobalCommands: ScriptableObject {
     }
 
     public static func toggleMenus() {
+        if LiveScreenNavigation.shared.menuBar() { return }
         if AXHandler.shared.isMenuOpen {
             for m in AXHandler.shared.openMenus.reversed() { _ = AXUIElementPerformAction(m, kAXCancelAction as CFString) }
             AXHandler.shared.menusClosed()

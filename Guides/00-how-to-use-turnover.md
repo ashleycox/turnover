@@ -64,13 +64,15 @@ VoiceOver does better can stay VoiceOver's: Command Control Shift T.
   item there moves the reading cursor. VO-Space requests its default action, and VO-Shift-Space can click a
   visible control at the reading cursor. VO-Shift-M opens Actions for that item, and VO-Shift-H reads its help
   or tooltip. TurnOver groups controls into toolbars and panes when it can see the divisions between them.
+  Find, text review and the window-part commands use the recognised window. When TurnOver can identify an open
+  menu or a modal dialog, navigation stays inside it until it closes. Tab starts from your current reading position.
   When TurnOver recognises a keyboard-only menu, Up and Down move the application's highlight. Press Return
   on the highlighted choice to activate it.
   If an app or a virtual machine has its own keyboard navigation, choose **Use application keyboard
   navigation** from Actions. Tab, the arrows, Space and Return go to the app. TurnOver follows its focus when
   it can identify the focused control. Use your TurnOver navigation keys to read around it, or choose
   **Use screen recognition navigation** from Actions to have Tab move through the recognised controls again.
-  Tab automatically uses the app's navigation when TurnOver has yet to find a control it can tab to.
+  If TurnOver has yet to find a control it can tab to, each Tab goes to the application until recognised controls appear.
   Press Command Control Comma, then O, or choose **Inspect current control** from Actions to hear the item’s
   name, recognised role, value, state and available actions without changing it. To assign another shortcut,
   open the TurnOver menu, then Keys, My own keys, Give a key to a command.

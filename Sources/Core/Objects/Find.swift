@@ -150,6 +150,7 @@ public final class FindPrompt: @unchecked Sendable {
     // MARK: Searching
 
     public static func find(_ s: String, forward: Bool) {
+        if LiveScreenNavigation.shared.findText(s, forward: forward) { return }
         Log.io("find \(forward ? "next" : "previous"): \(Log.words(s))")
         if let d = API.focusTreeInterceptor, !d.passThrough {
             if !d.find(s, forward: forward) { Speech.speakMessage(String(localized: "\(s) not found", comment: "Find found nothing: %@ is what was searched for")); Tones.searchNotFound() }

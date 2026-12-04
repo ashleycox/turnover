@@ -78,6 +78,27 @@ func liveScreenDetectionTests() {
         expect(raster(CGRect(x: 288, y: 288, width: 64, height: 64)).map(LiveScreenContourBudget.maximumDimension), 1_024)
     }
 
+    test("live screen detection: contour preparation preserves control borders next to text") {
+        let size = CGSize(width: 192, height: 100)
+        guard let context = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return }
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(origin: .zero, size: size))
+        context.setFillColor(gray: 0, alpha: 1)
+        context.fill(CGRect(x: 22, y: 46, width: 27, height: 8))
+        context.fill(CGRect(x: 131, y: 38, width: 3, height: 24))
+        let spans = [CGRect(x: 16 / size.width, y: 0.42, width: 40 / size.width, height: 0.16),
+                     CGRect(x: 115 / size.width, y: 0.42, width: 40 / size.width, height: 0.16)]
+        guard let input = context.makeImage(),
+              let output = LiveScreenContourBudget.windowImage(input, maximumDimension: 192, text: spans),
+              let data = output.dataProvider?.data, let samples = CFDataGetBytePtr(data) else {
+            check(false, "could not prepare contour pixels")
+            return
+        }
+        expect(samples[50 * output.bytesPerRow + 26], 255)
+        expect(samples[50 * output.bytesPerRow + 132], 0)
+    }
+
     let frame = CGRect(x: -100, y: 30, width: 480, height: 360)
     func rect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
         CGRect(x: frame.minX + x, y: frame.minY + y, width: width, height: height)

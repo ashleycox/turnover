@@ -48,7 +48,8 @@ nonisolated package enum LiveScreenDetection {
                                                    includeDetail: Bool = false, accurateDetail: Bool = false,
                                                    detector: LiveScreenControlDetector? = nil) async
         -> (observations: [LiveScreenObservation], fastScan: ScanTimings) {
-        let result = scan(image, frame: frame, popupAnchor: popupAnchor, findDetail: includeDetail || detector != nil)
+        let result = scan(image, frame: frame, popupAnchor: popupAnchor, findDetail: includeDetail || detector != nil,
+                          contourScope: .window)
         let plan = LiveScreenDetailPlan(frame: frame, suggested: result.detailAreas, rows: result.controlRows)
         guard let transform = LiveScreenPixelTransform(
             pixels: CGRect(x: 0, y: 0, width: image.width, height: image.height), points: frame
@@ -85,7 +86,7 @@ nonisolated package enum LiveScreenDetection {
     @concurrent package static func predictControls(_ image: CGImage, frame: CGRect, detector: LiveScreenControlDetector,
                                                     knownAreas: [CGRect]? = nil,
                                                     includeRows: Bool = true) async -> LiveScreenControlDetector.Inference {
-        let result = knownAreas == nil ? scan(image, frame: frame, findDetail: true) : Scan()
+        let result = knownAreas == nil ? scan(image, frame: frame, findDetail: true, contourScope: .window) : Scan()
         let plan = LiveScreenDetailPlan(frame: frame, suggested: knownAreas ?? result.detailAreas,
                                        rows: includeRows ? result.controlRows : [])
         return await LiveScreenControlFusion.predict(using: detector, image: image, frame: frame, plan: plan,
@@ -94,10 +95,11 @@ nonisolated package enum LiveScreenDetection {
 
     static func scan(_ image: CGImage, frame: CGRect, popupAnchor: CGRect? = nil,
                      previousToggles: [ToggleReference] = [], findDetail: Bool = false,
-                     accurateText: Bool = false, proposals: [LiveScreenControlDetector.Proposal] = []) -> Scan {
+                     accurateText: Bool = false, proposals: [LiveScreenControlDetector.Proposal] = [],
+                     contourScope: LiveScreenContourBudget.Scope = .local) -> Scan {
         guard frame.width > 0, frame.height > 0, !Task.isCancelled else { return Scan() }
         let textureStart = ContinuousClock.now
-        let maximumDimension = LiveScreenContourBudget.maximumDimension(for: image)
+        let maximumDimension = LiveScreenContourBudget.maximumDimension(for: image, scope: contourScope)
         guard !Task.isCancelled else { return Scan() }
         let visionStart = ContinuousClock.now
         let handler = VNImageRequestHandler(cgImage: image)
@@ -111,12 +113,23 @@ nonisolated package enum LiveScreenDetection {
             request.detectsDarkOnLight = darkOnLight
             return request
         }
-        let requests: [VNRequest] = [recognize] + outlineRequests
-        // Vision can schedule the text and outline requests together using their supported devices.
-        if (try? handler.perform(requests)) == nil {
-            for request in requests where request.results == nil && !Task.isCancelled {
-                _ = try? handler.perform([request])
+        // Dithered bitmap windows already have a small contour limit. Keep their thin borders intact.
+        if contourScope == .window, maximumDimension != LiveScreenContourBudget.texturedDimension {
+            _ = try? handler.perform([recognize])
+            guard !Task.isCancelled else { return Scan() }
+            // Vision 27.2 spent 19 seconds tracing text ink and its surrounding whitespace in
+            // a 772 by 928 dialog on 4 Dec 2026. The outline pass needs control geometry. Keep
+            // the original pixels for OCR and control classification, including icon/label detail.
+            let text = (recognize.results ?? []).compactMap { result -> CGRect? in
+                guard let candidate = result.topCandidates(1).first, candidate.confidence >= 0.5 else { return nil }
+                return result.boundingBox
             }
+            let outline = LiveScreenContourBudget.windowImage(image, maximumDimension: maximumDimension, text: text)
+            guard !Task.isCancelled else { return Scan() }
+            let outlineHandler = outline.map { VNImageRequestHandler(cgImage: $0) } ?? handler
+            perform(outlineRequests, with: outlineHandler)
+        } else {
+            perform([recognize] + outlineRequests, with: handler)
         }
         guard !Task.isCancelled else { return Scan() }
         let classificationStart = ContinuousClock.now
@@ -155,6 +168,14 @@ nonisolated package enum LiveScreenDetection {
             contourMaximumDimension: maximumDimension
         )
         return Scan(observations: observations, detailAreas: layout.regions, controlRows: layout.rows, timings: timings)
+    }
+
+    private static func perform(_ requests: [VNRequest], with handler: VNImageRequestHandler) {
+        if (try? handler.perform(requests)) == nil {
+            for request in requests where request.results == nil && !Task.isCancelled {
+                _ = try? handler.perform([request])
+            }
+        }
     }
 
     private static func milliseconds(_ duration: Duration) -> Double {
@@ -319,6 +340,7 @@ nonisolated package enum LiveScreenDetection {
                 result += choices.observations
                 usedText.formUnion(choices.usedText)
                 occupied.append(choices.bounds)
+                occupied += choices.observations.filter { $0.role == .button }.map(\.bounds)
             }
             for match in LiveScreenLinearControls.detect(lines: text, contours: contours, pixels: pixels, frame: frame, image: image)
                 where usedText.isDisjoint(with: match.consumedText) && !occupied.contains(where: { $0.intersects(match.observation.bounds) }) {

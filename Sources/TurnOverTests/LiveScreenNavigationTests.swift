@@ -13,6 +13,58 @@ func liveScreenNavigationTests() {
                                                            state: state, value: value, key: key, parentKey: parent), surface: surface)
     }
 
+    test("live screen navigation: Tab continues from a heading between controls") {
+        let heading = Candidate(observation: .init(role: .heading, label: "Output settings",
+                                                   bounds: CGRect(x: 10, y: 34, width: 80, height: 15)), surface: 1)
+        let form = [candidate("Browse", y: 10), heading,
+                    candidate("Format", role: .popUpButton, y: 54), candidate("Apply", y: 80)]
+        var id: UInt64 = 0
+        let nodes = LiveScreenTree.update([], with: form, nextID: &id)
+        let order = LiveScreenReadingOrder(nodes)
+        let stops = order.items.filter(LiveScreenNavigation.isTabStop)
+        expect(order.next(in: stops, from: nodes[1].id, forward: true)?.label, "Format")
+        expect(order.next(in: stops, from: nodes[1].id, forward: false)?.label, "Browse")
+        expect(order.next(in: stops, from: nodes[3].id, forward: true, wrap: true)?.label, "Browse")
+    }
+
+    test("live screen navigation: unnamed layout levels are transparent within real groups") {
+        let area = CGRect(x: 0, y: 0, width: 100, height: 135)
+        let layout = Candidate(observation: .init(role: .groupBox, label: "", bounds: area, key: "layout", parentKey: "tools"), surface: 1)
+        let decoration = Candidate(observation: .init(role: .image, label: "", bounds: area, parentKey: "layout"), surface: 1)
+        let mark = Candidate(observation: .init(role: .image, label: "", bounds: area, parentKey: "layout",
+                                                visualCandidateRole: .button), surface: 1)
+        let window = [candidate("Tools", role: .toolBar, y: 10, key: "tools"), layout, decoration,
+                      candidate("Open", y: 30, parent: "layout"), mark,
+                      candidate("Files", role: .pane, y: 75, key: "files"), candidate("Documents", role: .list, y: 100, parent: "files")]
+        var id: UInt64 = 0
+        let nodes = LiveScreenTree.update([], with: window, nextID: &id)
+        let order = LiveScreenReadingOrder(nodes)
+        expect(order.children(of: nil).map(\.label), ["Tools", "Files"])
+        expect(order.children(of: nodes[0].id).map(\.id), [nodes[3].id, nodes[4].id])
+        expect(order.parent(of: nodes[3].id)?.label, "Tools")
+        expect(order.windowPart(from: nodes[3].id, forward: true)?.label, "Files")
+        expect(order.windowPart(from: nodes[6].id, forward: false)?.label, "Tools")
+    }
+
+    test("live screen navigation: a confirmed dialog scopes tab stops and reading while open") {
+        let open = candidate("Preferences", y: 10)
+        var id: UInt64 = 0
+        let before = LiveScreenTree.update([], with: [open], nextID: &id)
+        let dialog = candidate("Export settings", role: .dialog, y: 25, key: LiveScreenPaneLayout.activeDialogKey)
+        let expanded = LiveScreenTree.update(before, with: [open, dialog,
+            candidate("File type", role: .popUpButton, y: 50, parent: LiveScreenPaneLayout.activeDialogKey),
+            candidate("Save", y: 75, parent: LiveScreenPaneLayout.activeDialogKey)], nextID: &id)
+        let root = LiveScreenPaneLayout.activeDialog(in: expanded)
+        expect(root, expanded[1].id)
+        let order = LiveScreenReadingOrder(expanded, scope: root)
+        expect(order.items.map(\.label), ["File type", "Save"])
+        let stops = order.items.filter(LiveScreenNavigation.isTabStop)
+        expect(order.next(in: stops, from: expanded[3].id, forward: true, wrap: true)?.label, "File type")
+        expect(order.item(before[0].id)?.id, nil)
+        let closed = LiveScreenTree.update(expanded, with: [open], nextID: &id)
+        expect(LiveScreenReadingOrder(closed).item(before[0].id)?.label, "Preferences")
+    }
+
     test("live screen navigation: a read-only control retains its activation key without supplying input") {
         let bounds = CGRect(x: 10, y: 10, width: 75, height: 15)
         let observations: [LiveScreenObservation] = [
@@ -31,7 +83,7 @@ func liveScreenNavigationTests() {
             check(!node.canActivate, "reading evidence supplies no action")
         }
         if let regularText = nodes.last {
-            check(!LiveScreenNavigation.handlesActivationKey(for: regularText), "ordinary recognised text keeps the existing keyboard fallback")
+            check(!LiveScreenNavigation.handlesActivationKey(for: regularText), "ordinary recognised text has no activation handler")
         }
     }
 

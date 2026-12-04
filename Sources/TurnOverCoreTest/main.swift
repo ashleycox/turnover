@@ -161,13 +161,40 @@ if let folder = opt("--live-screen-fixtures") {
                     return report
                 }
                 let scan = detection.fastScan
-                let result: [String: Any] = [
+                var result: [String: Any] = [
                     "fixture": fixture.name, "geometry": geometry, "observations": detected,
                     "milliseconds": Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15,
                     "fastScan": ["textureMilliseconds": scan.textureMilliseconds, "visionMilliseconds": scan.visionMilliseconds,
                                  "classificationMilliseconds": scan.classificationMilliseconds,
                                  "contourMaximumDimension": scan.contourMaximumDimension]
                 ]
+                if args.contains("--with-navigation") {
+                    var candidates = detection.observations.map { LiveScreenTree.Candidate(observation: $0, surface: 1) }
+                    if anchor == nil {
+                        let panes = LiveScreenPaneLayout.division(in: image, frame: frame, observations: detection.observations)
+                        LiveScreenPaneLayout.group(&candidates, by: panes, surface: 1)
+                    }
+                    var id: UInt64 = 0
+                    let window = LiveScreenTree.update([], with: LiveScreenPaneLayout.ordered(candidates), nextID: &id)
+                    let opened = window.filter { $0.role == .menu || $0.role == .popupMenu }
+                    let dialog = LiveScreenPaneLayout.activeDialog(in: window)
+                    let scoped = anchor != nil && opened.count == 1 ? opened.first :
+                        window.first { $0.id == dialog }
+                    let order = LiveScreenReadingOrder(window, scope: scoped?.id)
+                    @MainActor
+                    func entries(_ nodes: [LiveScreenNode]) -> [[String: Any]] {
+                        nodes.map { node in
+                            var entry: [String: Any] = ["id": node.id, "role": node.role.rawValue, "label": node.label]
+                            if let value = LiveScreenNavigation.details(of: node).value { entry["value"] = value }
+                            if let parent = order.parent(of: node.id) { entry["parent"] = parent.id }
+                            return entry
+                        }
+                    }
+                    result["navigation"] = ["scope": scoped?.label ?? "", "scopeRole": scoped?.role.rawValue ?? "window",
+                                            "topLevel": entries(order.children(of: nil)),
+                                            "readingOrder": entries(order.items),
+                                            "tabOrder": entries(order.items.filter(LiveScreenNavigation.isTabStop))]
+                }
                 print(String(decoding: try JSONSerialization.data(withJSONObject: result, options: .sortedKeys), as: UTF8.self))
             }
         } catch { print("live screen fixture failed: \(error)"); exit(1) }

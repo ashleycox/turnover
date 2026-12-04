@@ -256,12 +256,16 @@ nonisolated enum LiveScreenNative {
     static func merge(_ visual: [LiveScreenObservation], with native: [Element],
                       surface: CGWindowID) -> [LiveScreenTree.Candidate] {
         var remaining = visual
+        let bitmapDialog = LiveScreenPaneLayout.activeDialogBounds(in: visual)
         var output: [LiveScreenTree.Candidate] = []
         var matchedToolbars: [String: String] = [:]
         for element in native {
             var observation = element.observation
             let matching = remaining.indices.filter { index in
                 let candidate = remaining[index]
+                // Native controls underneath a rendered overlay can still report overlapping frames.
+                // Preserve those records for the background without giving them the overlay's actions.
+                if bitmapDialog?.contains(candidate.bounds) == true { return false }
                 let roleMatches = candidate.role == observation.role || rolesAgree(candidate.role, observation.role)
                     || (candidate.visualCandidateRole.map { rolesAgree($0, observation.role) } == true
                         && element.actionable && matchingHint(candidate.bounds, observation.bounds))

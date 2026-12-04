@@ -108,6 +108,21 @@ func browseTypingTrapTests() {
         }
     }
 
+    test("recognised window keys: shared review and activation run ahead of a hidden page's commands") {
+        withPage { page, _, _, _ in
+            config.general.keyboardStyle = "windows"
+            let cases = [("kb:turnover+downArrow", "nvda_reviewNextLine"), ("kb:turnover+enter", "reviewActivate")]
+            for (identifier, expected) in cases {
+                let key = KeyboardGesture(identifier: identifier)!
+                page.script("hiddenPage_\(expected)", "A hidden page command", gestures: [identifier]) { _ in }
+                expect(ScriptHandler.findScript(for: key, recognizedWindow: { false }) { nil }?.name,
+                       "hiddenPage_\(expected)", "the native page retains its command outside recognition")
+                expect(ScriptHandler.findScript(for: key, recognizedWindow: { true }) { nil }?.name,
+                       expected, "recognition uses the current reading source")
+            }
+        }
+    }
+
     test("browse typing trap: focus mode changes nothing, every character reaches the field") {
         withPage { page, field, trial, sent in
             page.passThrough = true

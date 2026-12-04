@@ -206,6 +206,7 @@ public enum InputManager {
         // here, before any lookup, so no lookup can end the request, and sent to the field once it has the focus
         // (16 Nov 2026). Any other key sends the held ones on first, as the commands they would have been.
         if !isInputHelpActive, !TurnOverMenu.shared.isOpen, !FindPrompt.shared.isOpen, !ScreenRecognition.shared.isOpen,
+           (!LiveScreenSession.shared.isCurrentWindow || LiveScreenNavigation.shared.isEditing),
            BrowseModeDocument.offerKeyToCaretFocus(gesture) {
             Log.io("input \(gesture.logDescription()) held until the field takes the focus")
             return true

@@ -216,6 +216,7 @@ extension VoiceOverKeysPlugin {
     /// VoiceOver's VO-Shift-Page Down goes to the start of the next paragraph. The Mac's own Option-Down Arrow only goes
     /// to the end of this one, so the caret is placed through the text itself (as for sentences).
     static func paragraph(forward: Bool) {
+        if RecognizedTextReview.move(.paragraph, by: forward ? 1 : -1) { return }
         if API.focusTreeInterceptor != nil, let s = ScriptHandler.findScript(named: forward ? "moveByParagraph_forward" : "moveByParagraph_back"), let g = KeyboardGesture(identifier: "kb:option+\(forward ? "downArrow" : "upArrow")") { s.handler(g); return }
         guard let obj = API.caretObject, let info = try? obj.makeTextInfo(.caret) else { Speech.speakMessage(String(localized: "not in text", comment: "Spoken message")); return }
         // Blank lines between paragraphs are passed over, as VoiceOver does.
@@ -233,6 +234,7 @@ extension VoiceOverKeysPlugin {
     }
 
     static func sentence(forward: Bool) {
+        if RecognizedTextReview.move(.sentence, by: forward ? 1 : -1) { return }
         if let d = API.focusTreeInterceptor { d.move(.sentence, forward ? 1 : -1); return }
         guard let obj = API.caretObject, let info = try? obj.makeTextInfo(.caret) else { Speech.speakMessage(String(localized: "not in text", comment: "Spoken message")); return }
         guard info.move(.sentence, forward ? 1 : -1) != 0 else { Tones.edge(); return }
@@ -432,6 +434,7 @@ extension VoiceOverKeysPlugin {
     }
 
     static func windowSpot(forward: Bool) {
+        if LiveScreenNavigation.shared.windowPart(forward: forward) { return }
         ObjectNavigator.withinJumpBudget("window spot") { windowSpotNow(forward: forward) }
     }
 

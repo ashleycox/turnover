@@ -4,6 +4,13 @@ import Foundation
 
 /// A bitmap checklist needs separate dialog chrome before its brackets become pointer targets.
 nonisolated enum LiveScreenTextToggleDialog {
+    struct Enclosure {
+        let bounds: CGRect
+        let rowHeight: CGFloat
+        let fill: LiveScreenPixels.Colour
+        let buttons: [CGRect]
+    }
+
     private struct Scan {
         let pixels: LiveScreenPixels
         let height: CGFloat
@@ -38,8 +45,9 @@ nonisolated enum LiveScreenTextToggleDialog {
         }
     }
 
-    static func contains(_ choices: [LiveScreenTextToggles.Choice], bounds: CGRect, pixels: LiveScreenPixels) -> Bool {
-        guard let first = choices.first, let last = choices.last, choices.count >= 3 else { return false }
+    static func enclosure(of choices: [LiveScreenTextToggles.Choice], bounds: CGRect,
+                          pixels: LiveScreenPixels) -> Enclosure? {
+        guard let first = choices.first, let last = choices.last, choices.count >= 3 else { return nil }
         let heights = choices.map(\.brackets.height).sorted()
         let height = heights[heights.count / 2]
         let scan = Scan(pixels: pixels, height: height)
@@ -50,7 +58,7 @@ nonisolated enum LiveScreenTextToggleDialog {
             return (y, shade)
         }
         let minimum = max(3, (choices.count * 2 + 2) / 3)
-        guard rows.count >= minimum else { return false }
+        guard rows.count >= minimum else { return nil }
         let background = rows[rows.count / 2].1
         let sides = rows.compactMap { y, shade -> (CGFloat, CGFloat)? in
             guard scan.matches(shade, background),
@@ -62,7 +70,7 @@ nonisolated enum LiveScreenTextToggleDialog {
         }
         guard let left = scan.alignedEdge(sides.map { $0.0 }, minimum: minimum),
               let right = scan.alignedEdge(sides.map { $0.1 }, minimum: minimum),
-              right - left <= height * 68 else { return false }
+              right - left <= height * 68 else { return nil }
 
         // Trace quiet side gutters so headings, option text and footer buttons do not look like panel edges.
         let gutters = [left + height * 0.65, left + height * 1.10, right - height * 1.10, right - height * 0.65]
@@ -76,17 +84,70 @@ nonisolated enum LiveScreenTextToggleDialog {
         }
         guard let top = horizontalEdge(start: first.brackets.midY, direction: -1),
               let bottom = horizontalEdge(start: last.brackets.midY, direction: 1),
-              bounds.minY - top >= height * 0.78, bottom - bounds.maxY >= height * 1.7 else { return false }
+              bounds.minY - top >= height * 0.78, bottom - bounds.maxY >= height * 1.7 else { return nil }
         let footer = CGRect(x: left + height, y: bounds.maxY + height * 0.62, width: right - left - 2 * height,
                             height: bottom - bounds.maxY - height * 1.20)
-        return hasFooterControls(in: footer, background: background, scan: scan)
+        let buttons = footerControls(in: footer, background: background, scan: scan)
+        guard !buttons.isEmpty else { return nil }
+        return Enclosure(bounds: CGRect(x: left, y: top, width: right - left, height: bottom - top),
+                         rowHeight: height, fill: background, buttons: buttons)
     }
 
-    private static func hasFooterControls(in footer: CGRect, background: LiveScreenPixels.Colour, scan: Scan) -> Bool {
+    /// A checklist can have a title and footer inside a pane. Require a distinct header and a
+    /// shadow across a visible backdrop before treating the enclosure as an overlay.
+    static func titleBand(of enclosure: Enclosure, pixels: LiveScreenPixels, frame: CGRect) -> CGRect? {
+        let body = enclosure.bounds
+        let height = enclosure.rowHeight
+        let scan = Scan(pixels: pixels, height: height)
+        guard frame.insetBy(dx: height * 0.4, dy: height * 0.25).contains(body),
+              castsShadow(body, frame: frame, scan: scan) else { return nil }
+        let row = body.minY - height * 0.45
+        let margins = [0.06, 0.18, 0.82, 0.94].map { body.minX + body.width * $0 }
+        guard let x = margins.first, let title = scan.colour(x, row), title.distance(to: enclosure.fill) >= 0.16,
+              margins.allSatisfy({ scan.matches(scan.colour($0, row), title) }),
+              let left = scan.colour(body.minX - height * 0.35, row),
+              let right = scan.colour(body.maxX + height * 0.35, row),
+              min(left.distance(to: title), right.distance(to: title)) >= 0.19 else { return nil }
+        let changes = margins.compactMap { x in
+            scan.edge(from: row, direction: -1, limit: height * 2.6, background: title, sample: { scan.colour(x, $0) })
+        }
+        guard let top = scan.alignedEdge(changes, minimum: 3),
+              (height * 0.72 ... height * 2.75).contains(body.minY - top) else { return nil }
+        return CGRect(x: body.minX, y: top + scan.step, width: body.width, height: body.minY - top - scan.step)
+    }
+
+    private static func castsShadow(_ body: CGRect, frame: CGRect, scan: Scan) -> Bool {
+        let height = scan.height
+        let nearLeft = body.minX - height * 0.45, nearRight = body.maxX + height * 0.45
+        let farLeft = max(frame.minX + scan.step, body.minX - height * 2.65)
+        let farRight = min(frame.maxX - scan.step, body.maxX + height * 2.65)
+        let rows = [0.14, 0.27, 0.40, 0.53, 0.66, 0.79].map { body.minY + body.height * $0 }
+        func intensity(_ x: CGFloat, _ y: CGFloat) -> Double? {
+            scan.colour(x, y).map { max($0.r, $0.g, $0.b) }
+        }
+        func darkensBackdrop(near: CGFloat, far: CGFloat) -> Bool {
+            abs(far - near) >= height * 0.9 && rows.filter { y in
+                guard let shade = intensity(near, y), let backdrop = intensity(far, y) else { return false }
+                return backdrop - shade >= 0.18
+            }.count >= 4
+        }
+        guard darkensBackdrop(near: nearRight, far: farRight) || darkensBackdrop(near: nearLeft, far: farLeft) else {
+            return false
+        }
+        let row = body.maxY + height * 0.53
+        guard let left = intensity(farLeft, row), let right = intensity(farRight, row) else { return false }
+        let backdrop = min(left, right)
+        let columns = [0.16, 0.29, 0.42, 0.55, 0.68, 0.81].map { body.minX + body.width * $0 }
+        return columns.filter { x in
+            intensity(x, row).map { backdrop - $0 >= 0.18 } == true
+        }.count >= 4
+    }
+
+    private static func footerControls(in footer: CGRect, background: LiveScreenPixels.Colour, scan: Scan) -> [CGRect] {
         let height = scan.height
         var buttons: [CGRect] = []
         for y in stride(from: footer.minY, through: footer.maxY, by: max(scan.step, height * 0.19)) {
-            guard !Task.isCancelled else { return false }
+            guard !Task.isCancelled else { return [] }
             var x = footer.minX
             while x < footer.maxX {
                 let left = x
@@ -99,15 +160,15 @@ nonisolated enum LiveScreenTextToggleDialog {
                       let button = footerButton(left: left, right: x, y: y, fill: fill, background: background,
                                                 footer: footer, scan: scan),
                       !buttons.contains(where: { $0.intersects(button) }) else { continue }
-                if buttons.contains(where: {
-                    abs($0.midY - button.midY) <= height * 0.30
-                        && abs($0.height - button.height) <= height * 0.31
-                        && max($0.minX - button.maxX, button.minX - $0.maxX) >= height * 0.42
-                }) { return true }
                 buttons.append(button)
             }
         }
-        return false
+        func peer(_ a: CGRect, _ b: CGRect) -> Bool {
+            abs(a.midY - b.midY) <= height * 0.30 && abs(a.height - b.height) <= height * 0.31
+                && max(a.minX - b.maxX, b.minX - a.maxX) >= height * 0.42
+        }
+        guard let first = buttons.first(where: { a in buttons.contains { peer(a, $0) } }) else { return [] }
+        return buttons.filter { $0 == first || peer(first, $0) }.sorted { $0.minX < $1.minX }
     }
 
     private static func footerButton(left: CGFloat, right: CGFloat, y: CGFloat, fill: LiveScreenPixels.Colour,

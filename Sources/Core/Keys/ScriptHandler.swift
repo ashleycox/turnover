@@ -55,6 +55,7 @@ public enum ScriptHandler {
     }
 
     package static func findScript(for gesture: KeyboardGesture, styleTable: Bool = true,
+                                   recognizedWindow: () -> Bool = { LiveScreenNavigation.shared.isReading },
                                    frontmostBundle: () -> String?) -> Script? {
         // A protected prompt can ignore an Accessibility press even when it reports success (issue 352).
         // Give its plain action keys back to macOS even when TurnOver still reports focus in another app.
@@ -69,6 +70,9 @@ public enum ScriptHandler {
         // The style's own table (Narrator and JAWS keys over TurnOver's commands), before the built-in keys.
         if styleTable, let s = StyleKeymap.script(for: gesture) { return s }
         for p in GlobalPluginHandler.shared.plugins { if let s = p.script(for: gesture) { return s } }
+        // The recognised cursor owns navigation in its window; the original AX focus may belong to a hidden pane.
+        if recognizedWindow(),
+           let s = GlobalCommands.shared.script(for: gesture, matching: { recognizedWindowCommands.contains($0.name) }) { return s }
         if let pid = API.focusPid, let s = AppModuleHandler.shared.appModule(for: pid).script(for: gesture) { return s }
         // Browse mode's trap for a typing key with no command is the last resort, not an answer: every handler asked
         // after the page still gets the key first. Asked in the page's turn, it took Option D (Show Desktop) and
@@ -232,6 +236,8 @@ public enum ScriptHandler {
     /// A script by name from whatever answers here: the app module, the document, the focus and its ancestors,
     /// then the global commands. (VoiceOver's VO-U finds Word's elements list this way.)
     public static func findScript(named name: String) -> Script? {
+        if recognizedWindowCommands.contains(name), LiveScreenNavigation.shared.isReading,
+           let s = GlobalCommands.shared.script(named: name) { return s }
         if let pid = API.focusPid, let s = AppModuleHandler.shared.appModule(for: pid).script(named: name) { return s }
         if let d = API.focusTreeInterceptor, !d.passThrough, let s = d.script(named: name) { return s }
         if let f = API.focusObject {
@@ -243,6 +249,22 @@ public enum ScriptHandler {
         for p in GlobalPluginHandler.shared.plugins { if let s = p.script(named: name) { return s } }
         return GlobalCommands.shared.script(named: name)
     }
+
+    private static let recognizedWindowCommands = Set([
+        "find", "findNext", "findPrevious", "toggleVirtualBufferPassThrough",
+        "sayAll", "reportCurrentLine", "reportCurrentWord", "reportCurrentCharacter", "reportCurrentSentence",
+        "reportCurrentParagraph", "reportCurrentSelection", "reportFormatting", "nvdaReportFormatting",
+        "reviewNext", "reviewPrevious", "reviewParent", "reviewFirstChild", "reviewCurrent", "reviewActivate",
+        "reviewMoveFocus", "reviewToFocus", "nvda_elementsList", "nvda_readWindow", "nvda_previousFlattened", "nvda_nextFlattened",
+        "nvda_reviewCurrentLine", "nvda_reviewCurrentWord", "nvda_reviewCurrentCharacter",
+        "nvda_reviewPreviousLine", "nvda_reviewNextLine", "nvda_reviewPreviousCharacter", "nvda_reviewNextCharacter",
+        "nvda_reviewPreviousWord", "nvda_reviewNextWord", "nvda_reviewTop", "nvda_reviewBottom",
+        "nvda_reviewLineStart", "nvda_reviewLineEnd", "nvda_reviewPreviousPage", "nvda_reviewNextPage",
+        "nvda_reviewSelectionStart", "nvda_reviewSelectionEnd", "nvda_reviewSayAll", "nvda_reviewFormatting",
+        "nvda_markStart", "nvda_copyToReview", "nvda_toMarkedStart",
+        "jaws_linksList", "jaws_headingsList", "jaws_formFieldsList", "jaws_sayCharacter",
+        "jaws_sayLineToCursor", "jaws_sayCursorToLineEnd",
+    ]).union(GlobalCommands.readingKeys.map(\.name))
 
     /// Queue a script for the main thread (NVDA: queueScript). Any thread.
     public static func queueScript(_ script: Script, gesture: KeyboardGesture) {

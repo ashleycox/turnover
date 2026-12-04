@@ -11,10 +11,16 @@ package final class LiveScreenNavigation {
             if oldValue != currentID {
                 cancelInspection()
                 session.cancelTooltipProbe()
+                RecognizedTextReview.reset()
             }
         }
     }
     private var popupID: UInt64?
+    private var dialogID: UInt64?
+    private var dialogReturn: (id: UInt64?, atRoot: Bool)?
+    private var menuReturn: UInt64?
+    private var atRoot = false
+    private var readingOrder = LiveScreenReadingOrder([])
     private var editingID: UInt64?
     private var adjustingID: UInt64?
     private var sessionGeneration = 0
@@ -46,11 +52,36 @@ package final class LiveScreenNavigation {
                             restoring restoredID: UInt64? = nil, followKeyboardHighlight: Bool = true) {
         let former = previous.first { $0.id == currentID }
         let oldPopup = popupID
+        let oldDialog = dialogID
         popupID = session.popupOpenerID
-        currentID = Self.cursorAfterPublish(restoredID ?? currentID, oldPopup: oldPopup, popup: popupID, previous: previous,
-                                            nodes: nodes, keeping: choice, followKeyboardHighlight: followKeyboardHighlight)
+        dialogID = LiveScreenPaneLayout.activeDialog(in: nodes)
+        readingOrder = LiveScreenReadingOrder(nodes, scope: popupID ?? dialogID)
+        var anchor = restoredID ?? currentID
+        if oldDialog != dialogID {
+            menuReturn = nil
+            if dialogID != nil {
+                if oldDialog == nil { dialogReturn = (anchor, atRoot) }
+                anchor = nil
+                atRoot = false
+            } else if let saved = dialogReturn {
+                anchor = saved.id
+                atRoot = saved.atRoot
+                dialogReturn = nil
+            }
+        }
+        if popupID != nil || restoredID != nil { atRoot = false }
+        // An open pop-up still needs its real opener and parent keys when matching each new option.
+        let scoped = popupID == nil ? readingOrder.items : Self.descendants(in: nodes, of: dialogID)
+        currentID = atRoot ? nil : Self.cursorAfterPublish(anchor, oldPopup: oldPopup, popup: popupID, previous: previous,
+                                                          nodes: scoped, keeping: choice,
+                                                          followKeyboardHighlight: followKeyboardHighlight)
         if let adjustingID, currentID != adjustingID { self.adjustingID = nil }
         guard editingID == nil, session.isCurrentWindow else { return }
+        if oldDialog != dialogID, let dialog = nodes.first(where: { $0.id == dialogID }) {
+            speak(Self.words(for: dialog) + (current.map { Self.words(for: withReadName($0)) } ?? []))
+            Braille.refreshSoon()
+            return
+        }
         if let item = current {
             if let former, Self.samePresentation(former, item) {
                 if inspection == nil {
@@ -71,6 +102,7 @@ package final class LiveScreenNavigation {
         editingID = id
         adjustingID = nil
         cancelInspection()
+        RecognizedTextReview.reset()
         ArrowQuickNav.updateApplicability()
         Speech.speakMessage(String(localized: "editing", comment: "Recognised text field is ready to type into"))
         Braille.refreshSoon()
@@ -88,6 +120,11 @@ package final class LiveScreenNavigation {
         cancelInspection()
         currentID = nil
         popupID = nil
+        dialogID = nil
+        dialogReturn = nil
+        menuReturn = nil
+        atRoot = false
+        readingOrder = LiveScreenReadingOrder([])
         editingID = nil
         adjustingID = nil
         usesApplicationKeyboard = false
@@ -190,19 +227,13 @@ package final class LiveScreenNavigation {
 
     /// A pop-up is an active branch of the same tree. Navigation within it uses only its visible children.
     package static func descendants(in nodes: [LiveScreenNode], of root: UInt64?) -> [LiveScreenNode] {
-        guard let root else { return nodes }
-        var visited: Set<UInt64> = [root]
-        let children = Dictionary(grouping: nodes, by: \.parentID)
-        var pending = [root]
-        while let parent = pending.popLast() {
-            for child in children[parent] ?? [] where visited.insert(child.id).inserted { pending.append(child.id) }
-        }
-        visited.remove(root)
-        return nodes.filter { visited.contains($0.id) }
+        LiveScreenReadingOrder.descendants(in: nodes, of: root)
     }
 
     private func focus(_ item: LiveScreenNode) {
         if adjustingID != item.id { adjustingID = nil }
+        atRoot = false
+        if popupID == nil, readingOrder.ancestor(of: item.id, matching: { $0.role == .menuBar }) == nil { menuReturn = nil }
         currentID = item.id
         report(item)
         if !usesApplicationKeyboard { session.scheduleTooltip(for: item.id) }
@@ -232,13 +263,19 @@ package final class LiveScreenNavigation {
         ArrowQuickNav.updateApplicability()
     }
 
-    func followApplicationFocus(_ id: UInt64) {
-        guard usesApplicationKeyboard, isReading, id != currentID,
-              let item = activeItems.first(where: { $0.id == id }) else { return }
-        focus(item)
+    func followApplicationFocus(_ id: UInt64, repeatReport: Bool) -> Bool {
+        guard isReading, let item = readingOrder.item(id) else { return false }
+        if repeatReport || id != currentID { focus(item) }
+        return true
     }
 
-    private var activeItems: [LiveScreenNode] { Self.descendants(in: nodes, of: popupID) }
+    func containsActionTarget(_ id: UInt64) -> Bool {
+        if let popupID { return id == popupID || readingOrder.item(id) != nil }
+        if dialogID != nil { return readingOrder.item(id) != nil }
+        return true
+    }
+
+    private var activeItems: [LiveScreenNode] { readingOrder.items }
 
     struct ChooserEntry {
         let role: Role
@@ -273,9 +310,8 @@ package final class LiveScreenNavigation {
     }
 
     private func siblings() -> [LiveScreenNode] {
-        let active = activeItems
-        if popupID != nil { return active.filter(Self.isPopupItem) }
-        return active.filter { $0.parentID == current?.parentID }
+        if popupID != nil { return activeItems.filter(Self.isPopupItem) }
+        return readingOrder.siblings(of: currentID)
     }
 
     @discardableResult
@@ -287,15 +323,7 @@ package final class LiveScreenNavigation {
     }
 
     private func move(in items: [LiveScreenNode], forward: Bool, wrap: Bool = false) {
-        let item: LiveScreenNode?
-        if let index = items.firstIndex(where: { $0.id == currentID }) {
-            let next = index + (forward ? 1 : -1)
-            if items.indices.contains(next) { item = items[next] }
-            else if wrap { item = forward ? items.first : items.last }
-            else { item = nil }
-        } else {
-            item = forward ? items.first : items.last
-        }
+        let item = readingOrder.next(in: items, from: currentID, forward: forward, wrap: wrap)
         if let item { focus(item) } else { Tones.edge() }
     }
 
@@ -322,17 +350,19 @@ package final class LiveScreenNavigation {
         if adjust(increase: !down) { return true }
         if popupID != nil { return step(forward: down) }
         guard let current else { return step(forward: down) }
-        if let id = Self.verticalNeighbour(of: current, in: activeItems, down: down), let item = nodes.first(where: { $0.id == id }) {
+        if let id = Self.verticalNeighbour(of: current, in: siblings(), down: down, sameParent: false),
+           let item = readingOrder.item(id) {
             focus(item)
         } else { Tones.edge() }
         return true
     }
 
-    package static func verticalNeighbour(of current: LiveScreenNode, in nodes: [LiveScreenNode], down: Bool) -> UInt64? {
+    package static func verticalNeighbour(of current: LiveScreenNode, in nodes: [LiveScreenNode], down: Bool,
+                                          sameParent: Bool = true) -> UInt64? {
         let origin = current.bounds
         let direction: CGFloat = down ? 1 : -1
         var nearest: (id: UInt64, row: CGFloat, column: CGFloat)?
-        for item in nodes where item.id != current.id && item.parentID == current.parentID {
+        for item in nodes where item.id != current.id && (!sameParent || item.parentID == current.parentID) {
             let distance = (item.bounds.midY - origin.midY) * direction
             guard distance > max(4, min(origin.height, item.bounds.height) / 3) else { continue }
             let column = abs(item.bounds.midX - origin.midX)
@@ -345,8 +375,81 @@ package final class LiveScreenNavigation {
 
     package func edge(last: Bool, wholeWindow: Bool) -> Bool {
         guard isReading else { return false }
-        let items = wholeWindow && popupID == nil ? activeItems : siblings()
+        let items: [LiveScreenNode]
+        if wholeWindow, popupID == nil {
+            items = config.general.macKeys && config.general.navigateByGroups ? readingOrder.children(of: nil) : activeItems
+        } else {
+            items = siblings()
+        }
         if let item = last ? items.last : items.first { focus(item) } else { Tones.edge() }
+        return true
+    }
+
+    func windowPart(forward: Bool) -> Bool {
+        guard isReading else { return false }
+        if popupID == nil, let part = readingOrder.windowPart(from: currentID, forward: forward) { focus(part) }
+        else { Tones.edge() }
+        return true
+    }
+
+    func topLevel() -> Bool {
+        guard isReading else { return false }
+        if let popupID { session.perform(.dismissPopup, on: popupID) }
+        else if let first = readingOrder.children(of: nil).first { focus(first) }
+        else { Tones.edge() }
+        return true
+    }
+
+    func menuBar() -> Bool {
+        guard isReading else { return false }
+        if let popupID {
+            session.perform(.dismissPopup, on: popupID)
+            return true
+        }
+        guard let bar = activeItems.first(where: { $0.role == .menuBar }),
+              let first = readingOrder.children(of: bar.id).first else {
+            if dialogID != nil { Tones.edge(); return true }
+            return false   // macOS's own menu bar may sit outside the captured window.
+        }
+        if readingOrder.ancestor(of: currentID, matching: { $0.id == bar.id }) != nil {
+            if let returned = readingOrder.item(menuReturn) { focus(returned) }
+            else { focusRoot() }
+            menuReturn = nil
+        } else {
+            menuReturn = currentID
+            focus(first)
+        }
+        return true
+    }
+
+    func reviewTextItem() -> (id: UInt64, text: String?)? {
+        guard isReading else { return nil }
+        guard let current else { return (0, nil) }
+        let item = withReadName(current)
+        switch item.role {
+        case .editableText, .searchField:
+            if case .text(let text) = item.value, !text.isEmpty { return (item.id, text) }
+        case .staticText, .label, .heading, .textFrame, .document, .terminal:
+            if case .text(let text) = item.value, !text.isEmpty { return (item.id, text) }
+            let label = Speech.withoutIconGlyphs(item.label)
+            if !label.isEmpty { return (item.id, label) }
+        default: break
+        }
+        return (item.id, nil)
+    }
+
+    func findText(_ query: String, forward: Bool) -> Bool {
+        guard isReading else { return false }
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return true }
+        let matches = activeItems.filter { node in
+            let item = withReadName(node)
+            let value = Self.details(of: item).value ?? ""
+            return [Speech.withoutIconGlyphs(item.label), value].contains {
+                $0.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            }
+        }
+        if let item = readingOrder.next(in: matches, from: currentID, forward: forward, wrap: true) { focus(item) }
+        else { Speech.speakMessage(String(localized: "text not found", comment: "A search had no matches")) }
         return true
     }
 
@@ -361,18 +464,20 @@ package final class LiveScreenNavigation {
 
     func find(recognizedRoles wanted: Set<Role>, forward: Bool, kind: String) -> Bool {
         guard isReading, !wanted.isEmpty else { return false }
-        let available = activeItems
-        let at = available.firstIndex { $0.id == currentID }
-        let candidates = forward ? Array(available.dropFirst((at ?? -1) + 1)) : Array(available.prefix(at ?? available.count).reversed())
-        if let item = candidates.first(where: {
+        let candidates = activeItems.filter {
             wanted.contains($0.role) || ($0.role == .image && $0.observation.visualCandidateRole.map(wanted.contains) == true)
-        }) { focus(item) }
+        }
+        if let item = readingOrder.next(in: candidates, from: currentID, forward: forward) { focus(item) }
         else { Speech.speakMessage(String(localized: "no more \(kind)", comment: "No more recognised items of this role in the window")) }
         return true
     }
 
     package func interact() -> Bool {
-        guard isReading, let current else { return false }
+        guard isReading else { return false }
+        guard let current else {
+            if let first = readingOrder.children(of: nil).first { focus(first) } else { Tones.edge() }
+            return true
+        }
         switch current.role {
         case .slider where current.canActivate && current.state.isEnabled != false:
             adjustingID = current.id
@@ -380,7 +485,7 @@ package final class LiveScreenNavigation {
         case .editableText, .searchField, .comboBox, .popUpButton, .menuButton, .dropDownList:
             return activate()
         default:
-            if let first = activeItems.first(where: { $0.parentID == current.id }) { focus(first) }
+            if let first = readingOrder.children(of: current.id).first { focus(first) }
             else { Tones.edge() }
         }
         return true
@@ -396,13 +501,27 @@ package final class LiveScreenNavigation {
         }
         if let popupID { session.perform(.dismissPopup, on: popupID); return true }
         guard isReading else { return false }
-        if let parent = current?.parentID, let item = nodes.first(where: { $0.id == parent }) { focus(item) }
+        if let current, let parent = readingOrder.parent(of: current.id) { focus(parent) }
+        else if !atRoot { focusRoot() }
         else { Tones.edge() }
         return true
     }
 
+    private func focusRoot() {
+        atRoot = true
+        currentID = nil
+        if let dialog = nodes.first(where: { $0.id == dialogID }) { report(dialog) }
+        else { speak([String(localized: "top level", comment: "Spoken message")]) }
+        Braille.refreshSoon()
+    }
+
     package func reportCurrent() -> Bool {
-        guard isReading, let current else { return false }
+        guard isReading else { return false }
+        guard let current else {
+            if let dialog = nodes.first(where: { $0.id == dialogID }) { report(dialog) }
+            else { speak([String(localized: "top level", comment: "Spoken message")]) }
+            return true
+        }
         report(current)
         if !usesApplicationKeyboard { session.scheduleTooltip(for: current.id) }
         return true
@@ -489,18 +608,19 @@ package final class LiveScreenNavigation {
 
     package func toFocus() -> Bool {
         guard isReading else { return false }
-        let items = activeItems
-        guard let focused = Self.focusedChoice(in: items) ?? items.first(where: { $0.state.isFocused == true }) else {
-            currentID = nil
-            return false
+        let focused = activeItems.filter { $0.state.isFocused == true }
+        if let choice = Self.focusedChoice(in: activeItems) { focus(choice) }
+        else if focused.count == 1, let item = focused.first { focus(item) }
+        else {
+            session.refreshApplicationFocus(reason: .query)
         }
-        focus(focused)
         return true
     }
 
     package func activate(expectedID: UInt64? = nil) -> Bool {
         if session.isCurrentWindow, session.isWaitingForKeyboardChoice { return true }
-        guard isReading, let current else { return false }
+        guard isReading else { return false }
+        guard let current else { Tones.edge(); return true }
         if let expectedID, expectedID != current.id { return true }   // the braille line is still showing the previous item
         if session.refreshRedrawnIcon(current.id) {
             speak([String(localized: "Scanning near current item", comment: "Started a local screen recognition scan")])
@@ -549,7 +669,7 @@ package final class LiveScreenNavigation {
 
     package func readWindow() -> Bool {
         guard isReading else { return false }
-        let text = activeItems.prefix(80).map { Self.words(for: $0).joined(separator: ", ") }.joined(separator: ". ")
+        let text = activeItems.map { Self.words(for: withReadName($0)).joined(separator: ", ") }.joined(separator: ". ")
         Speech.asSource("live screen recognition") { Speech.speakPrivate(text) }
         return true
     }
@@ -737,17 +857,23 @@ package final class LiveScreenNavigation {
         if key == "tab", !isReading, session.isCurrentWindow { return .applicationKey }
         guard ["tab", "space", "enter", "numpadEnter", "leftArrow", "downArrow", "rightArrow", "upArrow", "home", "end", "escape"].contains(key),
               isReading else { return nil }
-        // Text-mode checklists can use Tab to leave the list and Enter to submit the form.
+        // Let a text-mode checklist use its own Tab and Return if its footer is unavailable to the reader.
         if current?.observation.keyboardChoiceUsesSpace == true,
-           key == "tab" || key == "enter" || key == "numpadEnter" { return nil }
-        if key == "tab" { return tabStops.isEmpty && popupID == nil ? .applicationKey : .nextTabStop(gesture.modifiers.isEmpty) }
+           key == "tab" || key == "enter" || key == "numpadEnter",
+           dialogID == nil || activeItems.lazy.filter({ $0.role == .button && Self.isTabStop($0) }).prefix(2).count < 2 {
+            return nil
+        }
+        if key == "tab" {
+            return tabStops.isEmpty && popupID == nil && dialogID == nil ? .applicationKey : .nextTabStop(gesture.modifiers.isEmpty)
+        }
         if key == "space", gesture.modifiers == .shift, let current, Self.isTabStop(current), extensionSupport(for: current) != .unavailable {
             return gesture.isRepeat ? .held : .extendSelection(current.id)
         }
         guard gesture.modifiers.isEmpty else { return nil }
         switch key {
         case "space", "enter", "numpadEnter":
-            guard let current, Self.handlesActivationKey(for: current) else { return nil }
+            // The reading cursor can be on text while the application's keyboard focus is on a button.
+            guard let current, Self.handlesActivationKey(for: current) else { return .held }
             return gesture.isRepeat ? .held : .activation(current.id)
         case "leftArrow", "downArrow", "rightArrow", "upArrow":
             if let adjustingID { return .adjust(key == "rightArrow" || key == "upArrow", target: adjustingID) }
@@ -797,8 +923,9 @@ package final class LiveScreenNavigation {
                     move(in: stops, forward: gesture.modifiers.isEmpty, wrap: true)
                     return
                 }
-                guard popupID == nil else { return }
-                setApplicationKeyboard(true)
+                guard popupID == nil, dialogID == nil else { return }
+                session.sendApplicationKey(gesture, transient: true)
+                return
             }
             session.sendApplicationKey(gesture)
         case .stop: _ = stopInteracting()
@@ -815,7 +942,7 @@ package final class LiveScreenNavigation {
         return activeItems.filter { $0.role == .radioButton && $0.parentID == group && Self.isTabStop($0) }
     }
 
-    private static func isTabStop(_ item: LiveScreenNode) -> Bool {
+    package static func isTabStop(_ item: LiveScreenNode) -> Bool {
         (item.canActivate || (item.role == .image && item.observation.visualCandidateRole == .button &&
                                 item.observation.allowsVisualVerification)) &&
             item.state.isEnabled != false && item.role != .passwordEdit
@@ -836,7 +963,11 @@ package final class LiveScreenNavigation {
     }
 
     package func brailleItem() -> (id: UInt64, words: [String], role: Role)? {
-        guard isReading, let current else { return nil }
+        guard isReading else { return nil }
+        guard let current else {
+            if let dialog = nodes.first(where: { $0.id == dialogID }) { return (0, Self.words(for: dialog), .dialog) }
+            return (0, [String(localized: "top level", comment: "Spoken message")], .window)
+        }
         let displayed = withReadName(current)
         return (current.id, Self.words(for: displayed), displayed.role)
     }

@@ -158,11 +158,15 @@ open class ScriptableObject {
     }
 
     public func script(for gesture: KeyboardGesture) -> Script? {
+        script(for: gesture, matching: { _ in true })
+    }
+
+    func script(for gesture: KeyboardGesture, matching accepts: (Script) -> Bool) -> Script? {
         // The candidates under the lock; whether each is available, outside it (a check may be slow: E6 audit).
         lock.lock()
         let candidates = gesture.identifiers.flatMap { id in (gestureMap[id] ?? []).compactMap { scripts[$0] } }
         lock.unlock()
-        return candidates.first { $0.isAvailableNow }
+        return candidates.first { accepts($0) && $0.isAvailableNow }
     }
     public func script(named name: String) -> Script? { lock.lock(); defer { lock.unlock() }; return scripts[name] }
     /// Every script declared here, bound or not (the keyboard commands editor).
