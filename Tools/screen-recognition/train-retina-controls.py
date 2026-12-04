@@ -56,6 +56,7 @@ class Screen:
     family: str
     dense: bool
     marks: list[Mark]
+    native_tile: bool = False
 
 
 class DataCatalog:
@@ -80,7 +81,7 @@ class DataCatalog:
         self.pixel_digests[path] = digest
 
 
-def capture_training(manifest, heldout_families):
+def capture_training(manifest, heldout_families, *, native_tiles=False):
     for capture in rows(manifest)["captures"]:
         family = capture["family"]
         if family.casefold() in heldout_families:
@@ -89,9 +90,16 @@ def capture_training(manifest, heldout_families):
         with path.open("rb") as file:
             if hashlib.file_digest(file, "sha256").hexdigest() != capture["sha256"]:
                 raise ValueError(f"{path}: training capture bytes changed")
-        # The source annotates selected targets only. Roles are useful here while interactivity remains unknown.
-        marks = [Mark(item["role"], tuple(item["bounds"])) for item in capture["targets"]]
-        yield Screen(path, family, False, marks)
+        # Unannotated pixels stay unknown. Positive interaction evidence requires a recorded action receipt.
+        marks = []
+        for item in capture["targets"]:
+            if item["role"] not in ROLES:
+                continue
+            evidence = 0.0 if item.get("disabled") else 1.0 if item.get("interactionObserved") is True else None
+            marks.append(Mark(item["role"], tuple(item["bounds"]), item.get("checked"), evidence))
+        marks += [Mark("", tuple(region)) for region in capture.get("exclusions", [])]
+        if marks:
+            yield Screen(path, family, False, marks, native_tile=native_tiles)
 
 
 def rows(path):
@@ -243,7 +251,7 @@ def prepare(screens, split, catalog, *, quick=False):
                     variants.append(((0, 0, min(image.width, 3 * k), min(image.height, 2 * k)), 1.3))
             else:
                 small = [mark for mark in screen.marks if mark.role in ROLES and max(mark.box[2:]) < 115]
-                candidates = rng.sample(small, min(2, len(small)))
+                candidates = rng.sample(small, min(1 if screen.native_tile else 2, len(small)))
                 for index, mark in enumerate(candidates):
                     side = (184, 336, 540)[(stats[screen.family] + index) % 3]
                     variants.append((crop_at(image, mark, side, rng), rng.choice((0.72, 0.91, 1.2, 1.65))))
@@ -508,9 +516,13 @@ def collect(args, catalog):
     train += list(transitions(args.qt, "train"))
     if args.icon_training:
         train += list(capture_training(args.icon_training, heldout_families))
+    if args.desktop_supplement:
+        train += list(capture_training(args.desktop_supplement, heldout_families, native_tiles=True))
     validation = [screen for directory, family, limit in DENSE_SELECTION
                   for screen in annotations(args.lab, directory, family, limit=limit, dense=True)]
     validation += list(transitions(args.ttk, "validation"))
+    if args.desktop_selection:
+        validation += list(capture_training(args.desktop_selection, heldout_families, native_tiles=True))
     if {screen.family for screen in train} & {screen.family for screen in validation}:
         raise ValueError("training and checkpoint selection must use different toolkit families")
     return train, validation
@@ -529,6 +541,8 @@ def main():
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--icon-training", type=Path)
+    parser.add_argument("--desktop-supplement", type=Path, help="manifest of annotated native-resolution desktop tiles")
+    parser.add_argument("--desktop-selection", type=Path, help="manifest of app-disjoint selection tiles")
     parser.add_argument("--wide", action="store_true", help="use denser feature extraction and balanced desktop training")
     parser.add_argument("--bootstrap", type=Path, help="warm-start from the shipped .mlpackage with its exact proposal graph")
     args = parser.parse_args()
@@ -536,6 +550,8 @@ def main():
         parser.error("bootstrap uses the shipped architecture and cannot be combined with --resume or --wide")
     if args.epochs < 1 or args.batch < 1:
         parser.error("epochs and batch size must be positive")
+    if args.desktop_selection and not args.desktop_supplement:
+        parser.error("provide the desktop training manifest with the desktop selection data")
     if args.bootstrap:
         GRID = 64
     args.output.mkdir(parents=True, exist_ok=False)
@@ -554,6 +570,7 @@ def main():
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
     if args.wide or args.bootstrap:
         weights = {"Generated panels": 0.9, "AppKit fixture": 0.9, "Qt6": 0.70, "qt6": 0.65}
+        weights.update({screen.family: 3.2 for screen in train_screens if screen.native_tile})
         sampler = WeightedRandomSampler([weights.get(family, 2.0) for family in train_composition], len(training))
         train_batches = DataLoader(training, batch_size=args.batch, sampler=sampler)
     else:
@@ -570,6 +587,9 @@ def main():
         model.load_state_dict(torch.load(args.resume, map_location="cpu", weights_only=True))
     print(f"{sum(parameter.numel() for parameter in model.parameters())} parameters on {device}", flush=True)
     learning_rate = 0.00012 if args.bootstrap else 0.00065 if args.resume else 0.0016
+    if args.bootstrap and args.desktop_supplement:
+        learning_rate = 0.00009
+    balanced = args.wide or args.desktop_supplement is not None
     optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=0.001)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, args.epochs, eta_min=learning_rate / 16)
     weights_path = args.output / "weights.pt"
@@ -583,7 +603,7 @@ def main():
             optimizer.zero_grad(set_to_none=True)
             normalised = image / 255
             outputs = model(normalised)
-            result = objective(outputs, targets, args.wide)
+            result = objective(outputs, targets, balanced)
             if teacher is not None:
                 with torch.no_grad():
                     reference = teacher(normalised)
@@ -591,7 +611,7 @@ def main():
             result.backward()
             optimizer.step()
             losses.append(result.detach())
-        valid, attributes = validate(model, validation_batches, device, args.wide)
+        valid, attributes = validate(model, validation_batches, device, balanced)
         scheduler.step()
         print(f"{epoch + 1}: {torch.stack(losses).mean().item():.4f} training, {valid:.4f} selection, "
               f"attributes {attributes}, {time.monotonic() - started:.1f}s", flush=True)

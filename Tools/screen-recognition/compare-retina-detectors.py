@@ -113,6 +113,45 @@ def fused_exclusions(rows, frames, module):
     return results
 
 
+def toolbar_supplement(baseline, candidate, proposals, frames, module):
+    """Replay an additive, read-only specialist restricted to the baseline's recognised toolbars."""
+    results = []
+    for frame in frames:
+        name = frame["name"]
+        original = baseline[name]
+        variant = candidate[name]
+        sx, sy = module.geometry(frame, original)
+        module.geometry(frame, variant)
+        module.geometry(frame, proposals[name])
+        observed = original["observations"]
+        toolbars = [module.pixel_box(item, 1, 1) for item in observed if item["role"] == "toolBar"]
+        existing = [module.pixel_box(item, 1, 1) for item in observed if item.get("visualCandidateRole") or item.get("hasHitRect")]
+        buttons = [item for item in proposals[name]["observations"] if item["role"] == "button" and item.get("confidence", 0) >= 0.35]
+        extra = []
+        for item in variant["observations"]:
+            if (item["role"] != "image" or item.get("visualCandidateRole") != "button"
+                    or item.get("hasHitRect") is not False or not item.get("parentKey")):
+                continue
+            region = module.pixel_box(item, 1, 1)
+            if min(region[2:]) < 7 or max(region[2:]) > 60 or not any(module.contains_center(bar, region) for bar in toolbars):
+                continue
+            if any(module.contains_center(box, region) or module.iou(box, region) >= 0.3 for box in existing):
+                continue
+            scores = [proposal["confidence"] for proposal in buttons if module.iou(module.pixel_box(proposal, 1, 1), region) >= 0.2]
+            if scores:
+                extra.append((max(scores), item))
+        extras = [item for _, item in sorted(extra, key=lambda pair: -pair[0])[:2]]
+        augmented = {**original, "observations": [*observed, *extras]}
+        scored = module.frame_score(frame, augmented, 0.35, False)
+        reference = module.frame_score(frame, original, 0.35, False)
+        excluded = sum(any(module.contains_center(box, module.pixel_box(item, sx, sy)) for box in frame["exclusions"])
+                       for item in extras)
+        results.append({"fixture": name, "variant": frame["variant"], "targets": scored["totals"]["hint"],
+                        "previousHints": reference["matched"]["hint"], "specialistHints": scored["matched"]["hint"],
+                        "extraHints": len(extras), "addedExcludedHints": excluded})
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixtures", type=Path)
@@ -120,6 +159,7 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--fused", nargs=2, type=Path, metavar=("BASELINE", "CANDIDATE"))
+    parser.add_argument("--toolbar-supplement", action="store_true", help="test a read-only candidate restricted to known toolbars")
     args = parser.parse_args()
     frames = read(args.fixtures / "targets.json")
     module = benchmark()
@@ -130,7 +170,10 @@ def main():
     merged = union(baseline, candidate, frames, module, threshold=0.50)
     results = {"baseline": report(baseline, frames, module), "candidate": report(candidate, frames, module),
                "supplementAt0.50": report(merged, frames, module)}
+    if args.toolbar_supplement and not args.fused:
+        parser.error("the toolbar supplement needs the two fused replay files")
     if args.fused:
+        fused = []
         for label, path in zip(("baseline", "candidate"), args.fused):
             rows = replays(path)
             if rows.keys() != names:
@@ -140,6 +183,17 @@ def main():
             hints = sum(len(frame["hints"]) for frame in exclusions.values())
             hits = sum(len(frame["hitRegions"]) for frame in exclusions.values())
             print(f"{label} fused reviewed exclusion regions: {hints} read-only hints, {hits} hit regions")
+            fused.append(rows)
+        if args.toolbar_supplement:
+            replay = toolbar_supplement(fused[0], fused[1], candidate, frames, module)
+            results["toolbarSupplement"] = replay
+            for mode in ("full", "crop"):
+                selected = [item for item in replay if item["variant"] == mode]
+                if selected:
+                    before, after, extra, excluded = (sum(item[metric] for item in selected) for metric in
+                                                       ("previousHints", "specialistHints", "extraHints", "addedExcludedHints"))
+                    print(f"Read-only toolbar supplement {mode}: {before} to {after} matched hints from {extra} additions, "
+                          f"{excluded} in exclusions")
     args.output.write_text(json.dumps(results, indent=2) + "\n")
     for label in ("baseline", "candidate", "supplementAt0.50"):
         scores = results[label]
