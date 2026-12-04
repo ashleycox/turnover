@@ -116,7 +116,7 @@ func liveScreenActionConfirmationTests() {
         let caption = LiveScreenDetection.TextLine("45", CGRect(x: thumbX - 6, y: 50, width: 12, height: 10))
         let strayNumber = LiveScreenDetection.TextLine("90", CGRect(x: 428, y: 50, width: 12, height: 10))
 
-        func canvas(withThumb: Bool) -> CGImage? {
+        func canvas(withThumb: Bool, crossesPanel: Bool = false) -> CGImage? {
             guard let context = CGContext(data: nil, width: Int(frame.width), height: Int(frame.height),
                                           bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
@@ -124,6 +124,10 @@ func liveScreenActionConfirmationTests() {
             context.scaleBy(x: 1, y: -1)
             context.setFillColor(gray: 0.96, alpha: 1)
             context.fill(frame)
+            if crossesPanel {
+                context.setFillColor(gray: 0.71, alpha: 1)
+                context.fill(CGRect(x: 0, y: frame.minY, width: 190, height: frame.height))
+            }
             context.setFillColor(red: 0.20, green: 0.50, blue: 0.89, alpha: 1)
             context.fill(CGRect(x: 60, y: sliderY - 2, width: thumbX - 60, height: 4))
             context.setFillColor(gray: 0.84, alpha: 1)
@@ -152,6 +156,10 @@ func liveScreenActionConfirmationTests() {
         }
         let rail = LiveScreenDetection.classify(lines: [caption], contours: [], pixels: canvas(withThumb: false), frame: frame)
         check(!rail.contains { $0.role == .slider }, "two adjoining color fills alone do not make an adjustable slider")
+        let decoration = LiveScreenDetection.classify(lines: [], contours: [],
+                                                      pixels: canvas(withThumb: true, crossesPanel: true), frame: frame)
+        check(!decoration.contains { $0.role == .slider && $0.hitRect != nil },
+              "an unexplained rail that crosses onto another surface does not get a drag target")
     }
 
 }

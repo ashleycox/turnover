@@ -3,9 +3,9 @@ import CoreGraphics
 import Foundation
 
 nonisolated package enum LiveScreenInspection {
-    package static func nearby(_ target: CGRect, in frame: CGRect) -> CGRect? {
+    package static func nearby(_ target: CGRect, in frame: CGRect, includingIconContext: Bool = false) -> CGRect? {
         guard !target.isEmpty, frame.intersects(target) else { return nil }
-        let width = min(frame.width, 310), height = min(frame.height, 192)
+        let width = min(frame.width, 310), height = min(frame.height, includingIconContext ? 260 : 192)
         let x = min(max(target.midX - width / 2, frame.minX), frame.maxX - width)
         let y = min(max(target.midY - height / 2, frame.minY), frame.maxY - height)
         return CGRect(x: x, y: y, width: width, height: height)

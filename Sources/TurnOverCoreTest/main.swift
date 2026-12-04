@@ -44,6 +44,7 @@ if let folder = opt("--live-screen-fixtures") {
         let height: Double
         let frameSource: String?
         let knownAreas: [[Double]]?
+        let popupAnchor: [Double]?
     }
     Task { @MainActor in
         do {
@@ -103,7 +104,12 @@ if let folder = opt("--live-screen-fixtures") {
                     continue
                 }
                 let accurate = args.contains("--with-accurate-detail")
+                let anchor: CGRect? = fixture.popupAnchor.flatMap { points in
+                    guard points.count == 4, points.allSatisfy(\.isFinite), points[2] > 0, points[3] > 0 else { return nil }
+                    return CGRect(x: points[0], y: points[1], width: points[2], height: points[3])
+                }
                 let detection = await LiveScreenDetection.detectProfiled(image, frame: frame,
+                                                                          popupAnchor: anchor,
                                                                           includeDetail: accurate || args.contains("--with-detail"),
                                                                           accurateDetail: accurate, detector: detector)
                 let elapsed = started.duration(to: .now).components
@@ -119,6 +125,7 @@ if let folder = opt("--live-screen-fixtures") {
                     if let enabled = item.state.isEnabled { report["enabled"] = enabled }
                     if let selected = item.state.isSelected { report["selected"] = selected }
                     if let focused = item.state.isFocused { report["focused"] = focused }
+                    if let expanded = item.state.isExpanded { report["expanded"] = expanded }
                     if let index = item.keyboardChoiceIndex {
                         report["keyboardChoiceIndex"] = index
                         report["keyboardActivation"] = item.keyboardChoiceUsesSpace ? "space" : "enter"

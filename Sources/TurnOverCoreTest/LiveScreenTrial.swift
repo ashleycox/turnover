@@ -183,20 +183,21 @@ final class LiveScreenTrial {
         func candidate(_ name: String) -> LiveScreenNode? {
             guard let box = boxes[name] else { return nil }
             return session.nodes.first { node in
+                // A toolbar neighbour can be readable from layout alone. The trial needs a glyph
+                // that is eligible to request hover evidence, with no pre-established hit target.
                 guard node.role == .image, node.observation.visualCandidateRole == .button,
-                      node.observation.hitRect == nil, !node.canActivate else { return false }
+                      node.observation.allowsVisualVerification, node.observation.hitRect == nil,
+                      !node.canActivate else { return false }
                 let center = CGPoint(x: node.bounds.midX, y: node.bounds.midY)
                 return box.contains(center)
             }
         }
         let actions = boxes.keys.filter { $0 != "Decoration" && $0 != "Isolated Search" }.sorted()
         func availableAction() -> (String, LiveScreenNode)? {
-            for name in actions {
-                if let node = candidate(name) { return (name, node) }
-            }
-            return nil
+            let eligible = actions.compactMap { name in candidate(name).map { (name, $0) } }
+            return eligible.first { $0.1.observation.hasIndependentShapeEvidence } ?? eligible.first
         }
-        try await until("Read-only candidates for a toolbar control and matching decoration") {
+        try await until("Hover-eligible read-only candidates for a toolbar control and matching decoration") {
             availableAction() != nil && candidate("Decoration") != nil
         }
         guard let (name, control) = availableAction() else { throw Failure("The toolbar candidate disappeared.") }
@@ -225,6 +226,7 @@ final class LiveScreenTrial {
 
     private func checkGlyphPress(_ name: String, at control: LiveScreenNode) async throws {
         try focus(control)
+        print("Verifying the \(name) glyph.")
         let beforeAction = try ledger().events.last?.sequence ?? 0
         _ = navigation.activate()
         _ = navigation.activate()
@@ -608,7 +610,11 @@ final class LiveScreenTrial {
     private func primaryState() throws -> Ledger.Window.State { try primaryWindow().state }
 
     private func summary() -> String {
-        session.nodes.prefix(24).map { "\($0.label) (\($0.role.rawValue))" }.joined(separator: ", ")
+        session.nodes.prefix(24).map { item in
+            let description = "\(item.label) (\(item.role.rawValue))"
+            guard item.observation.visualCandidateRole != nil else { return description }
+            return description + (item.observation.allowsVisualVerification ? " hover eligible" : " read-only hint")
+        }.joined(separator: ", ")
     }
 
     private func timing(_ description: String, since start: ContinuousClock.Instant) {

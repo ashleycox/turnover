@@ -4,6 +4,45 @@ import Foundation
 import TurnOverCore
 
 func liveScreenModelTests() {
+    test("live screen capture: native toolbar detail fits within the UHD buffer budget") {
+        expect(LiveScreenPixelTransform.captureSize(for: CGSize(width: 1728, height: 1000), scale: 2),
+               CGSize(width: 3456, height: 2000))
+        expect(LiveScreenPixelTransform.captureSize(for: CGSize(width: 1288, height: 716), scale: 2),
+               CGSize(width: 2576, height: 1432))
+        expect(LiveScreenPixelTransform.captureSize(for: CGSize(width: 180, height: 126), scale: 2),
+               CGSize(width: 360, height: 252))
+        expect(LiveScreenPixelTransform.captureSize(for: CGSize(width: 3000, height: 3000), scale: 2),
+               CGSize(width: 2880, height: 2880))
+        expect(LiveScreenPixelTransform.captureSize(for: CGSize(width: 3500, height: 700), scale: 2).width, 4096)
+    }
+
+    test("live screen capture: broad transparent padding is distinct from rounded corners and black artwork") {
+        let bounds = CGRect(x: 0, y: 0, width: 128, height: 128)
+        func image(_ paint: (CGContext) -> Void) -> CGImage? {
+            guard let context = CGContext(data: nil, width: 128, height: 128, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            paint(context)
+            return context.makeImage()
+        }
+        let padded = image { context in
+            context.setFillColor(gray: 0.8, alpha: 1)
+            context.fill(CGRect(x: 0, y: 46, width: 128, height: 82))
+        }
+        let rounded = image { context in
+            context.setFillColor(gray: 0.8, alpha: 1)
+            context.addPath(CGPath(roundedRect: bounds, cornerWidth: 12, cornerHeight: 12, transform: nil))
+            context.fillPath()
+        }
+        let black = image { context in
+            context.setFillColor(gray: 0, alpha: 1)
+            context.fill(bounds)
+        }
+        expect(padded.map(LiveScreenPixelTransform.hasTransparentPadding), true)
+        expect(rounded.map(LiveScreenPixelTransform.hasTransparentPadding), false)
+        expect(black.map(LiveScreenPixelTransform.hasTransparentPadding), false)
+    }
+
     test("live screen tree: a uniquely named control keeps its ID through a viewport resize") {
         let oldFrame = CGRect(x: -500, y: 25, width: 640, height: 400)
         let newFrame = CGRect(x: -730, y: 110, width: 920, height: 630)

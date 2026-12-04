@@ -107,6 +107,8 @@ nonisolated package enum LiveScreenDetection {
         guard !Task.isCancelled else { return Scan() }
         let contourStart = ContinuousClock.now
         var contours: [Contour] = []
+        var smallArrows: [CGRect] = []
+        let pixelsPerPoint = min(CGFloat(image.width) / frame.width, CGFloat(image.height) / frame.height)
         for darkOnLight in [true, false] {
             let request = VNDetectContoursRequest()
             request.maximumImageDimension = maximumDimension
@@ -115,7 +117,8 @@ nonisolated package enum LiveScreenDetection {
             _ = try? handler.perform([request])
             var polarity: [Contour] = []
             for contour in request.results?.first?.topLevelContours ?? [] {
-                collect(contour, frame: frame, depth: 0, into: &polarity)
+                collect(contour, frame: frame, depth: 0, pixelsPerPoint: pixelsPerPoint,
+                        into: &polarity, smallArrows: &smallArrows)
                 if polarity.count >= 500 { break }
             }
             contours.append(contentsOf: polarity)
@@ -124,7 +127,8 @@ nonisolated package enum LiveScreenDetection {
         guard !Task.isCancelled else { return Scan() }
         let classificationStart = ContinuousClock.now
         let observations = classify(lines: lines, contours: contours, pixels: image, frame: frame,
-                                    popupAnchor: popupAnchor, previousToggles: previousToggles, originalText: originalText, proposals: proposals)
+                                    popupAnchor: popupAnchor, previousToggles: previousToggles, originalText: originalText,
+                                    proposals: proposals, smallArrows: smallArrows)
         let layout = findDetail && popupAnchor == nil
             ? LiveScreenDetail.areas(frame: frame, image: image, contours: contours, observations: observations)
             : (regions: [], rows: [])
@@ -185,7 +189,8 @@ nonisolated package enum LiveScreenDetection {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func collect(_ item: VNContour, frame: CGRect, depth: Int, into output: inout [Contour]) {
+    private static func collect(_ item: VNContour, frame: CGRect, depth: Int, pixelsPerPoint: CGFloat,
+                                into output: inout [Contour], smallArrows: inout [CGRect]) {
         guard depth < 8, output.count < 500 else { return }
         let box = item.normalizedPath.boundingBoxOfPath
         let rect = screenRect(box, frame)
@@ -195,8 +200,17 @@ nonisolated package enum LiveScreenDetection {
                 CGPoint(x: (CGFloat(point.x) - box.minX) / box.width, y: (box.maxY - CGFloat(point.y)) / box.height)
             }
             output.append(Contour(rect, shape(points)))
+        } else if smallArrows.count < 128, item.pointCount >= 3, rect.width <= 24, rect.height <= 14,
+                  rect.height * pixelsPerPoint >= 1.85, rect.width * pixelsPerPoint >= 2.9,
+                  (1.2...3).contains(rect.width / rect.height) {
+            // A bitmap arrow is still several captured pixels wide at half-size. Keep it
+            // available to the measured selector outline without treating it as a generic contour.
+            smallArrows.append(rect)
         }
-        for child in item.childContours { collect(child, frame: frame, depth: depth + 1, into: &output) }
+        for child in item.childContours {
+            collect(child, frame: frame, depth: depth + 1, pixelsPerPoint: pixelsPerPoint,
+                    into: &output, smallArrows: &smallArrows)
+        }
     }
 
     private static func shape(_ points: [CGPoint]) -> Contour.Shape {
@@ -243,7 +257,8 @@ nonisolated package enum LiveScreenDetection {
     package static func classify(lines: [TextLine], contours: [Contour], pixels image: CGImage?, frame: CGRect,
                                  popupAnchor: CGRect? = nil, previousToggles: [ToggleReference] = [],
                                  originalText: [TextLine] = [],
-                                 proposals: [LiveScreenControlDetector.Proposal] = []) -> [LiveScreenObservation] {
+                                 proposals: [LiveScreenControlDetector.Proposal] = [],
+                                 smallArrows: [CGRect] = []) -> [LiveScreenObservation] {
         var text = Array(lines.prefix(600))
         text.removeAll { line in
             "oO○◯●0".contains(line.text) && line.text.count == 1 && contours.contains {
@@ -261,13 +276,28 @@ nonisolated package enum LiveScreenDetection {
                 return Contour(box, .rectangle)
             }
         } ?? []
+        let arrowBounds = smallArrows + contours.map(\.rect)
         let contours = distinctContours(contours + enclosures, within: frame, excluding: text)
         var usedText: Set<Int> = []
         var usedShapes: Set<Int> = []
         var result: [LiveScreenObservation] = []
 
+        var occupied: [CGRect] = []
+        if let pixels {
+            for selector in LiveScreenClassicSelectors.closed(in: pixels, frame: frame, arrows: arrowBounds) {
+                let caption = LiveScreenClassicText.read(in: selector.captionBounds, pixels: pixels)
+                    .last { line in line.text.last.map(":：.".contains) == true }
+                let value = LiveScreenClassicText.value(in: selector.valueBounds, focused: selector.isFocused == true, pixels: pixels)
+                let label = caption.map { $0.text.trimmingCharacters(in: .punctuationCharacters.union(.whitespaces)) } ?? ""
+                let evidence = caption.map { selector.bounds.union($0.rect) } ?? selector.bounds
+                result.append(.init(role: .popUpButton, label: label, bounds: selector.bounds, hitRect: selector.hitRect,
+                                    state: .init(isFocused: selector.isFocused), value: value.map { .text($0) },
+                                    evidenceRect: evidence, clickWithoutHover: true))
+                usedText.formUnion(text.indices.filter { evidence.contains(center(text[$0].rect)) })
+                occupied.append(selector.bounds)
+            }
+        }
         if popupAnchor == nil, let pixels, let image {
-            var occupied: [CGRect] = []
             let choices = LiveScreenTextChoices.recognize(lines: text, pixels: pixels, frame: frame, labels: originalText)
                 ?? LiveScreenTextChoices.recover(lines: text, labels: originalText, image: image, pixels: pixels, frame: frame)
             if let choices {
@@ -307,16 +337,26 @@ nonisolated package enum LiveScreenDetection {
                 usedText.insert(index)
                 occupied.append(hit)
             }
-            for index in contours.indices {
-                let rect = contours[index].rect
-                if occupied.contains(where: { $0.insetBy(dx: -3, dy: -3).contains(rect) }) { usedShapes.insert(index) }
+            if !originalText.isEmpty {
+                for choice in LiveScreenFocusedCheckboxes.recover(existing: result, pixels: pixels, image: image, frame: frame) {
+                    guard let hit = choice.hitRect, !occupied.contains(where: { $0.intersects(hit) }) else { continue }
+                    result.append(choice)
+                    occupied.append(hit)
+                    usedText.formUnion(text.indices.filter { choice.bounds.contains(center(text[$0].rect)) })
+                }
             }
         }
+        for index in contours.indices {
+            let rect = contours[index].rect
+            if occupied.contains(where: { $0.insetBy(dx: -3, dy: -3).contains(rect) }) { usedShapes.insert(index) }
+        }
 
-        func appendSlider(_ slider: LiveScreenSlider, bounds: CGRect, labelNear rect: CGRect) {
+        @discardableResult
+        func appendSlider(_ slider: LiveScreenSlider, bounds: CGRect, labelNear rect: CGRect) -> Bool {
             let label = labelBefore(rect, text: text, except: usedText)
             let visibleValue = valueAfter(bounds, text: text, except: usedText)
                 ?? LiveScreenLinearControls.valueAboveThumb(of: slider, lines: text, excluding: usedText)
+            guard label != nil || visibleValue != nil || pixels?.hasSliderBacking(in: bounds) == true else { return false }
             let offset = slider.start.y == slider.end.y
                 ? (slider.thumb.x - slider.start.x) / (slider.end.x - slider.start.x)
                 : (slider.thumb.y - slider.start.y) / (slider.end.y - slider.start.y)
@@ -328,13 +368,54 @@ nonisolated package enum LiveScreenDetection {
                                                 slider: slider, evidenceRect: evidence))
             if let label { usedText.insert(label) }
             if let visibleValue { usedText.insert(visibleValue) }
+            return true
         }
 
-        if let popupAnchor, let menu = popup(in: frame, anchor: popupAnchor, contours: contours, text: text) {
+        if let popupAnchor, let pixels, let panel = LiveScreenClassicSelectors.expanded(below: popupAnchor, in: pixels, frame: frame),
+           !Task.isCancelled {
+            let options = LiveScreenClassicText.readRows(in: panel.contentBounds, selected: panel.selectedBounds, pixels: pixels)
+            if coherentOptions(in: panel.contentBounds, text: options, minimumSpacing: max(4, popupAnchor.height * 0.44)) {
+                if let index = result.firstIndex(where: { $0.role == .popUpButton && $0.bounds.intersects(popupAnchor) }) {
+                    result[index].state.isExpanded = true
+                } else {
+                    // The attached panel can cover the opener's bottom rail. Keep the parent in the
+                    // reading tree while its original hit is unavailable.
+                    result.append(.init(role: .popUpButton, label: "", bounds: popupAnchor, state: .init(isExpanded: true)))
+                }
+                result += collection(panel.contentBounds, items: Array(options.indices), text: options, pixels: pixels,
+                                     isMenu: true, selectedBand: panel.selectedBounds, clickWithoutHover: true)
+                usedText.formUnion(text.indices.filter { panel.bounds.contains(center(text[$0].rect)) })
+                usedShapes.formUnion(contours.indices.filter { panel.bounds.contains(center(contours[$0].rect)) })
+            }
+        }
+        if let popupAnchor, !result.contains(where: { $0.role == .menu }),
+           let menu = popup(in: frame, anchor: popupAnchor, contours: contours, text: text) {
             let items = text.indices.filter { menu.contains(center(text[$0].rect)) }
             if !items.isEmpty {
                 result.append(contentsOf: collection(menu, items: items, text: text, pixels: pixels, isMenu: true))
                 usedText.formUnion(items)
+            }
+        }
+
+        if popupAnchor == nil, let pixels, let image {
+            var attempts = 0
+            for (index, contour) in contours.enumerated() where !usedShapes.contains(index) {
+                guard attempts < 2, !Task.isCancelled else { break }
+                let rect = contour.rect
+                guard contour.shape == .rectangle, rect.height >= 57, rect.width >= 44 else { continue }
+                let contents = text.indices.filter {
+                    !usedText.contains($0) && rect.insetBy(dx: 2, dy: 1).contains(center(text[$0].rect))
+                }
+                guard contents.count == 2,
+                      let recovered = LiveScreenListRows.recoverMissing(between: contents.map { text[$0] }, in: rect,
+                                                                        image: image, frame: frame, pixels: pixels,
+                                                                        attempts: &attempts) else { continue }
+                let rows = text + [recovered]
+                let visible = contents + [text.count]
+                guard list(in: rect, items: visible, text: rows, pixels: pixels) else { continue }
+                result += collection(rect, items: visible, text: rows, pixels: pixels, isMenu: false)
+                usedText.formUnion(contents)
+                usedShapes.formUnion(contours.indices.filter { rect.insetBy(dx: -2, dy: -2).contains(contours[$0].rect) })
             }
         }
 
@@ -357,8 +438,8 @@ nonisolated package enum LiveScreenDetection {
             }
 
             if let (slider, bounds, thumbIndex) = sliderGeometry(contour, contours: contours, pixels: pixels),
-               !result.contains(where: { $0.role == .slider && $0.bounds.intersects(bounds) }) {
-                appendSlider(slider, bounds: bounds, labelNear: rect)
+               !result.contains(where: { $0.role == .slider && $0.bounds.intersects(bounds) }),
+               appendSlider(slider, bounds: bounds, labelNear: rect) {
                 usedShapes.insert(index)
                 if let thumbIndex { usedShapes.insert(thumbIndex) }
                 continue
@@ -408,6 +489,26 @@ nonisolated package enum LiveScreenDetection {
             }
             for (slider, bounds) in pixels.mutedSliders(in: frame, excluding: reserved) {
                 appendSlider(slider, bounds: bounds, labelNear: bounds)
+            }
+        }
+
+        if popupAnchor == nil, let image {
+            for tab in LiveScreenDockTabs.read(in: image, frame: frame, lines: text) {
+                let caption = tab.evidenceRect ?? tab.bounds
+                result.removeAll { item in
+                    // A low-contrast tab recess can resemble an empty-label field. Prefer
+                    // the backed tab relationship when both readings describe the same text.
+                    guard item.role == .editableText, item.label.isEmpty, item.state.isFocused != true,
+                          item.bounds.contains(center(caption)), abs(item.bounds.midY - caption.midY) <= 7,
+                          case .text(let value) = item.value else { return false }
+                    return value.compare(tab.label, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+                }
+                guard !result.contains(where: { item in
+                    item.hitRect?.contains(center(caption)) == true ||
+                        ([.tab, .listItem, .menuItem].contains(item.role) && item.bounds.contains(center(caption)))
+                }) else { continue }
+                result.append(tab)
+                usedText.formUnion(text.indices.filter { caption.contains(center(text[$0].rect)) })
             }
         }
 
@@ -727,11 +828,11 @@ nonisolated package enum LiveScreenDetection {
         return nil
     }
 
-    private static func coherentOptions(in rect: CGRect, text: [TextLine]) -> Bool {
+    private static func coherentOptions(in rect: CGRect, text: [TextLine], minimumSpacing: CGFloat = 10) -> Bool {
         let rows = text.map(\.rect).filter { rect.contains(center($0)) }.sorted { $0.midY < $1.midY }
-        guard let first = rows.first, rows.count >= 2 else { return false }
+        guard minimumSpacing <= 50, let first = rows.first, rows.count >= 2 else { return false }
         return rows.allSatisfy { abs($0.minX - first.minX) <= 16 }
-            && zip(rows, rows.dropFirst()).allSatisfy { (10...50).contains($1.midY - $0.midY) }
+            && zip(rows, rows.dropFirst()).allSatisfy { (minimumSpacing...50).contains($1.midY - $0.midY) }
     }
 
     private static func list(in rect: CGRect, items: [Int], text: [TextLine], pixels: LiveScreenPixels) -> Bool {
@@ -753,7 +854,7 @@ nonisolated package enum LiveScreenDetection {
     }
 
     private static func collection(_ rect: CGRect, items: [Int], text: [TextLine], pixels: LiveScreenPixels?,
-                                   isMenu: Bool) -> [LiveScreenObservation] {
+                                   isMenu: Bool, selectedBand: CGRect? = nil, clickWithoutHover: Bool = false) -> [LiveScreenObservation] {
         let role: Role = isMenu ? .menu : .list
         let key = "\(role.rawValue)-\(Int(rect.minX.rounded())),\(Int(rect.minY.rounded()))"
         let rows = items.sorted { text[$0].rect.midY < text[$1].rect.midY }
@@ -768,12 +869,14 @@ nonisolated package enum LiveScreenDetection {
             guard bounds.height > 1, bounds.contains(center(line.rect)) else { continue }
             let hit = line.rect.intersection(bounds.insetBy(dx: 1, dy: 1))
             guard hit.width >= 4, hit.height >= 3 else { continue }
-            let highlighted = pixels?.highlight(in: rect, at: line.rect.midY, rowHeight: bounds.height) == true
+            let selected = selectedBand.map { $0.contains(center(line.rect)) }
+            let highlighted = selected ?? (pixels?.highlight(in: rect, at: line.rect.midY, rowHeight: bounds.height) == true)
             if highlighted { highlightedRows += 1 }
-            let state = isMenu ? LiveScreenState(isFocused: highlighted ? true : nil)
+            let state = isMenu ? LiveScreenState(isSelected: selected, isFocused: highlighted ? true : nil)
                 : LiveScreenState(isSelected: highlighted ? true : nil)
             result.append(LiveScreenObservation(role: isMenu ? .menuItem : .listItem, label: line.text, bounds: bounds,
-                                                hitRect: hit, state: state, parentKey: key))
+                                                hitRect: hit, state: state, parentKey: key,
+                                                clickWithoutHover: clickWithoutHover))
         }
         if !isMenu, highlightedRows >= 2 { result[0].multiSelect = true }
         return result

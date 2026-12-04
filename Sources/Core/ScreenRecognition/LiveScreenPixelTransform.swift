@@ -61,6 +61,49 @@ nonisolated package struct LiveScreenPixelTransform: Sendable {
         return value as? CGRect
     }
 
+    /// Preserve the backing pixels needed by small controls while bounding each
+    /// live buffer to approximately the pixel area of a UHD video frame.
+    package static func captureSize(for points: CGSize, scale: CGFloat) -> CGSize {
+        guard valid(CGRect(origin: .zero, size: points)), scale.isFinite, scale > 0 else {
+            return CGSize(width: 1, height: 1)
+        }
+        let ratio = min(scale, 4096 / max(points.width, points.height),
+                        sqrt((3840.0 * 2160.0) / (points.width * points.height)))
+        return CGSize(width: max(1, (points.width * ratio).rounded(.down)),
+                      height: max(1, (points.height * ratio).rounded(.down)))
+    }
+
+    /// A broad clear strip next to a solid pane can indicate that ScreenCaptureKit
+    /// fitted another window into the requested surface. Ignore clear corners.
+    package static func hasTransparentPadding(in image: CGImage) -> Bool {
+        guard [.first, .last, .premultipliedFirst, .premultipliedLast].contains(image.alphaInfo) else { return false }
+        let side = 8
+        var mask = [UInt8](repeating: 0, count: side * side * 4)
+        let rendered = mask.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: side, height: side,
+                                          bitsPerComponent: 8, bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                                              | CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
+            context.interpolationQuality = .medium
+            context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        guard rendered else { return false }
+        for horizontal in [true, false] {
+            func stripe(_ index: Int) -> [UInt8] {
+                (1..<(side - 1)).map { offset in
+                    let pixel = horizontal ? index * side + offset : offset * side + index
+                    return mask[pixel * 4 + 3]
+                }
+            }
+            if [0, 1].allSatisfy({ stripe($0).allSatisfy { $0 < 12 } }),
+               [4, 5].allSatisfy({ stripe($0).filter { $0 >= 230 }.count >= 5 }) { return true }
+            if [6, 7].allSatisfy({ stripe($0).allSatisfy { $0 < 12 } }),
+               [2, 3].allSatisfy({ stripe($0).filter { $0 >= 230 }.count >= 5 }) { return true }
+        }
+        return false
+    }
+
     private static func map(_ rect: CGRect, from source: CGRect, to destination: CGRect) -> CGRect {
         let sx = destination.width / source.width, sy = destination.height / source.height
         return CGRect(x: destination.minX + (rect.minX - source.minX) * sx,

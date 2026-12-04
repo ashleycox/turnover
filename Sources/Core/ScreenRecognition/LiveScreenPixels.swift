@@ -274,6 +274,29 @@ nonisolated struct LiveScreenPixels {
         return (CGPoint(x: left, y: y), CGPoint(x: right, y: y))
     }
 
+    /// Without a caption or visible value, a rail needs a continuous control surface.
+    /// ReactOS 0.4.16’s live installer (4 Dec 2026) has textured wallpaper lines crossing its dialog.
+    func hasSliderBacking(in bounds: CGRect) -> Bool {
+        let horizontal = bounds.width >= bounds.height
+        let distance = max(2, min(bounds.width, bounds.height) * 0.18)
+        let positions: [CGFloat] = [0.04, 0.15, 0.30, 0.42, 0.58, 0.70, 0.85, 0.96]
+        func samples(onFarSide far: Bool) -> [Colour]? {
+            let cross = if horizontal { far ? bounds.maxY + distance : bounds.minY - distance }
+                else { far ? bounds.maxX + distance : bounds.minX - distance }
+            let samples = positions.compactMap { fraction in
+                let point = horizontal ? CGPoint(x: bounds.minX + bounds.width * fraction, y: cross)
+                    : CGPoint(x: cross, y: bounds.minY + bounds.height * fraction)
+                return colour(at: point)
+            }
+            return samples.count == positions.count ? samples : nil
+        }
+        guard let near = samples(onFarSide: false), let far = samples(onFarSide: true), let backing = near.first else { return false }
+        return [near, far].allSatisfy { side in
+            side.last.map { $0.distance(to: backing) <= 0.13 } == true &&
+                side.lazy.filter { $0.distance(to: backing) <= 0.13 }.prefix(6).count == 6
+        }
+    }
+
     /// A checkbox needs a visible tick or a blank interior. A radio button needs a contrasting dot or a blank interior.
     /// A filled but otherwise ambiguous shape is left as unknown.
     func checked(in rect: CGRect, round: Bool) -> Bool? {

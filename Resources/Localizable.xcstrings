@@ -15841,6 +15841,9 @@
         }
       }
     },
+    "No tooltip could be read" : {
+      "comment" : "Spoken after checking the current icon for a tooltip"
+    },
     "No voices for other languages are installed." : {
       "localizations" : {
         "ru" : {
@@ -18885,6 +18888,9 @@
           }
         }
       }
+    },
+    "Read tooltip" : {
+      "comment" : "Reveal and read the app's visible tooltip"
     },
     "Read what is under the mouse pointer as it moves" : {
 

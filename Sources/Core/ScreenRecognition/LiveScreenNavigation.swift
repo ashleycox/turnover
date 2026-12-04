@@ -398,6 +398,20 @@ package final class LiveScreenNavigation {
         }
     }
 
+    private func readTooltip(expectedID id: UInt64) {
+        guard isReading, currentID == id else { return }
+        cancelInspection()
+        let generation = sessionGeneration
+        let session = self.session
+        inspection = Task { [weak self, weak session] in
+            let tooltip = await session?.tooltip(for: id)
+            guard !Task.isCancelled, let self else { return }
+            self.inspection = nil
+            guard self.sessionGeneration == generation, self.isReading, self.currentID == id else { return }
+            self.speak([tooltip ?? String(localized: "No tooltip could be read", comment: "Spoken after checking the current icon for a tooltip")])
+        }
+    }
+
     package func toFocus() -> Bool {
         guard isReading else { return false }
         let items = activeItems
@@ -413,6 +427,10 @@ package final class LiveScreenNavigation {
         if session.isCurrentWindow, session.isWaitingForKeyboardChoice { return true }
         guard isReading, let current else { return false }
         if let expectedID, expectedID != current.id { return true }   // the braille line is still showing the previous item
+        if session.refreshRedrawnIcon(current.id) {
+            speak([String(localized: "Scanning near current item", comment: "Started a local screen recognition scan")])
+            return true
+        }
         guard Self.isTabStop(current) else { Tones.edge(); return true }
         if popupID != nil, !Self.isPopupItem(current) { Tones.edge(); return true }
         if current.isKeyboardChoice {
@@ -499,6 +517,10 @@ package final class LiveScreenNavigation {
             })
         var tools = [inspect, keyboard]
         if popupID == nil, current.role != .passwordEdit, !current.isKeyboardChoice { tools.append(scan) }
+        if popupID == nil, LiveScreenTooltipEvidence.canRead(current.observation) {
+            tools.append(MenuItem(verbatim: String(localized: "Read tooltip", comment: "Reveal and read the app's visible tooltip"),
+                                  .action { [weak self] in self?.readTooltip(expectedID: id) }))
+        }
         if LiveScreenIconLabels.canDescribe(current.observation) {
             tools.append(MenuItem(verbatim: String(localized: "Describe icon", comment: "Asks for an on-device icon description"),
                                   .action { [weak self] in self?.describeCurrentIcon(expectedID: id) }))

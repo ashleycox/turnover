@@ -72,6 +72,21 @@ The full light canvas trial took 107 ms from the fixture changing the checkbox s
 It also exercised the dynamic popup, observed list and radio selection, two slider value types, text editing,
 inspection, resizing and restoration of the reading cursor after switching between two windows.
 
+In the dark canvas, two adjacent selected rows had the same fill and the full-window OCR omitted one caption.
+The scan now rereads the intervening row when both horizontal dividers place it precisely. The fixture recorded
+a single modifier click to extend the selection. TurnOver read both selected rows and then selected one row
+from a cleared list. The original 2× frames replayed both selection states, and an isolated 1× crop recovered
+the omitted caption.
+
+The full dark trial also kept the reading cursor with the app's single Tab and its new text-field focus.
+When a redraw left the resized stream at its previous density, an independent capture verified the same
+checkbox before the test posted one click at its new position. The fixture and TurnOver both observed the
+unchecked state. The hybrid trial verified the resized target in a window that also supplies native AX controls.
+In the native trial, AX reported a 162-point-wide checkbox that included its caption. The cover obscured the
+mark and left the middle of the AX rectangle exposed. The visibility check refused the activation. The fixture
+kept its checkbox state and confirmed that the stored reading item survived switching back to the original window
+with a fresh target identity.
+
 An ARM64 Debian installer ran in a disposable QEMU Cocoa window with no disk or network. A probe linked to the
 production session used normal recognition navigation. Down selected the graphical installer entry, Up
 returned to the initial entry with its original reading ID, and Return opened the text-mode language screen.
@@ -85,10 +100,49 @@ On a FreeDOS QEMU Cocoa window, the scanner recovered all 11 checkbox marks at 3
 live pointer request reached QEMU and activated its normal mouse capture. A checkbox change through that host
 pointer route remains unverified.
 
-The isolated Wine WinMerge Options dialog held foreground through 17 live frames. TurnOver's reading tree
-did not supply the reviewed checkbox at its measured location. An independent query confirmed all seven
-WinMerge checkbox states stayed unchanged. The disposable Blender scene also stayed in Perspective mode
-through the guarded attempt to operate its Projection glyph.
+## Full-window checks on 4 December 2026
+
+On arm64 macOS 27.2.1, a Blender window captured at 3,456 × 2,000 pixels retained the Projection glyph that
+disappeared in the 2,559 × 1,480-pixel stream. TurnOver's projection press changed the public test scene
+from perspective to orthographic in about 97 ms after input. A second recognition press returned it to
+perspective in about 36 ms. Blender's own viewport state supplied both receipts. A transient redraw
+displaced the reading cursor in the first trial. The session now keeps its reading place while a fresh
+neighbourhood scan looks for the same control. A repeat trial completed both presses in the same session
+and retained the reading ID through both redraws. The reverse press waited for a fresh visual observation
+of the viewport glyph, then sent one separate activation. The test scene file had the same bytes before and after.
+
+Wine's desktop-independent WinMerge Options capture contained a scaled copy of the parent window with a
+transparent margin. Capturing the single dialog through a display filter recovered all seven reviewed
+checkbox marks and their states. WinMerge independently confirmed that TurnOver unchecked **Automatically
+verify paths in Open dialog**, with the six other settings unchanged. The focused redraw added a stippled
+caption border and drew the previously checked square as an empty mark. The checkbox recheck now measures
+the caption inside that border and reads the square independently. In the same-session round trip,
+TurnOver reported “not checked” and “checked” with the same reading ID. It submitted speech about 877 ms
+and 484 ms after posting the inputs. Win32 independently verified both states and all six neighbouring
+settings.
+
+The ReactOS LiveCD setup used an 800 × 600 guest framebuffer. The recogniser recovered the language and
+keyboard selectors from their rails and arrow. With the corresponding selector as an anchor it read
+the visible options and followed the language highlight from **English (United States)** to **English
+(Zimbabwe)**. The keyboard list yielded eight visible options and identified the highlighted **Canadian
+Multilingual Standard**. The same six frames had no slider hit regions on the decorative background.
+Windowed QEMU draws the guest pointer into the captured image. Its pointer could cover the arrow before
+dispatch. The guest accepted a mouse event sent directly to the measured position while the pointer was
+away. That click path is restricted to a measured selector or a row in its independently measured panel.
+In the actual 400-point-wide Cocoa guest window, TurnOver opened the list, found 15 visible options,
+verified the highlighted Zimbabwe row and accepted it with Return. It returned to the same reading
+item and read the changed value. Guest framebuffer captures independently confirmed the open list and
+the closed picker showing **English (Zimbabwe)**.
+
+Fast Vision OCR rereads the bounded bitmap rows together after the recogniser locates them. The saved
+guest replay read 15 complete language rows and eight keyboard rows from their original drawn positions.
+It follows the highlight at the captured scale, including the same 800-pixel image mapped to 400 points.
+Some closed values still have OCR substitutions. The option captions in the replay take about 25 to
+39 ms end to end after the initial Vision setup.
+
+The Godot editor under Wine and OpenGL exposed six dock tabs and their observed selection through the
+relationship between the tab and its pane. These tabs are read-only. Held-out Blender, OrcaSlicer and
+WinMerge frames produced no extra tabs. The warmed geometry check took 1.6 to 6.7 ms on these windows.
 
 ## Inspect the drawing without opening a live window
 

@@ -37,6 +37,10 @@ func liveScreenPointerEvidenceTests() {
             let outer = LiveScreenPointerEvidence.Sample(image: tooltipAlone, bounds: frame)
             expect(LiveScreenPointerEvidence.assess(before: off, hovered: on, target: target), .verified(.rectangle))
             expect(LiveScreenPointerEvidence.assess(before: off, hovered: outer, target: target), .refused(.surroundingChange))
+            let visibleTip = LiveScreenTooltipEvidence.panel(before: off, hovered: outer, target: target)
+            check(visibleTip?.contains(CGPoint(x: tooltip.midX, y: tooltip.midY)) == true,
+                  "the new panel can be read separately from any press evidence")
+            expect(LiveScreenTooltipEvidence.panel(before: off, hovered: off, target: target), nil)
         }
     }
 

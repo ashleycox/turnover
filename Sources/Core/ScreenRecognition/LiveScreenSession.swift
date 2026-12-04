@@ -53,6 +53,7 @@ package final class LiveScreenSession {
     private var streams: [CGWindowID: Task<Void, Never>] = [:]
     private var snapshotFallbacks: [CGWindowID: Task<Void, Never>] = [:]
     private var deliveringStreams: Set<CGWindowID> = []
+    private var latestFrames: [CGWindowID: LiveScreenFrame] = [:]
     private var pendingFrames: [CGWindowID: LiveScreenFrame] = [:]
     private var publishedFrames: [CGWindowID: LiveScreenFrame] = [:]
     private var recognized: [CGWindowID: [LiveScreenTree.Candidate]] = [:]
@@ -69,7 +70,7 @@ package final class LiveScreenSession {
     private var actionTask: Task<Void, Never>?
     private var actionRead: Task<Void, Never>?
     private var applicationFocusRead: Task<Void, Never>?
-    private var verifiedStateThrough: [CGWindowID: ContinuousClock.Instant] = [:]
+    private var verifiedCheckboxes: [CGWindowID: VerifiedCheckbox] = [:]
     private var followup: Task<Void, Never>?
     private var observations: [NSObjectProtocol] = []
     private var heartbeat: Timer?
@@ -96,6 +97,7 @@ package final class LiveScreenSession {
         let nodes: [LiveScreenNode]
         let windows: Set<CGWindowID>
         let sentAt: ContinuousClock.Instant
+        var requestedDetail = false
     }
 
     private struct Intent {
@@ -187,6 +189,7 @@ package final class LiveScreenSession {
         for entry in snapshotFallbacks.values { entry.cancel() }
         snapshotFallbacks.removeAll()
         deliveringStreams.removeAll()
+        latestFrames.removeAll()
         pendingFrames.removeAll()
         publishedFrames.removeAll()
         recognized.removeAll()
@@ -208,7 +211,7 @@ package final class LiveScreenSession {
         actionRead?.cancel()
         actionRead = nil
         cancelApplicationFocus()
-        verifiedStateThrough.removeAll()
+        verifiedCheckboxes.removeAll()
         followup?.cancel()
         followup = nil
         actionIntent = nil
@@ -432,7 +435,8 @@ package final class LiveScreenSession {
     private func receive(_ frame: LiveScreenFrame) {
         guard !privateScreen, NSWorkspace.shared.frontmostApplication?.processIdentifier == frame.window.pid,
               frame.window.id == primary?.id || frame.window.id == overlay?.id,
-              pendingFrames[frame.window.id].map({ $0.receivedAt < frame.receivedAt }) != false else { return }
+              latestFrames[frame.window.id].map({ $0.receivedAt < frame.receivedAt }) != false else { return }
+        latestFrames[frame.window.id] = frame
         pendingFrames[frame.window.id] = frame
         offerActionFrame(frame)
         analyseNext()
@@ -474,17 +478,18 @@ package final class LiveScreenSession {
         let findDetail = isPrimary && patch == nil && anchor == nil && detailTask == nil && editingID == nil &&
             actionIntent == nil && (detailStartedAt.map { $0.duration(to: .now) >= .seconds(1) } ?? true)
         let detail = isPrimary && unchanged ? detailed : nil
+        let checkbox = verifiedCheckboxes[frame.window.id]
         let nativeRevision = self.nativeRevision
         if includeAX { refreshAX = false; nativeReadAt = .now }
         analysis = Task { [weak self] in
             let result = await Self.analyse(frame, popupAnchor: anchor, patch: patch,
                                             native: includeAX ? nil : (isPrimary ? previousAX : []),
-                                            previousToggles: previousToggles, detail: detail, findDetail: findDetail)
+                                            previousToggles: previousToggles, detail: detail, checkbox: checkbox, findDetail: findDetail)
             guard let self, !Task.isCancelled, cycle == self.generation else { return }
             self.analysis = nil
             if !self.privateScreen, NSWorkspace.shared.frontmostApplication?.processIdentifier == frame.window.pid,
                frame.window.id == self.primary?.id || frame.window.id == self.overlay?.id,
-               self.verifiedStateThrough[frame.window.id].map({ $0 <= frame.receivedAt }) != false,
+               self.verifiedCheckboxes[frame.window.id].map({ $0.frame.receivedAt <= frame.receivedAt }) != false,
                self.publishedFrames[frame.window.id].map({ $0.receivedAt <= frame.receivedAt }) != false {
                 let displacement = self.publishedFrames[frame.window.id].map {
                     CGPoint(x: frame.window.bounds.minX - $0.window.bounds.minX,
@@ -496,10 +501,14 @@ package final class LiveScreenSession {
                     self.primary = frame.window
                     if !unchanged { self.detailed = nil }
                 }
-                self.recognized[frame.window.id] = newerNative
-                    ? LiveScreenNative.merge(result.visual, with: self.lastNative, surface: frame.window.id)
+                let local = self.verifiedCheckboxes[frame.window.id].flatMap { verified in
+                    verified.frame.receivedAt == frame.receivedAt ? verified.observation : nil
+                }
+                let visual = local.map { VerifiedCheckbox.merge($0, into: result.visual) } ?? result.visual
+                self.recognized[frame.window.id] = newerNative || local != nil
+                    ? LiveScreenNative.merge(visual, with: isPrimary ? self.lastNative : [], surface: frame.window.id)
                     : result.nodes
-                self.previousVisual[frame.window.id] = result.visual
+                self.previousVisual[frame.window.id] = visual
                 self.publishedFrames[frame.window.id] = frame
                 let oldBounds = previousFrame?.window.bounds
                 let resized = oldBounds.flatMap { bounds -> LiveScreenTree.Resize? in
@@ -517,7 +526,7 @@ package final class LiveScreenSession {
                 self.confirm(from: frame)
                 if findDetail, self.detailTask == nil {
                     self.startDetail(of: frame, areas: result.detailAreas, rows: result.controlRows,
-                                     changes: unchanged && consecutive ? frame.dirty : [], existing: result.visual,
+                                     changes: unchanged && consecutive ? frame.dirty : [], existing: visual,
                                      previousToggles: previousToggles)
                 }
             }
@@ -529,6 +538,31 @@ package final class LiveScreenSession {
         let area: CGRect
         let focus: LiveScreenObservation
         let earlier: [LiveScreenObservation]
+    }
+
+    private nonisolated struct VerifiedCheckbox: Sendable {
+        let id: UInt64
+        let frame: LiveScreenFrame
+        let observation: LiveScreenObservation
+
+        func read(in fresh: LiveScreenFrame) -> LiveScreenObservation? {
+            guard let evidence = LiveScreenCheckboxChange.Evidence(frame: frame, observation: observation),
+                  let checked = evidence.visibleMark(in: fresh) else { return nil }
+            var freshObservation = observation
+            freshObservation.state.isChecked = checked
+            return freshObservation
+        }
+
+        static func merge(_ verified: LiveScreenObservation, into items: [LiveScreenObservation]) -> [LiveScreenObservation] {
+            guard let hit = verified.hitRect else { return items }
+            // OCR can lose a caption completely when its focus outline appears. The old reading place
+            // survives only when the new image independently supplies its caption, chrome and mark.
+            let others = items.filter { item in
+                guard let current = item.hitRect, item.role == .checkBox else { return true }
+                return !LiveScreenGeometry.near(hit, current, within: 2)
+            }
+            return LiveScreenDetail.merge(others, adding: [verified])
+        }
     }
 
     private nonisolated struct Detail: Sendable {
@@ -553,7 +587,9 @@ package final class LiveScreenSession {
         let plan = LiveScreenDetailPlan(frame: frame.imageBounds, suggested: areas, rows: rows, focus: target?.bounds, changes: changes)
         detailStartedAt = .now
         detailTask = Task(priority: nearbyID == nil ? .utility : .userInitiated) { [weak self] in
-            let source = await Self.detailSource(for: frame)
+            // Keep the capture's sampling grid. A second image of the window can
+            // alias small marks differently even when the layout did not change.
+            let source = frame
             guard let self, !Task.isCancelled, cycle == self.generation else { return }
             defer {
                 if cycle == self.generation, !Task.isCancelled { self.detailTask = nil }
@@ -593,7 +629,7 @@ package final class LiveScreenSession {
             if !confirmed.isEmpty, self.isCurrentWindow, self.primary == current.window,
                found.nearbyID == nil || found.nearbyID == self.navigation.currentID,
                self.popupOpenerID == nil, self.actionIntent == nil, self.editingID == nil,
-               self.verifiedStateThrough[current.window.id].map({ $0 <= current.receivedAt }) != false,
+               self.verifiedCheckboxes[current.window.id].map({ $0.frame.receivedAt <= current.receivedAt }) != false,
                let previous = self.previousVisual[current.window.id] {
                 self.detailed = Detail(frame: current, observations: confirmed)
                 let visual = LiveScreenDetail.merge(previous, adding: confirmed)
@@ -617,14 +653,6 @@ package final class LiveScreenSession {
         let verified = LiveScreenDetail.merge(previous?.verified(in: frame) ?? [], adding: detail.verified(in: frame))
         let enriched = LiveScreenNative.supplement(native, candidates: verified, pid: frame.window.pid, frame: frame.window.bounds)
         return (verified, enriched)
-    }
-
-    @concurrent nonisolated private static func detailSource(for frame: LiveScreenFrame) async -> LiveScreenFrame {
-        // At the stream's size cap range some Retina detail may still be available in a single screenshot.
-        let image = frame.image
-        let capped = max(image.width, image.height) >= 2_550
-        let capture = capped ? try? await LiveScreenCapture.snapshot(of: frame.window, highDetail: true) : nil
-        return capture ?? frame
     }
 
     @concurrent nonisolated private static func recoverDetail(of source: LiveScreenFrame, areas: [CGRect],
@@ -661,7 +689,7 @@ package final class LiveScreenSession {
     @concurrent nonisolated private static func analyse(_ frame: LiveScreenFrame, popupAnchor: CGRect?, patch: Patch?,
                                                         native cached: [LiveScreenNative.Element]?,
                                                         previousToggles: [LiveScreenDetection.ToggleReference],
-                                                        detail: Detail?, findDetail: Bool) async
+                                                        detail: Detail?, checkbox: VerifiedCheckbox?, findDetail: Bool) async
         -> (nodes: [LiveScreenTree.Candidate], native: [LiveScreenNative.Element],
             visual: [LiveScreenObservation], detailAreas: [CGRect], controlRows: [CGRect]) {
         async let recognition = detect(frame, popupAnchor: popupAnchor, patch: patch,
@@ -669,7 +697,8 @@ package final class LiveScreenSession {
         let native = cached ?? LiveScreenNative.read(pid: frame.window.pid, in: frame.window.bounds)
         let scan = await recognition
         let verified = detail?.verified(in: frame) ?? []
-        let visual = LiveScreenDetail.merge(scan.observations, adding: verified)
+        let scanned = LiveScreenDetail.merge(scan.observations, adding: verified)
+        let visual = checkbox?.read(in: frame).map { VerifiedCheckbox.merge($0, into: scanned) } ?? scanned
         let enriched = cached ?? LiveScreenNative.supplement(native, candidates: verified, pid: frame.window.pid, frame: frame.window.bounds)
         return (LiveScreenNative.merge(visual, with: enriched, surface: frame.window.id), enriched, visual,
                 scan.detailAreas, scan.controlRows)
@@ -710,8 +739,24 @@ package final class LiveScreenSession {
             }
             candidates.append(.init(observation: anchor.observation, native: nil, surface: anchor.surface))
         }
+        if let watch = activationWatch, watch.node.id == navigation.currentID, watch.node.surface == main.id,
+           watch.node.observation.visualCandidateRole == .button, resize == nil, displacement == .zero,
+           !candidates.contains(where: { candidate in
+               candidate.surface == main.id && LiveScreenTree.redrewGlyph(watch.node.observation, as: candidate.observation)
+           }) {
+            // A fast pass can omit a detail-only icon as the app redraws. Keep its reading place
+            // while a fresh detail scan runs. A placeholder does not carry input evidence.
+            var anchor = watch.node.observation
+            anchor.allowsVisualVerification = false
+            candidates.append(.init(observation: anchor, surface: main.id))
+        }
         if let opener = old.first(where: { $0.id == popupOpenerID }),
            let index = candidates.firstIndex(where: { $0.observation.role == opener.role && $0.observation.bounds.intersects(opener.bounds) }) {
+            if candidates[index].observation.state.isExpanded == true, candidates[index].observation.label.isEmpty,
+               candidates[index].observation.hitRect == nil {
+                candidates[index].observation.label = opener.label
+                candidates[index].observation.value = opener.value
+            }
             let fallbackKey = "live-popup-opener"
             let openerKey = candidates[index].observation.key ?? fallbackKey
             candidates[index].observation.key = openerKey
@@ -784,12 +829,23 @@ package final class LiveScreenSession {
         guard isCurrentWindow, navigation.currentID == id, let primary, popupOpenerID == nil,
               actionIntent == nil, editingID == nil, let frame = publishedFrames[primary.id],
               let node = nodes.first(where: { $0.id == id && $0.surface == primary.id }), node.role != .passwordEdit,
-              let region = LiveScreenInspection.nearby(node.bounds, in: frame.imageBounds) else { return false }
+              let region = LiveScreenInspection.nearby(node.bounds, in: frame.imageBounds,
+                                                       includingIconContext: node.observation.visualCandidateRole == .button) else { return false }
         detailTask?.cancel()
         pendingDetail = nil
         let existing = previousVisual[primary.id, default: []]
         startDetail(of: frame, areas: [region], rows: [], changes: [], existing: existing,
                     previousToggles: existing.compactMap(LiveScreenDetection.ToggleReference.init), nearbyID: id)
+        return true
+    }
+
+    func refreshRedrawnIcon(_ id: UInt64) -> Bool {
+        guard let watch = activationWatch, watch.node.id == id, watch.node.observation.visualCandidateRole == .button,
+              nodes.contains(where: { $0.id == id && !$0.observation.allowsVisualVerification }) else { return false }
+        guard watch.requestedDetail || scanNearby(id: id) else { return false }
+        // A replacement glyph can occupy the same spot. Keep the reading place through the redraw
+        // and wait for an explicit press on the new observation.
+        activationWatch?.requestedDetail = true
         return true
     }
 
@@ -807,7 +863,9 @@ package final class LiveScreenSession {
         guard navigation.usesApplicationKeyboard, actionTask == nil, KeyboardGesture.poster != nil,
               let main = primary,
               ready(window: main, target: overlay?.id ?? main.id, windows: LiveScreenWindow.onScreen()) else { return }
-        let before = publishedFrames[overlay?.id ?? main.id]
+        // OCR can still be reading an earlier focus state when the app receives the next Tab.
+        // Compare against the newest captured image without delaying delivery of the user's key.
+        let before = latestFrames[overlay?.id ?? main.id]
         bookmarks.removeAll { $0.window.id == main.id }
         queuedAction = nil
         stopWatchingActivation()
@@ -839,10 +897,16 @@ package final class LiveScreenSession {
                 case .native(let focused):
                     id = self.publishApplicationFocus(focused, on: window)
                 case .visual(let target):
-                    guard self.nodes.contains(where: { item in
-                        item.id == target && targets.contains { $0.id == target && $0.role == item.role &&
-                            $0.label == item.label && LiveScreenGeometry.near($0.bounds, item.bounds, within: 3) }
-                    }) else { continue }
+                    guard let old = targets.first(where: { $0.id == target }),
+                          let item = self.nodes.first(where: { $0.id == target && $0.surface == old.surface }),
+                          item.role == old.role, item.label == old.label else { continue }
+                    let a = old.observation.hitRect ?? old.bounds
+                    let b = item.observation.hitRect ?? item.bounds
+                    let overlap = a.intersection(b)
+                    // A thick focus outline can move the drawn field edges several points at low density.
+                    // This check only moves the reading cursor and does not authorise an action.
+                    guard hypot(a.midX - b.midX, a.midY - b.midY) <= 3, !overlap.isEmpty,
+                          overlap.width * overlap.height >= max(a.width * a.height, b.width * b.height) * 0.75 else { continue }
                     id = target
                 case nil: id = nil
                 }
@@ -906,6 +970,93 @@ package final class LiveScreenSession {
         return description
     }
 
+    /// Read an app's own visible caption on request. Restore the pointer before OCR can wait for Vision.
+    func tooltip(for id: UInt64) async -> String? {
+        guard let main = primary, let item = nodes.first(where: { $0.id == id && $0.surface == main.id }),
+              LiveScreenTooltipEvidence.canRead(item.observation), let frame = publishedFrames[main.id],
+              let original = CGEvent(source: nil)?.location else { return nil }
+        let glyph = item.observation.glyphBounds ?? item.bounds
+        let target = CGPoint(x: glyph.midX, y: glyph.midY)
+        let cycle = generation
+        var pointer = original
+        func pointerStayed() -> Bool {
+            guard let point = CGEvent(source: nil)?.location else { return false }
+            return hypot(point.x - pointer.x, point.y - pointer.y) <= 3
+        }
+        func eligible() -> Bool {
+            !Task.isCancelled && generation == cycle && navigation.currentID == id && primary == main &&
+                overlay == nil && popupOpenerID == nil && actionTask == nil && actionIntent == nil && editingID == nil &&
+                isCurrentWindow && nodes.contains {
+                    $0.id == id && $0.surface == item.surface && LiveScreenGeometry.near($0.bounds, item.bounds, within: 3)
+                }
+        }
+        func move(_ point: CGPoint) -> Bool {
+            let windows = LiveScreenWindow.onScreen()
+            guard eligible(), pointerStayed(), ready(window: main, target: main.id, windows: windows),
+                  LiveScreenWindow.receives(point, window: main.id, in: windows) else { return false }
+            if point != pointer { Mouse.move(to: point); pointer = point }
+            return true
+        }
+        func restore() {
+            if pointer != original, pointerStayed(), generation == cycle, isCurrentWindow,
+               actionTask == nil, actionIntent == nil {
+                Mouse.move(to: original)
+                pointer = original
+            }
+        }
+        defer { restore() }
+
+        let clearance: CGFloat = 85
+        let alternatives = [original, CGPoint(x: target.x - clearance, y: target.y),
+                            CGPoint(x: target.x + clearance, y: target.y), CGPoint(x: target.x, y: target.y - clearance),
+                            CGPoint(x: target.x, y: target.y + clearance)]
+        let windows = LiveScreenWindow.onScreen()
+        guard let neutral = alternatives.first(where: { point in
+            hypot(point.x - target.x, point.y - target.y) >= clearance * 0.85 && frame.imageBounds.contains(point) &&
+                LiveScreenWindow.receives(point, window: main.id, in: windows) && !nodes.contains {
+                    guard $0.surface == main.id, let bounds = $0.observation.hitRect ?? $0.observation.glyphBounds else { return false }
+                    return bounds.insetBy(dx: -4, dy: -4).contains(point)
+                }
+        }) else { return nil }
+        func capture(after delay: Int) async -> LiveScreenFrame? {
+            try? await Task.sleep(for: .milliseconds(delay))
+            guard eligible(), pointerStayed(), let result = try? await LiveScreenCapture.snapshot(of: main, matchingSize: frame.pixelSize),
+                  eligible(), pointerStayed(), result.window == main else { return nil }
+            return result
+        }
+        func reveal(from baseline: LiveScreenFrame) async -> (LiveScreenFrame, CGRect)? {
+            guard move(target) else { return nil }
+            for delay in [350, 385, 480] {
+                guard let hovered = await capture(after: delay) else { return nil }
+                if let panel = await Self.tooltipPanel(before: baseline, after: hovered, target: glyph), eligible(), pointerStayed() {
+                    return (hovered, panel)
+                }
+            }
+            return nil
+        }
+        guard move(neutral), let firstOff = await capture(after: 160),
+              let (firstOn, firstPanel) = await reveal(from: firstOff),
+              move(neutral), let secondOff = await capture(after: 165),
+              await Self.sameRegion(firstOff, secondOff, region: firstPanel.union(glyph)),
+              let (secondOn, secondPanel) = await reveal(from: secondOff),
+              LiveScreenGeometry.near(firstPanel, secondPanel, within: 9),
+              await Self.sameRegion(firstOn, secondOn, region: firstPanel.intersection(secondPanel)),
+              eligible(), pointerStayed() else { return nil }
+        restore()
+        let reading = await Self.readTooltip(before: secondOff, after: secondOn, target: glyph)
+        return eligible() ? reading : nil
+    }
+
+    @concurrent nonisolated private static func tooltipPanel(before: LiveScreenFrame, after: LiveScreenFrame, target: CGRect) async -> CGRect? {
+        LiveScreenTooltipEvidence.panel(before: .init(image: before.image, bounds: before.imageBounds),
+                                        hovered: .init(image: after.image, bounds: after.imageBounds), target: target)
+    }
+
+    @concurrent nonisolated private static func readTooltip(before: LiveScreenFrame, after: LiveScreenFrame, target: CGRect) async -> String? {
+        LiveScreenTooltipEvidence.read(before: .init(image: before.image, bounds: before.imageBounds),
+                                       hovered: .init(image: after.image, bounds: after.imageBounds), target: target)?.text
+    }
+
     private func updateOverlay(in windows: [LiveScreenWindow], primary: LiveScreenWindow) {
         guard let opener = nodes.first(where: { $0.id == popupOpenerID }) else { return }
         let nearby = opener.bounds.insetBy(dx: -65, dy: -85)
@@ -922,8 +1073,10 @@ package final class LiveScreenSession {
             deliveringStreams.remove(old.id)
             recognized[old.id] = nil
             previousVisual[old.id] = nil
+            latestFrames[old.id] = nil
             pendingFrames[old.id] = nil
             publishedFrames[old.id] = nil
+            verifiedCheckboxes[old.id] = nil
         }
         overlay = current
         if let current { startStream(for: current) }
@@ -1003,18 +1156,38 @@ package final class LiveScreenSession {
             keyboardAnchor = nil
         }
         actionIntent = Intent(kind: action, node: node, selectionBefore: selection, keyboardAnchor: keyboardAnchor)
-        let oldFrame = publishedFrames[node.surface]
+        let published = publishedFrames[node.surface]
+        let checkedFrame = verifiedCheckboxes[node.surface].flatMap { verified -> LiveScreenFrame? in
+            guard verified.id == node.id, node.role == .checkBox, node.observation == verified.observation,
+                  published.map({ $0.window == verified.frame.window && $0.receivedAt <= verified.frame.receivedAt }) == true else { return nil }
+            return verified.frame
+        }
+        // The local checkbox check can publish state before the full-window scan finishes.
+        // The next press needs the frame that established that state.
+        let oldFrame = checkedFrame ?? published
         actionTask = Task { [weak self] in
             guard let self else { return }
             let sentAt: ContinuousClock.Instant?
             if let native = node.native, native.supports(action) {
-                sentAt = await Self.runNative(action, on: native)
+                let windows = LiveScreenWindow.onScreen()
+                if self.ready(window: main, target: node.surface, windows: windows),
+                   Self.nativeTargetIsVisible(node, windows: windows) {
+                    sentAt = await Self.runNative(action, on: native)
+                } else {
+                    self.reportRefusal("the native control is covered or its window changed")
+                    sentAt = nil
+                }
             } else if useKeyboard, let oldFrame {
                 sentAt = await self.sendKeyboardChoice(action, node: node, frame: oldFrame, primary: main, cycle: cycle)
             } else if action == .dismissPopup, self.popupShown {
                 sentAt = self.postEscape()
             } else if proposedButton, let oldFrame {
                 sentAt = await self.sendProposedButton(node, frame: oldFrame, primary: main, cycle: cycle)
+            } else if action == .activate, node.role == .menuItem, node.observation.clickWithoutHover,
+                      let oldFrame, let opener = self.nodes.first(where: { $0.id == self.popupOpenerID }),
+                      let enter = KeyboardGesture(identifier: "kb:enter"), KeyboardGesture.poster != nil {
+                sentAt = await self.chooseClassicOption(node, opener: opener, frame: oldFrame, primary: main,
+                                                        enter: enter, cycle: cycle)
             } else if let oldFrame {
                 sentAt = await self.sendVisual(action, node: node, frame: oldFrame, primary: main, cycle: cycle)
             } else { sentAt = nil }
@@ -1058,6 +1231,20 @@ package final class LiveScreenSession {
             windows.contains { $0.pid == main.pid && $0.id == target }
     }
 
+    private static func nativeTargetIsVisible(_ node: LiveScreenNode, windows: [LiveScreenWindow]) -> Bool {
+        let bounds = node.observation.hitRect ?? node.bounds
+        var columns = [bounds.midX]
+        if node.observation.hitRect == nil, [.checkBox, .radioButton, .switchControl].contains(node.role) {
+            // AX can report a wide rectangle that includes a caption. The centre may be
+            // exposed while the visible state mark at either end is covered.
+            let inset = min(bounds.width / 2, bounds.height * 0.4)
+            columns += [bounds.minX + inset, bounds.maxX - inset]
+        }
+        return columns.allSatisfy {
+            LiveScreenWindow.receives(CGPoint(x: $0, y: bounds.midY), window: node.surface, in: windows)
+        }
+    }
+
     private func settledVisualTarget(_ node: LiveScreenNode, frame: LiveScreenFrame, primary main: LiveScreenWindow,
                                      cycle: Int) async -> (LiveScreenNode, LiveScreenFrame)? {
         guard let sizing = frame.streamSize, sizing.preferred.differsMeaningfully(from: sizing.current) else {
@@ -1065,26 +1252,35 @@ package final class LiveScreenSession {
         }
         let start = ContinuousClock.now
         let cursor = navigation.currentID
-        var requestedSnapshot = false
-        while start.duration(to: .now) < .milliseconds(1_400) {
-            guard !Task.isCancelled, generation == cycle, isCurrentWindow, primary?.id == main.id,
-                  navigation.currentID == cursor,
-                  let current = nodes.first(where: { $0.id == node.id && $0.surface == node.surface }),
-                  current.role == node.role, current.label == node.label, current.state == node.state,
-                  let oldHit = node.observation.hitRect, let newHit = current.observation.hitRect,
-                  LiveScreenGeometry.near(oldHit, newHit, within: 4) else { return nil }
-            if let latest = publishedFrames[node.surface], latest.window == frame.window, latest.receivedAt > frame.receivedAt,
-               latest.streamSize.map({ !$0.preferred.differsMeaningfully(from: $0.current) }) != false {
-                guard sameVisualValue(node.value, current.value) else { return nil }
-                return (current, latest)
+        guard let hit = node.observation.hitRect else { return nil }
+        func inScope() -> Bool {
+            let windows = LiveScreenWindow.onScreen()
+            return !Task.isCancelled && generation == cycle && navigation.currentID == cursor
+                && ready(window: main, target: node.surface, windows: windows) && windows.contains(frame.window)
+        }
+        guard inScope() else { return nil }
+        // A stream can keep delivering its old output size during the first redraw.
+        // Verify the intended position in a separate capture while the tree catches up.
+        if let fresh = try? await LiveScreenCapture.snapshot(of: frame.window, matchingSize: sizing.preferred), inScope() {
+            let region = (node.observation.evidenceRect ?? node.bounds).union(hit).insetBy(dx: -2, dy: -2)
+                .intersection(frame.imageBounds).intersection(fresh.imageBounds)
+            if region.contains(hit), await Self.recheckPointedTarget(node.observation, in: frame, against: fresh, region: region),
+               inScope(), nodes.contains(where: {
+                   $0.id == node.id && $0.surface == node.surface && $0.role == node.role &&
+                       $0.label == node.label && $0.state.isEnabled != false
+               }) {
+                return (node, fresh)
             }
-            if !requestedSnapshot, start.duration(to: .now) >= .milliseconds(500) {
-                // A view can hold still after resizing. Give the normal analysis another frame even if the stream goes idle.
-                requestedSnapshot = true
-                if let fresh = try? await LiveScreenCapture.snapshot(of: frame.window),
-                   !Task.isCancelled, generation == cycle, start.duration(to: .now) < .milliseconds(1_400) {
-                    receive(fresh)
-                }
+        }
+        while start.duration(to: .now) < .milliseconds(1_400) {
+            guard inScope() else { return nil }
+            if let latest = publishedFrames[node.surface], latest.window == frame.window, latest.receivedAt > frame.receivedAt,
+               latest.streamSize.map({ !$0.preferred.differsMeaningfully(from: $0.current) }) != false,
+               let current = nodes.first(where: { $0.id == node.id && $0.surface == node.surface }),
+               current.role == node.role, current.label == node.label, current.state == node.state,
+               let currentHit = current.observation.hitRect, LiveScreenGeometry.near(hit, currentHit, within: 4),
+               sameVisualValue(node.value, current.value) {
+                return (current, latest)
             }
             try? await Task.sleep(for: .milliseconds(40))
         }
@@ -1206,13 +1402,12 @@ package final class LiveScreenSession {
         }
 
         var pointer = originalPointer
-        var moved = false
-        var sent = false
         let started = ContinuousClock.now
         defer {
-            if moved, !sent, pointerIsAt(pointer), generation == cycle, isCurrentWindow {
+            if pointer != originalPointer, pointerIsAt(pointer), generation == cycle {
                 let windows = LiveScreenWindow.onScreen()
-                if LiveScreenWindow.receives(originalPointer, window: node.surface, in: windows) {
+                if ready(window: main, target: node.surface, windows: windows), windows.contains(main),
+                   LiveScreenWindow.receives(originalPointer, window: node.surface, in: windows) {
                     Mouse.move(to: originalPointer)
                 }
             }
@@ -1239,7 +1434,6 @@ package final class LiveScreenSession {
             if next != pointer {
                 Mouse.move(to: next)
                 pointer = next
-                moved = true
             }
             try? await Task.sleep(for: delay)
             guard currentTarget(), pointerIsAt(next),
@@ -1293,10 +1487,10 @@ package final class LiveScreenSession {
         confirmed.hitRect = target
         let pointerTarget = LiveScreenNode(id: node.id, parentID: node.parentID, observation: confirmed,
                                            native: nil, surface: node.surface)
-        let result = await sendVisual(.activate, node: pointerTarget, frame: hovered, primary: main, cycle: cycle,
-                                      hoverDeadline: started.advanced(by: .milliseconds(1_200)))
-        sent = result != nil
-        return result
+        // The last frame in a reversible hover sequence is recent even when the full sequence
+        // used most of its budget. Bound the final capture independently against that frame.
+        return await sendVisual(.activate, node: pointerTarget, frame: hovered, primary: main, cycle: cycle,
+                                hoverDeadline: hovered.receivedAt.advanced(by: .milliseconds(550)))
     }
 
     @concurrent nonisolated private static func lookupNative(_ candidate: LiveScreenObservation,
@@ -1322,6 +1516,62 @@ package final class LiveScreenSession {
               let on = LiveScreenPointerEvidence.sample(reentered, around: target) else { return .refused(.captureGeometry) }
         return LiveScreenPointerEvidence.repeats(before: baseline, hovered: hovered, departed: off, reentered: on,
                                                   target: target, response: response)
+    }
+
+    private func chooseClassicOption(_ node: LiveScreenNode, opener: LiveScreenNode, frame: LiveScreenFrame,
+                                     primary main: LiveScreenWindow, enter: KeyboardGesture, cycle: Int) async -> ContinuousClock.Instant? {
+        guard frame.window == main, node.surface == main.id, let hit = node.observation.hitRect,
+              let original = CGEvent(source: nil)?.location else { return nil }
+        let inset = min(30, node.bounds.width / 4)
+        let point = CGPoint(x: min(node.bounds.maxX - inset, max(hit.maxX + 6, node.bounds.midX)), y: hit.midY)
+        let cursor = navigation.currentID
+        func inScope() -> Bool {
+            let windows = LiveScreenWindow.onScreen()
+            return !Task.isCancelled && generation == cycle && navigation.currentID == cursor &&
+                popupOpenerID == opener.id && popupShown && overlay == nil && !IsSecureEventInputEnabled() &&
+                ready(window: main, target: node.surface, windows: windows) && windows.contains(main) &&
+                LiveScreenWindow.receives(point, window: node.surface, in: windows)
+        }
+        func pointerStayed() -> Bool {
+            CGEvent(source: nil).map { hypot($0.location.x - point.x, $0.location.y - point.y) <= 3 } == true
+        }
+        guard node.bounds.contains(point), inScope() else { return nil }
+        Mouse.move(to: point)
+        defer {
+            if point != original, pointerStayed(), generation == cycle, isCurrentWindow,
+               LiveScreenWindow.receives(original, window: node.surface, in: LiveScreenWindow.onScreen()) {
+                Mouse.move(to: original)
+            }
+        }
+        for delay in [90, 120] {
+            try? await Task.sleep(for: .milliseconds(delay))
+            guard inScope(), pointerStayed() else { return nil }
+            guard let fresh = try? await LiveScreenCapture.snapshot(of: main, matchingSize: frame.pixelSize),
+                  await Self.highlightedClassicOption(node.observation, hit: hit, opener: opener.bounds, in: fresh)
+            else { continue }
+            // In QEMU's ReactOS setup on 4 Dec 2026, hovering a row moved the visible highlight.
+            // Return accepted the highlighted choice and closed the list.
+            guard inScope(), pointerStayed(), KeyboardGesture.poster != nil else { return nil }
+            let dispatched = ContinuousClock.now
+            enter.send()
+            try? await Task.sleep(for: .milliseconds(50))
+            return dispatched
+        }
+        reportRefusal("the menu did not highlight the verified option")
+        return nil
+    }
+
+    @concurrent nonisolated private static func highlightedClassicOption(_ option: LiveScreenObservation, hit: CGRect, opener: CGRect,
+                                                                         in frame: LiveScreenFrame) async -> Bool {
+        guard !Task.isCancelled, let pixels = LiveScreenPixels(image: frame.image, frame: frame.imageBounds),
+              let panel = LiveScreenClassicSelectors.expanded(below: opener, in: pixels, frame: frame.imageBounds),
+              let selected = panel.selectedBounds, selected.contains(CGPoint(x: hit.midX, y: hit.midY)) else { return false }
+        let captions = LiveScreenClassicText.readRows(in: panel.contentBounds, selected: selected, pixels: pixels).filter {
+            selected.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY))
+        }
+        guard captions.count == 1, let caption = captions.first else { return false }
+        return caption.rect.intersects(hit) &&
+            caption.text.compare(option.label, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
     }
 
     private func sendVisual(_ kind: LiveScreenAction, node requested: LiveScreenNode, frame previous: LiveScreenFrame,
@@ -1363,13 +1613,23 @@ package final class LiveScreenSession {
             reportRefusal("the initial hit region is covered or its window changed")
             return nil
         }
-        if hoverDeadline != nil {
+        let expectedPointer: CGPoint
+        let directClick = node.observation.clickWithoutHover && hoverDeadline == nil && from == to
+        let returnPointer = directClick || (kind == .activate && node.role == .checkBox) ? CGEvent(source: nil)?.location : nil
+        if directClick {
+            // ReactOS in QEMU on 4 Dec 2026 drew its guest cursor over the selector arrow during a
+            // pointer move. A posted click at the verified location reached the guest without that redraw.
+            guard let pointer = CGEvent(source: nil)?.location else { return nil }
+            expectedPointer = pointer
+        } else if hoverDeadline != nil {
             guard let pointer = CGEvent(source: nil)?.location, hypot(pointer.x - from.x, pointer.y - from.y) <= 3 else {
                 reportRefusal("the pointer moved after hover verification")
                 return nil
             }
+            expectedPointer = from
         } else {
             Mouse.move(to: from)
+            expectedPointer = from
             try? await Task.sleep(for: .milliseconds(65))
         }
         guard !Task.isCancelled, generation == cycle else { return nil }
@@ -1396,7 +1656,8 @@ package final class LiveScreenSession {
             reportRefusal("the reading cursor moved before input")
             return nil
         }
-        guard let pointer = CGEvent(source: nil)?.location, hypot(pointer.x - from.x, pointer.y - from.y) <= 3 else {
+        guard let pointer = CGEvent(source: nil)?.location,
+              hypot(pointer.x - expectedPointer.x, pointer.y - expectedPointer.y) <= 3 else {
             reportRefusal("the pointer moved before input")
             return nil
         }
@@ -1419,8 +1680,24 @@ package final class LiveScreenSession {
         if kind == .activate, node.role == .checkBox { trace(.dispatched) }
         down.post(tap: .cghidEventTap)
         var release = up
+        var released = false
+        func restorePointer() {
+            if let returnPointer, returnPointer != from, !Task.isCancelled, generation == cycle,
+               let pointer = CGEvent(source: nil)?.location,
+               hypot(pointer.x - from.x, pointer.y - from.y) <= 3 ||
+                (directClick && hypot(pointer.x - returnPointer.x, pointer.y - returnPointer.y) <= 3) {
+                let latest = LiveScreenWindow.onScreen()
+                if ready(window: main, target: node.surface, windows: latest), latest.contains(window),
+                   LiveScreenWindow.receives(returnPointer, window: node.surface, in: latest) {
+                    Mouse.move(to: returnPointer)
+                }
+            }
+        }
         // A cancellation or app change still has to release a button that was already pressed.
-        defer { release.post(tap: .cghidEventTap) }
+        defer {
+            if !released { release.post(tap: .cghidEventTap) }
+            if !directClick { restorePointer() }
+        }
         try? await Task.sleep(for: .milliseconds(55))
         if from != to, !Task.isCancelled, generation == cycle {
             let latest = LiveScreenWindow.onScreen()
@@ -1432,6 +1709,14 @@ package final class LiveScreenSession {
             drag.post(tap: .cghidEventTap)
             release = dragUp
             try? await Task.sleep(for: .milliseconds(30))
+        }
+        if directClick, returnPointer != from {
+            release.post(tap: .cghidEventTap)
+            released = true
+            // QEMU can apply the pointer move while the guest is still processing the release.
+            // Let the selector finish opening before clearing its pointer from the captured arrow.
+            try? await Task.sleep(for: .milliseconds(180))
+            restorePointer()
         }
         return !Task.isCancelled && generation == cycle ? dispatched : nil
     }
@@ -1446,10 +1731,13 @@ package final class LiveScreenSession {
             return !Task.isCancelled && LiveScreenActionConfirmation.sameNamedTarget(target, in: observations)
         }
         if old.matches(fresh, in: region) { return true }
+        if let checkbox = LiveScreenCheckboxChange.Evidence(frame: old, observation: target),
+           checkbox.matches(in: fresh) { return true }
         // Hover can recolor a real control. Verify the named target in place before sending the press.
         let bounds = region.insetBy(dx: -30, dy: -22).intersection(fresh.imageBounds)
         guard !target.label.isEmpty, let crop = fresh.cropWithBounds(bounds) else { return false }
-        let local = LiveScreenDetection.scan(crop.image, frame: crop.bounds).observations
+        let references = LiveScreenDetection.ToggleReference(target).map { [$0] } ?? []
+        let local = LiveScreenDetection.scan(crop.image, frame: crop.bounds, previousToggles: references).observations
         return !Task.isCancelled && LiveScreenActionConfirmation.sameNamedTarget(target, in: local)
     }
 
@@ -1486,7 +1774,10 @@ package final class LiveScreenSession {
                 }
                 self.expireIntent()
             }
-            self?.expireIntent()
+            guard let self, let intent = self.actionIntent, let sent = intent.sentAt else { return }
+            try? await Task.sleep(until: sent + Self.verificationDelay(for: intent), clock: .continuous)
+            guard !Task.isCancelled, self.generation == cycle, self.actionIntent?.sentAt == sent else { return }
+            self.expireIntent()
         }
     }
 
@@ -1543,7 +1834,7 @@ package final class LiveScreenSession {
         nodes[index] = LiveScreenNode(id: node.id, parentID: node.parentID, observation: updated, native: nil, surface: surface)
         recognized[surface]?[candidateIndex].observation.state.isChecked = checked
         previousVisual[surface]?[priorIndex].state.isChecked = checked
-        verifiedStateThrough[surface] = frame.receivedAt
+        verifiedCheckboxes[surface] = VerifiedCheckbox(id: node.id, frame: frame, observation: updated)
         traceCheckboxPublication(using: frame, phase: .statePublishedLocally)
         navigation.didPublish(previous: old)
         completeAction()
@@ -1570,10 +1861,12 @@ package final class LiveScreenSession {
                     self.receive(frame)
                 }
             }
-            try? await Task.sleep(until: sentAt + .seconds(2), clock: .continuous)
+            let wait = watch.node.observation.visualCandidateRole == .button ? Duration.milliseconds(2_800) : .seconds(2)
+            try? await Task.sleep(until: sentAt + wait, clock: .continuous)
             guard !Task.isCancelled, let self, self.activationWatch?.sentAt == sentAt else { return }
             self.trace(.effectUnobserved)
             self.stopWatchingActivation()
+            if watch.node.observation.visualCandidateRole == .button { self.publish() }
         }
     }
 
@@ -1581,9 +1874,14 @@ package final class LiveScreenSession {
         guard let watch = activationWatch, isCurrentWindow, frame.receivedAt >= watch.sentAt,
               frame.window.id == watch.node.surface else { return }
         let current = nodes.filter { $0.surface == watch.node.surface }
-        guard LiveScreenActionConfirmation.activationEffect(of: watch.node, before: watch.nodes, after: current) else { return }
-        trace(.effectObserved)
-        stopWatchingActivation()
+        if LiveScreenActionConfirmation.activationEffect(of: watch.node, before: watch.nodes, after: current) {
+            trace(.effectObserved)
+            stopWatchingActivation()
+        } else if watch.node.observation.visualCandidateRole == .button, !watch.requestedDetail,
+                  current.contains(where: { $0.id == watch.node.id && !$0.observation.allowsVisualVerification }),
+                  scanNearby(id: watch.node.id) {
+            activationWatch?.requestedDetail = true
+        }
     }
 
     private func stopWatchingActivation() {
@@ -1710,8 +2008,17 @@ package final class LiveScreenSession {
         navigation.didPublish(previous: [anchor.group, anchor.origin])
     }
 
+    private static func verificationDelay(for intent: Intent) -> Duration {
+        // The ReactOS guest's verified menu close published just after two seconds on
+        // 4 Dec 2026. Keep the scoped intent through the first closed frame.
+        let classicPopup = intent.node.observation.clickWithoutHover &&
+            [.popUpButton, .menuItem].contains(intent.node.role)
+        return classicPopup ? .seconds(3) : .seconds(2)
+    }
+
     private func expireIntent() {
-        guard let intent = actionIntent, let sentAt = intent.sentAt, sentAt.duration(to: .now) >= .seconds(2) else { return }
+        guard let intent = actionIntent, let sentAt = intent.sentAt,
+              sentAt.duration(to: .now) >= Self.verificationDelay(for: intent) else { return }
         actionIntent = nil
         releaseKeyboardAnchor(intent.keyboardAnchor)
         if popupOpenerID == intent.node.id && !popupShown { clearPopup(); publish() }

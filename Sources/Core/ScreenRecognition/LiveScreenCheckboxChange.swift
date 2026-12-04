@@ -10,8 +10,12 @@ nonisolated package enum LiveScreenCheckboxChange {
         let checked: Bool
 
         init?(frame: LiveScreenFrame, node: LiveScreenNode) {
-            let item = node.observation
-            guard node.native == nil, item.role == .checkBox, !item.keyboardChoiceUsesSpace,
+            guard node.native == nil else { return nil }
+            self.init(frame: frame, observation: node.observation)
+        }
+
+        init?(frame: LiveScreenFrame, observation item: LiveScreenObservation) {
+            guard item.role == .checkBox, !item.keyboardChoiceUsesSpace,
                   item.state.isEnabled != false, let checked = item.state.isChecked,
                   !item.label.isEmpty, let mark = item.hitRect,
                   (9...48).contains(mark.width), (9...48).contains(mark.height),
@@ -28,16 +32,32 @@ nonisolated package enum LiveScreenCheckboxChange {
 
         static func region(for mark: CGRect) -> CGRect { mark.insetBy(dx: -6, dy: -6) }
 
+        func matches(in fresh: LiveScreenFrame) -> Bool {
+            visibleMark(in: fresh) == checked
+        }
+
         @concurrent func read(in fresh: LiveScreenFrame) async -> Bool? {
+            guard let current = visibleMark(in: fresh), current != checked else { return nil }
+            return current
+        }
+
+        func visibleMark(in fresh: LiveScreenFrame) -> Bool? {
             guard !Task.isCancelled, fresh.window == frame.window,
                   fresh.imageBounds.contains(caption), fresh.imageBounds.contains(Self.region(for: mark)),
-                  frame.matches(fresh, in: caption),
+                  captionMatches(in: fresh),
                   let old = frame.cropWithBounds(Self.region(for: mark)),
                   let new = fresh.cropWithBounds(Self.region(for: mark)),
-                  checked == LiveScreenCheckboxChange.mark(in: old.image, bounds: old.bounds, at: mark),
-                  let current = LiveScreenCheckboxChange.mark(in: new.image, bounds: new.bounds, at: mark),
-                  current != checked else { return nil }
-            return current
+                  checked == LiveScreenCheckboxChange.mark(in: old.image, bounds: old.bounds, at: mark) else { return nil }
+            return LiveScreenCheckboxChange.mark(in: new.image, bounds: new.bounds, at: mark)
+        }
+
+        private func captionMatches(in fresh: LiveScreenFrame) -> Bool {
+            if frame.matches(fresh, in: caption) { return true }
+            // Wine 11 on macOS 27.2.1, 4 Dec 2026: focusing the checkbox drew a dotted
+            // outline through the outer point of the caption. The text pixels stayed identical.
+            // Recheck the caption inside that margin and still require the original square in both frames.
+            let margin = min(1, caption.height * 0.12)
+            return frame.matches(fresh, in: caption.insetBy(dx: margin, dy: margin))
         }
     }
 

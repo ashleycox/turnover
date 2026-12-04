@@ -65,7 +65,7 @@ done
 
 The attribute replay gives the model two chances. One samples the known annotation centre. The other requires that the model localise the same role at intersection over union 0.35 and confidence 0.30 before it can supply a state. The annotation-centred result is conditional on already having the right control. Unknown actions stay unlabelled. The high-confidence report treats probabilities between 0.35 and 0.65 as abstentions.
 
-Select the proposal confidence on the 37 whole GTK4, Mousepad, Galculator and Xarchiver selection frames. The calibration command finds the threshold with the most typed matches among thresholds that stay within the previous detector's number of raw proposals and reviewed role errors or exclusion centres. It exports the role and box heads with the confidence shift built in. The app retains its 0.35 threshold. Both archived models can then be replayed with the same detector and independent Vision evidence.
+Select the proposal confidence on the 37 whole GTK4, Mousepad, Galculator and Xarchiver selection frames. The calibration command finds the threshold with the most typed matches among thresholds that stay within the previous detector's number of raw proposals and reviewed role errors or exclusion centres. It exports the role and box heads with the confidence shift built in. The calibration replay compares both archived models at 0.35 with the same detector and independent Vision evidence. The live proposal schedules use 0.30 before fusion applies its own evidence checks.
 
 ```sh
 "$python" Tools/screen-recognition/calibrate-retina-controls.py \
@@ -110,7 +110,7 @@ On the real held-out transition crops, the desktop-adapted compact model identif
 
 ## Calibrated detector in the app
 
-The calibrated warm start supplies the bundled proposal model. It won independent confidence selection at 0.43 on the warm-start scores, equivalent to subtracting 0.33719 from the logits at the app's existing 0.35 cutoff. The selection comparison rose from 211 to 265 correctly typed controls as raw proposals fell from 468 to 458 and reviewed errors from 59 to 35. The released graph has only `heatmap` and `boxes` outputs. It proposes geometry and a visual role. A published action or verified state still requires independent runtime evidence.
+The calibrated warm start supplies the bundled proposal model. It won independent confidence selection at 0.43 on the warm-start scores, equivalent to subtracting 0.33719 from the logits at the calibration cutoff of 0.35. The selection comparison rose from 211 to 265 correctly typed controls as raw proposals fell from 468 to 458 and reviewed errors from 59 to 35. The released graph has only `heatmap` and `boxes` outputs. It proposes geometry and a visual role. A published action or verified state still requires independent runtime evidence.
 
 On the measured Blender, OrcaSlicer and Wine WinMerge full windows, the calibrated model increased raw proposals from 235 to 236. Matches rose from 37 to 41 buttons and from zero to one checkbox. The previous detector's sole correctly typed pop-up was missed. The count on the 57 targets under 16 points in their shorter dimension stayed at eight. Fused full-window read-only hints matched 23 targets, up from 20, with the same published role count and the same one known pointer region. The exact AppKit and canvas controls in both light and dark retained all 24 matched hit regions and four matched read-only magnifiers, with no extra findings in the four frames.
 

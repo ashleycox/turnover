@@ -72,6 +72,8 @@ nonisolated package struct LiveScreenObservation: Sendable, Equatable {
     package var hasIndependentShapeEvidence: Bool = false
     /// Pixel-verified icon ink. The containing observation can describe a larger visual cell.
     package var glyphBounds: CGRect? = nil
+    /// A measured cell accepts a posted click without first moving the pointer over its evidence.
+    var clickWithoutHover: Bool = false
     /// Layout-only hints can be read and reconciled with native controls without inviting pointer input.
     package var allowsVisualVerification: Bool = true
 
@@ -80,7 +82,7 @@ nonisolated package struct LiveScreenObservation: Sendable, Equatable {
                  parentKey: String? = nil, slider: LiveScreenSlider? = nil, multiSelect: Bool? = nil,
                  evidenceRect: CGRect? = nil, keyboardChoiceUsesSpace: Bool = false, keyboardChoiceIndex: Int? = nil,
                  visualCandidateRole: Role? = nil, hasIndependentShapeEvidence: Bool = false,
-                 glyphBounds: CGRect? = nil, allowsVisualVerification: Bool = true) {
+                 glyphBounds: CGRect? = nil, allowsVisualVerification: Bool = true, clickWithoutHover: Bool = false) {
         self.role = role
         self.label = label
         self.bounds = bounds
@@ -98,6 +100,7 @@ nonisolated package struct LiveScreenObservation: Sendable, Equatable {
         self.hasIndependentShapeEvidence = hasIndependentShapeEvidence
         self.glyphBounds = glyphBounds
         self.allowsVisualVerification = allowsVisualVerification
+        self.clickWithoutHover = clickWithoutHover
     }
 }
 
@@ -244,6 +247,16 @@ nonisolated package enum LiveScreenTree {
         if choice, !old.label.isEmpty, !observation.label.isEmpty, !labelMatches { return nil }
         guard overlap >= 0.55 || (labelMatches && (distance <= range || coherentResize)) else { return nil }
         return (old.id, overlap + (labelMatches ? 1.3 : 0) + (grouped ? 0.25 : 0) - min(0.35, distance / 240))
+    }
+
+    static func redrewGlyph(_ old: LiveScreenObservation, as current: LiveScreenObservation) -> Bool {
+        guard old.visualCandidateRole == .button, current.role == .button ||
+              (current.role == .image && current.visualCandidateRole == .button && current.allowsVisualVerification) else { return false }
+        let a = old.bounds, b = current.bounds
+        let overlap = a.intersection(b)
+        let distance = hypot(a.midX - b.midX, a.midY - b.midY)
+        return !overlap.isNull && overlap.width * overlap.height >= max(a.width * a.height, b.width * b.height) * 0.55
+            && distance <= min(a.width, a.height, b.width, b.height) * 0.40
     }
 
     private static func hint(_ hint: LiveScreenObservation, matches observed: LiveScreenObservation) -> Bool {

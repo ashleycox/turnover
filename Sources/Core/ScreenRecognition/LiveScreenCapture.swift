@@ -217,7 +217,6 @@ nonisolated final class LiveScreenCapture: NSObject, SCStreamOutput, SCStreamDel
         }
     }
 
-    private static let maximumStreamDimension: CGFloat = 2560
     private static let maximumSnapshotDimension: CGFloat = 4096
     private let original: LiveScreenWindow
     private let context = CIContext(options: [.cacheIntermediates: false])
@@ -271,16 +270,15 @@ nonisolated final class LiveScreenCapture: NSObject, SCStreamOutput, SCStreamDel
             rectangles.map { $0.intersection(area) }.filter { !$0.isEmpty }.map(transform.screenRect(forPixels:))
         } ?? [bounds]
         let output = StreamSize(current: Size(pixels: image.extent.size),
-                                preferred: Size(bounds: window.bounds, scale: CGFloat(scale.doubleValue),
-                                                maximumDimension: Self.maximumStreamDimension))
+                                preferred: Size(pixels: LiveScreenPixelTransform.captureSize(
+                                    for: window.bounds.size, scale: CGFloat(scale.doubleValue))))
         continuation.yield(.init(image: snapshot, imageBounds: bounds, window: window, dirty: updates,
                                  receivedAt: .now, sequence: number, streamSize: output))
     }
 
     @concurrent static func snapshot(of window: LiveScreenWindow, highDetail: Bool = false,
                                      matchingSize: Size? = nil) async throws -> LiveScreenFrame {
-        let limit = highDetail ? maximumSnapshotDimension : maximumStreamDimension
-        let (filter, options) = try await filter(for: window, maximumDimension: limit)
+        let (filter, options) = try await filter(for: window, highDetail: highDetail)
         if let matchingSize {
             // The stream can downsample a resized window before its output configuration catches up.
             // Use the same content pixel dimensions for the fresh evidence comparison.
@@ -293,21 +291,52 @@ nonisolated final class LiveScreenCapture: NSObject, SCStreamOutput, SCStreamDel
             options.height = matchingSize.height
         }
         try Task.checkCancellation()
-        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: options)
+        var image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: options)
+        try Task.checkCancellation()
+        if LiveScreenPixelTransform.hasTransparentPadding(in: image),
+           LiveScreenWindow.onScreen().contains(where: {
+               $0.id != window.id && $0.pid == window.pid && $0.layer == 0
+                   && $0.bounds.contains(window.bounds) && $0.bounds.size != window.bounds.size
+           }) {
+            // Wine 11 on macOS 27.2.1 returned the scaled parent composite for a
+            // dialog filter on 4 Dec 2026. Compose only the selected window at
+            // its real display location when that independent surface is padded.
+            image = try await compositedSnapshot(of: window, size: Size(pixels: CGSize(width: options.width, height: options.height)))
+        }
         try Task.checkCancellation()
         guard image.width == options.width, image.height == options.height,
               LiveScreenWindow.onScreen().contains(window) else { throw CocoaError(.fileReadCorruptFile) }
         return LiveScreenFrame(image: image, imageBounds: window.bounds, window: window, dirty: [window.bounds], receivedAt: .now)
     }
 
-    private static func filter(for window: LiveScreenWindow, maximumDimension: CGFloat = maximumStreamDimension) async throws
+    private static func filter(for window: LiveScreenWindow, highDetail: Bool = false) async throws
         -> (SCContentFilter, SCStreamConfiguration) {
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
         guard let match = content.windows.first(where: { $0.windowID == window.id && $0.owningApplication?.processID == window.pid && $0.isOnScreen })
         else { throw CocoaError(.fileNoSuchFile) }
         let filter = SCContentFilter(desktopIndependentWindow: match)
-        let size = Size(bounds: window.bounds, scale: CGFloat(filter.pointPixelScale), maximumDimension: maximumDimension)
+        let scale = CGFloat(filter.pointPixelScale)
+        let size = highDetail ? Size(bounds: window.bounds, scale: scale, maximumDimension: maximumSnapshotDimension)
+            : Size(pixels: LiveScreenPixelTransform.captureSize(for: window.bounds.size, scale: scale))
         return (filter, configuration(size: size))
+    }
+
+    private static func compositedSnapshot(of window: LiveScreenWindow, size: Size) async throws -> CGImage {
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        guard let target = content.windows.first(where: {
+            $0.windowID == window.id && $0.owningApplication?.processID == window.pid && $0.isOnScreen
+                && LiveScreenGeometry.near($0.frame, window.bounds, within: 1)
+        }), let display = content.displays.first(where: { $0.frame.contains(window.bounds) }),
+           NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid,
+           LiveScreenWindow.onScreen().contains(window) else { throw CocoaError(.fileReadCorruptFile) }
+        let filter = SCContentFilter(display: display, including: [target])
+        if #available(macOS 14.2, *) { filter.includeMenuBar = false }
+        let options = configuration(size: size)
+        options.sourceRect = window.bounds.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: options)
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid,
+              !LiveScreenPixelTransform.hasTransparentPadding(in: image) else { throw CocoaError(.fileReadCorruptFile) }
+        return image
     }
 
     private static func configuration(size: Size) -> SCStreamConfiguration {
