@@ -73,11 +73,20 @@ def prepare(manifest, images, output):
                     raise ValueError(f"{source}: target {target['id']} exceeds its capture")
                 if "readingBounds" in target and not contained(extent, rect(target["readingBounds"])):
                     raise ValueError(f"{source}: reading bounds for {target['id']} exceed its capture")
+                if "hitBounds" in target and not contained(extent, rect(target["hitBounds"])):
+                    raise ValueError(f"{source}: hit bounds for {target['id']} exceed its capture")
                 if target.get("route") not in (None, "pointer", "enter", "space", "read-only"):
                     raise ValueError(f"{source}: unknown route for {target['id']}")
             capture_ids = {target["id"] for target in capture["targets"]}
             if len(capture_ids) != len(capture["targets"]):
                 raise ValueError(f"{source}: duplicate target IDs")
+            panels = capture.get("panels")
+            if panels is None:
+                panels = [frame["crop"] for frame in capture["frames"] if "crop" in frame
+                          and any(contained(frame["crop"], target["bounds"]) for target in capture["targets"])]
+            panels = [rect(panel) for panel in panels]
+            if any(not contained(extent, panel) for panel in panels):
+                raise ValueError(f"{source}: a reviewed panel exceeds its capture")
             for frame in capture["frames"]:
                 name = frame["name"]
                 if not re.fullmatch(r"[a-zA-Z0-9_-]+", name) or name in names:
@@ -103,8 +112,9 @@ def prepare(manifest, images, output):
                     if not contained(crop, target["bounds"]):
                         continue
                     shifted = {**target, "bounds": translate(target["bounds"], crop)}
-                    if "readingBounds" in shifted:
-                        shifted["readingBounds"] = translate(shifted["readingBounds"], crop)
+                    for key in ("readingBounds", "hitBounds"):
+                        if key in shifted:
+                            shifted[key] = translate(shifted[key], crop)
                     targets.append(shifted)
                 exclusions = []
                 for box in capture.get("exclusions", []):
@@ -122,21 +132,29 @@ def prepare(manifest, images, output):
                     "variant": "full" if crop == extent else "crop",
                     "width": point_width, "height": point_height, "frameSource": geometry_key,
                     "pixelSize": [w, h], "targets": targets, "exclusions": exclusions,
+                    "knownAreas": [
+                        [left / scale_x, top / scale_y, panel_w / scale_x, panel_h / scale_y]
+                        for left, top, panel_w, panel_h in panels
+                    ] if crop == extent else [],
                 })
     if not records:
         raise ValueError("manifest has no frames")
     write_json(output / "targets.json", records)
-    write_json(output / "fixtures.json", [{key: record[key] for key in ("name", "width", "height", "frameSource")}
+    write_json(output / "fixtures.json", [{key: record[key] for key in ("name", "width", "height", "frameSource", "knownAreas")}
                                          for record in records])
 
 
-def replay(probe, fixtures, output, model, timeout):
+def replay(probe, fixtures, output, model, timeout, layouts=False):
     output.mkdir(parents=True, exist_ok=True)
     scans = {"vision": ["--with-detail"]}
     if model is not None:
         scans["combined"] = ["--with-detail", "--control-model", str(model.resolve())]
         scans["model"] = ["--control-model", str(model.resolve()), "--control-model-only",
                           "--control-model-tiles", "8", "--control-model-confidence", "0.30"]
+        if layouts:
+            for name in ("density", "scheduled", "known"):
+                scans[name] = ["--control-model", str(model.resolve()), "--control-model-only",
+                               "--control-model-layout", name]
     for name, flags in scans.items():
         path = output / f"{name}.jsonl"
         partial = path.with_suffix(".partial")
@@ -216,7 +234,8 @@ def route_geometry(item, target):
     route = target["route"]
     if route == "pointer":
         hit = item["hitPixels"]
-        return item.get("hasHitRect") is True and hit is not None and contains_center(target["bounds"], hit)
+        return (item.get("hasHitRect") is True and hit is not None
+                and contains_center(target.get("hitBounds", target["bounds"]), hit))
     if route == "read-only":
         return not item["hasHitRect"] and item.get("keyboardActivation") is None
     return item.get("keyboardActivation") == route and item.get("keyboardChoiceIndex", -1) >= 0
@@ -236,7 +255,7 @@ def frame_score(frame, report, min_iou, proposals_only):
             if field in target and not proposals_only:
                 totals[field] += 1
         for i, item in enumerate(observations):
-            hit_overlap = iou(target["bounds"], item["hitPixels"]) if item["hitPixels"] else 0
+            hit_overlap = iou(target.get("hitBounds", target["bounds"]), item["hitPixels"]) if item["hitPixels"] else 0
             affinity = max(iou(target["bounds"], item["pixels"]),
                            iou(target.get("readingBounds", target["bounds"]), item["pixels"]), hit_overlap)
             if affinity < min_iou:
@@ -323,6 +342,55 @@ def score(fixtures, report_path, output, min_iou, proposals_only):
               f"{unmatched_hints} unmatched hints, {excluded} reviewed exclusion hits; {elapsed:.1f} ms median")
 
 
+def funnel(fixtures, results, output, min_iou):
+    def reports(name):
+        lines = (results / f"{name}.jsonl").read_text().splitlines()
+        return {row["fixture"]: row for row in map(json.loads, (line for line in lines if line.startswith("{")))}
+
+    by_layout = {name: reports(name) for name in ("model", "density", "scheduled", "known", "combined")}
+    rows, totals = [], defaultdict(Counter)
+    for frame in read_json(fixtures / "targets.json"):
+        name = frame["name"]
+        if name not in by_layout["known"]:
+            continue
+        scores = {layout: frame_score(frame, captures[name], min_iou, layout != "combined")["details"]
+                  for layout, captures in by_layout.items()}
+        sx, sy = geometry(frame, by_layout["scheduled"][name])
+        tiles = {
+            layout: [[x * sx + 3, y * sy + 3, w * sx - 6, h * sy - 6] for x, y, w, h in captures[name]["tiles"]]
+            for layout, captures in by_layout.items() if layout != "combined"
+        }
+        group = (frame["family"], frame["frameSource"])
+        for index, target in enumerate(frame["targets"]):
+            stages = {layout + " covered": any(contained(tile, target["bounds"]) for tile in selected)
+                      for layout, selected in tiles.items()}
+            stages.update({layout + " role": "role" in scores[layout][index]["observations"] for layout in tiles})
+            for stage in ("hint", "role", "route"):
+                stages["published " + stage] = stage in scores["combined"][index]["observations"]
+            if stages["published route"]:
+                outcome = "route published"
+            elif stages["published role"] or stages["published hint"]:
+                outcome = "item published without its reviewed route"
+            elif stages["scheduled role"]:
+                outcome = "model role was not published"
+            elif stages["known role"] and not stages["scheduled covered"]:
+                outcome = "model recognized role when directed to the panel"
+            elif stages["scheduled covered"]:
+                outcome = "tiles covered the target without a matching model role"
+            else:
+                outcome = "tiles did not cover the target"
+            rows.append({"fixture": name, "target": target["id"], "stages": stages, "outcome": outcome})
+            totals[group].update({"targets": 1, **{stage: int(passed) for stage, passed in stages.items()}})
+    if not rows:
+        raise ValueError("no full windows with known panels were replayed")
+    if output is not None:
+        write_json(output, rows)
+    for (family, geometry_key), counts in sorted(totals.items()):
+        total = counts.pop("targets")
+        stages = ", ".join(f"{stage} {matches}/{total}" for stage, matches in counts.items())
+        print(f"{family} / {geometry_key}: {stages}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -336,18 +404,28 @@ def main():
     replay_args.add_argument("output", type=Path)
     replay_args.add_argument("--model", type=Path)
     replay_args.add_argument("--timeout", type=int, default=600)
+    replay_args.add_argument("--layouts", action="store_true", help="Also compare scheduled and reviewed panel crops")
     score_args = commands.add_parser("score", help="Compare recognition stages to the same reviewed targets")
     score_args.add_argument("fixtures", type=Path)
     score_args.add_argument("report", type=Path)
     score_args.add_argument("--json", type=Path)
     score_args.add_argument("--iou", type=float, default=0.35)
     score_args.add_argument("--model-only", action="store_true")
+    funnel_args = commands.add_parser("funnel", help="Attribute full-window misses to coverage, role, or publication")
+    funnel_args.add_argument("fixtures", type=Path)
+    funnel_args.add_argument("results", type=Path)
+    funnel_args.add_argument("--json", type=Path)
+    funnel_args.add_argument("--iou", type=float, default=0.35)
     args = parser.parse_args()
     try:
         if args.command == "prepare":
             prepare(args.manifest, args.images, args.output)
         elif args.command == "replay":
-            replay(args.probe, args.fixtures, args.output, args.model, args.timeout)
+            if args.layouts and args.model is None:
+                parser.error("--layouts requires --model")
+            replay(args.probe, args.fixtures, args.output, args.model, args.timeout, args.layouts)
+        elif args.command == "funnel" and 0 < args.iou <= 1:
+            funnel(args.fixtures, args.results, args.json, args.iou)
         elif 0 < args.iou <= 1:
             score(args.fixtures, args.report, args.json, args.iou, args.model_only)
         else:

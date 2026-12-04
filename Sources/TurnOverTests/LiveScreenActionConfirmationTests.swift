@@ -3,6 +3,49 @@ import CoreGraphics
 import TurnOverCore
 
 func liveScreenActionConfirmationTests() {
+    test("live screen action: checkbox feedback requires an observed mark and remaining chrome") {
+        let frame = CGRect(x: -50, y: 20, width: 70, height: 48)
+        let mark = CGRect(x: -27, y: 35, width: 18, height: 18)
+
+        func picture(_ state: Bool?, backing: CGFloat) -> CGImage? {
+            guard let context = CGContext(data: nil, width: Int(frame.width * backing), height: Int(frame.height * backing),
+                                          bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            context.scaleBy(x: backing, y: backing)
+            context.translateBy(x: -frame.minX, y: frame.maxY)
+            context.scaleBy(x: 1, y: -1)
+            context.setFillColor(gray: 0.94, alpha: 1)
+            context.fill(frame)
+            if let state {
+                if state {
+                    context.setFillColor(red: 0.1, green: 0.35, blue: 0.85, alpha: 1)
+                } else {
+                    context.setFillColor(gray: 0.44, alpha: 1)
+                }
+                context.fill(mark)
+                if state {
+                    context.setStrokeColor(gray: 1, alpha: 1)
+                    context.setLineWidth(2.3)
+                    context.move(to: CGPoint(x: mark.minX + 4, y: mark.minY + 9))
+                    context.addLine(to: CGPoint(x: mark.minX + 8, y: mark.minY + 13))
+                    context.addLine(to: CGPoint(x: mark.minX + 14, y: mark.minY + 5))
+                    context.strokePath()
+                }
+            }
+            return context.makeImage()
+        }
+
+        for backing in [1.0, 2.0] {
+            func read(_ state: Bool?, at point: CGRect? = nil) -> Bool? {
+                picture(state, backing: backing).flatMap { LiveScreenCheckboxChange.mark(in: $0, bounds: frame, at: point ?? mark) }
+            }
+            expect(read(false), false)
+            expect(read(true), true)
+            expect(read(nil), nil)
+            expect(read(true, at: mark.offsetBy(dx: 8, dy: 0)), nil)
+        }
+    }
+
     test("live screen slider adjustments use observed thumb motion when OCR redraws") {
         let bounds = CGRect(x: 20, y: 20, width: 480, height: 20)
         func node(position: CGFloat?, value: LiveScreenValue?, trackOffset: CGFloat = 0) -> LiveScreenNode {

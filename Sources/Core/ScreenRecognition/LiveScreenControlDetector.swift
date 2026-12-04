@@ -18,6 +18,11 @@ package actor LiveScreenControlDetector {
         }
     }
 
+    nonisolated package struct Inference: Sendable {
+        package var proposals: [Proposal] = []
+        package var tiles: [CGRect] = []
+    }
+
     static let bundled = LiveScreenControlDetector(modelURL: Bundle.main.url(forResource: "VisualControls", withExtension: "mlmodelc"))
 
     private let modelURL: URL?
@@ -54,19 +59,27 @@ package actor LiveScreenControlDetector {
     package func proposals(in image: CGImage, frame: CGRect, priorityAreas: [CGRect] = [],
                            tileLimit: Int = 4, minimumConfidence: Float = 0.35,
                            precision: Bool = false) -> [Proposal] {
-        guard !Task.isCancelled, let model = loadedModel() else { return [] }
+        infer(in: image, frame: frame, priorityAreas: priorityAreas, tileLimit: tileLimit,
+              minimumConfidence: minimumConfidence, precision: precision).proposals
+    }
+
+    package func infer(in image: CGImage, frame: CGRect, priorityAreas: [CGRect] = [],
+                       tileLimit: Int, minimumConfidence: Float, precision: Bool = false) -> Inference {
+        guard !Task.isCancelled, let model = loadedModel() else { return Inference() }
         let pixels = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-        guard let transform = LiveScreenPixelTransform(pixels: pixels, points: frame) else { return [] }
+        guard let transform = LiveScreenPixelTransform(pixels: pixels, points: frame) else { return Inference() }
         let tiles = Self.tiles(in: pixels, transform: transform, priorityAreas: priorityAreas,
                                limit: max(0, tileLimit), precision: precision)
         var proposed: [Proposal] = []
+        var visited: [CGRect] = []
         let request = VNCoreMLRequest(model: model)
         request.imageCropAndScaleOption = .scaleFill
         for tile in tiles {
-            guard !Task.isCancelled else { return [] }
+            guard !Task.isCancelled else { return Inference() }
             guard let crop = image.cropping(to: tile), crop.width >= 32, crop.height >= 32,
                   let input = Self.modelInput(crop),
                   (try? VNImageRequestHandler(cgImage: input.image).perform([request])) != nil else { continue }
+            visited.append(transform.screenRect(forPixels: tile))
             let observations = request.results ?? []
             let reported = observations.compactMap { item -> Proposal? in
                 guard let object = item as? VNRecognizedObjectObservation, let label = object.labels.first,
@@ -85,7 +98,7 @@ package actor LiveScreenControlDetector {
                 proposed.append(Proposal(role: output.role, bounds: transform.screenRect(forPixels: box), confidence: output.confidence))
             }
         }
-        return Self.merged(proposed)
+        return Inference(proposals: Self.merged(proposed), tiles: visited)
     }
 
     nonisolated static func merged(_ proposed: [Proposal]) -> [Proposal] {

@@ -5,7 +5,7 @@ import Foundation
 /// Uses the fast scan to find places worth rereading at the capture's native resolution.
 nonisolated enum LiveScreenDetail {
     static func areas(frame: CGRect, image: CGImage, contours: [LiveScreenDetection.Contour],
-                      observations: [LiveScreenObservation]) -> [CGRect] {
+                      observations: [LiveScreenObservation]) -> (regions: [CGRect], rows: [CGRect]) {
         let scale = min(CGFloat(image.width) / frame.width, CGFloat(image.height) / frame.height)
         let likelyControls = observations.compactMap(\.hitRect)
         let readText = observations.filter { $0.role == .staticText }.map(\.bounds)
@@ -21,14 +21,15 @@ nonisolated enum LiveScreenDetail {
         var seeds: [CGRect] = []
         for rect in compact where !seeds.contains(where: { $0.insetBy(dx: -4, dy: -4).contains(center(rect)) }) {
             seeds.append(rect)
-            if seeds.count == 72 { break }
+            if seeds.count == 140 { break }
         }
-        let regions = seeds.map { rect in
+        let loose = Array(seeds.prefix(72))
+        let regions = loose.map { rect in
             // Keep the mark, its possible label and enough of the adjacent rows to identify grouped controls.
             CGRect(x: rect.midX - 58, y: rect.midY - 60, width: 240, height: 120).intersection(frame)
         }.filter { $0.width >= 40 && $0.height >= 35 }
         let ranked = regions.map { region in
-            (region, seeds.reduce(0) { $0 + (region.contains(center($1)) ? 1 : 0) })
+            (region, loose.reduce(0) { $0 + (region.contains(center($1)) ? 1 : 0) })
         }.sorted { a, b in
             if a.1 != b.1 { return a.1 > b.1 }
             if a.0.minY != b.0.minY { return a.0.minY < b.0.minY }
@@ -39,7 +40,7 @@ nonisolated enum LiveScreenDetail {
             selected.append(region)
             if selected.count == 6 { break }
         }
-        return selected
+        return (selected, LiveScreenControlRows.regions(for: seeds, in: frame))
     }
 
     static func recover(_ image: CGImage, frame: CGRect, accurateText: Bool,
@@ -55,7 +56,10 @@ nonisolated enum LiveScreenDetail {
 
     private static func completeControl(_ item: LiveScreenObservation, in frame: CGRect) -> Bool {
         // A cropped rail or panel edge can look like a track. Its actionable geometry needs room on all sides.
-        guard let hit = item.hitRect, frame.insetBy(dx: 3, dy: 3).contains(hit) else { return false }
+        guard let hit = item.hitRect else {
+            return item.visualCandidateRole != nil && frame.insetBy(dx: 3, dy: 3).contains(item.bounds)
+        }
+        guard frame.insetBy(dx: 3, dy: 3).contains(hit) else { return false }
         if let slider = item.slider {
             let interior = frame.insetBy(dx: 6, dy: 6)
             return interior.contains(slider.start) && interior.contains(slider.end)
@@ -124,6 +128,9 @@ nonisolated enum LiveScreenDetail {
         if let index = result.firstIndex(where: { $0.role == .image && sameControl($0.bounds, bounds) }) {
             var updated = glyph
             if !result[index].label.isEmpty { updated.label = result[index].label }
+            if LiveScreenGeometry.near(result[index].bounds, bounds, within: 4) {
+                updated.hasIndependentShapeEvidence = glyph.hasIndependentShapeEvidence || result[index].hasIndependentShapeEvidence
+            }
             result[index] = updated
         } else {
             result.append(glyph)

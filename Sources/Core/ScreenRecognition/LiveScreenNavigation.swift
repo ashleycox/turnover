@@ -337,6 +337,25 @@ package final class LiveScreenNavigation {
         inspection = nil
     }
 
+    private func describeCurrentIcon(expectedID id: UInt64) {
+        guard isReading, currentID == id else { return }
+        cancelInspection()
+        let generation = sessionGeneration
+        let session = self.session
+        inspection = Task { [weak self, weak session] in
+            let description = await session?.describeIcon(id: id)
+            guard !Task.isCancelled, let self else { return }
+            self.inspection = nil
+            guard self.sessionGeneration == generation, self.isReading, self.currentID == id else { return }
+            let message = if let description {
+                String(localized: "Possible icon description, \(description)", comment: "An on-device model's description of a visible icon")
+            } else {
+                String(localized: "No icon description available", comment: "The model could not describe the current icon")
+            }
+            self.speak([message])
+        }
+    }
+
     package func toFocus() -> Bool {
         guard isReading else { return false }
         let items = activeItems
@@ -418,13 +437,24 @@ package final class LiveScreenNavigation {
                                                 comment: "Reads the recognised control's details and its available actions"), .action { [weak self] in
             _ = self?.inspectCurrent(expectedID: id)
         })
+        let scan = MenuItem(verbatim: String(localized: "Find nearby controls",
+                                             comment: "Looks more closely around the reading cursor"), .action { [weak self] in
+            guard let self, self.session.scanNearby(id: id) else { return }
+            self.speak([String(localized: "Scanning near current item", comment: "Started a local screen recognition scan")])
+        })
         let items = actions(for: current).map { title, action in
             MenuItem(verbatim: title, .action { [weak self] in
                 guard let self, self.isReading, self.currentID == id else { return }
                 self.session.perform(action, on: id)
             })
         }
-        TurnOverMenu.shared.openList("Actions", items: [inspect] + items)
+        var tools = [inspect]
+        if popupID == nil, current.role != .passwordEdit, !current.isKeyboardChoice { tools.append(scan) }
+        if LiveScreenIconLabels.canDescribe(current.observation) {
+            tools.append(MenuItem(verbatim: String(localized: "Describe icon", comment: "Asks for an on-device icon description"),
+                                  .action { [weak self] in self?.describeCurrentIcon(expectedID: id) }))
+        }
+        TurnOverMenu.shared.openList("Actions", items: tools + items)
         return true
     }
 
@@ -620,7 +650,6 @@ package final class LiveScreenNavigation {
     private func report(_ item: LiveScreenNode) {
         speak(Self.words(for: item))
         Braille.recognizedItemChanged()
-        if item.label.isEmpty { session.refineIcon(id: item.id) }
     }
 
     private static func roleDescription(for node: LiveScreenNode) -> String {
@@ -690,6 +719,10 @@ package final class LiveScreenNavigation {
         if !actions.isEmpty {
             words.append(String(localized: "Available actions are \(ListFormatter.localizedString(byJoining: actions))",
                                 comment: "Introduces actions the recognised control currently offers"))
+            if item.role == .image, item.observation.visualCandidateRole == .button {
+                words.append(String(localized: "Activation will be checked before input.",
+                                    comment: "A visual button still needs live confirmation"))
+            }
         } else if item.isKeyboardChoice, item.state.isEnabled != false, item.state.isFocused != true {
             words.append(String(localized: "Use Up or Down to highlight the choice before activating it.",
                                 comment: "The recognised menu item can only activate when the application highlights it"))

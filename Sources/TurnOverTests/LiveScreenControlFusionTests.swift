@@ -62,7 +62,7 @@ func liveScreenControlFusionTests() {
                 expect(candidates.first?.role, .image)
                 expect(candidates.first?.visualCandidateRole, .button)
                 expect(candidates.first?.hitRect, nil)
-                check(candidates.first?.hasRecognisedSymbol == true, "the silhouette can support a later hover check")
+                check(candidates.first?.hasIndependentShapeEvidence == true, "the silhouette can support a later hover check")
             }
         }
     }

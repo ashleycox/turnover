@@ -5028,6 +5028,9 @@
         }
       }
     },
+    "Activation will be checked before input." : {
+      "comment" : "A visual button still needs live confirmation"
+    },
     "Activities: sets of speech, verbosity, web and braille settings, by hand or for an app (VO-X)" : {
       "comment" : "A command, as the key list and keyboard help say it",
       "localizations" : {
@@ -8156,6 +8159,9 @@
     "Deleting %@, 2 sessions" : {
       "comment" : "Acknowledges a requested deletion; does not claim success"
     },
+    "Describe icon" : {
+      "comment" : "Asks for an on-device icon description"
+    },
     "Describe the image at the cursor" : {
       "localizations" : {
         "ru" : {
@@ -9327,6 +9333,9 @@
           }
         }
       }
+    },
+    "Find nearby controls" : {
+      "comment" : "Looks more closely around the reading cursor"
     },
     "Finder" : {
       "comment" : "A group of commands in the key list",
@@ -15700,6 +15709,9 @@
         }
       }
     },
+    "No icon description available" : {
+      "comment" : "The model could not describe the current icon"
+    },
     "No item to change here" : {
       "comment" : "Spoken message",
       "localizations" : {
@@ -17719,6 +17731,9 @@
           }
         }
       }
+    },
+    "Possible icon description, %@" : {
+      "comment" : "An on-device model's description of a visible icon"
     },
     "Possibly: %@" : {
       "comment" : "A picture's description: what it may show (in English)",
@@ -21643,6 +21658,9 @@
     },
     "Says who looks after it and copies where to write, with its name and version and TurnOver's build" : {
 
+    },
+    "Scanning near current item" : {
+      "comment" : "Started a local screen recognition scan"
     },
     "Screen Curtain" : {
       "comment" : "A braille chord's command, as braille help says it",

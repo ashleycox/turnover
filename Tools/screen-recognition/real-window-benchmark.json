@@ -1,0 +1,2554 @@
+{
+  "version": 1,
+  "captures": [
+    {
+      "source": "real-control-evidence.PfQkE5NV/blender/before/snapshot.png",
+      "size": [
+        3456,
+        2004
+      ],
+      "points": [
+        1728,
+        1002
+      ],
+      "family": "Blender",
+      "split": "held-out",
+      "sha256": "87284d0a123ed44d2049cccf4455e220344c7d12cf5934aa0c2e88769d97ac6b",
+      "panels": [
+        [
+          0,
+          215,
+          146,
+          772
+        ],
+        [
+          2320,
+          120,
+          514,
+          102
+        ],
+        [
+          2640,
+          235,
+          190,
+          423
+        ],
+        [
+          2844,
+          120,
+          612,
+          336
+        ],
+        [
+          2916,
+          654,
+          526,
+          554
+        ],
+        [
+          1198,
+          1828,
+          340,
+          59
+        ]
+      ],
+      "exclusions": [
+        [
+          378,
+          385,
+          1862,
+          999
+        ],
+        [
+          3358,
+          1958,
+          90,
+          45
+        ]
+      ],
+      "frames": [
+        {
+          "name": "blender-measured-full",
+          "geometry": "capture"
+        },
+        {
+          "name": "blender-measured-left-toolbar",
+          "geometry": "capture",
+          "crop": [
+            0,
+            215,
+            480,
+            800
+          ]
+        },
+        {
+          "name": "blender-measured-properties",
+          "geometry": "capture",
+          "crop": [
+            2843,
+            457,
+            613,
+            1265
+          ]
+        }
+      ],
+      "targets": [
+        {
+          "id": "blender-select-box",
+          "role": "button",
+          "label": "Select Box",
+          "bounds": [
+            34,
+            250,
+            52,
+            50
+          ],
+          "hitBounds": [
+            22,
+            239,
+            76,
+            67
+          ],
+          "route": "pointer",
+          "state": {
+            "selected": true
+          }
+        },
+        {
+          "id": "blender-cursor",
+          "role": "button",
+          "label": "3D Cursor",
+          "bounds": [
+            34,
+            318,
+            52,
+            50
+          ],
+          "hitBounds": [
+            22,
+            307,
+            76,
+            69
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-move",
+          "role": "button",
+          "label": "Move",
+          "bounds": [
+            34,
+            396,
+            52,
+            50
+          ],
+          "hitBounds": [
+            22,
+            389,
+            76,
+            65
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-rotate",
+          "role": "button",
+          "label": "Rotate",
+          "bounds": [
+            34,
+            470,
+            52,
+            50
+          ],
+          "hitBounds": [
+            22,
+            455,
+            76,
+            69
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-scale",
+          "role": "button",
+          "label": "Scale",
+          "bounds": [
+            34,
+            542,
+            52,
+            50
+          ],
+          "hitBounds": [
+            22,
+            525,
+            76,
+            70
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-transform",
+          "role": "button",
+          "label": "Transform",
+          "bounds": [
+            34,
+            608,
+            52,
+            50
+          ],
+          "hitBounds": [
+            22,
+            596,
+            76,
+            70
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-annotate",
+          "role": "button",
+          "label": "Annotate",
+          "bounds": [
+            34,
+            692,
+            52,
+            50
+          ],
+          "hitBounds": [
+            22,
+            678,
+            76,
+            69
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-measure",
+          "role": "button",
+          "label": "Measure",
+          "bounds": [
+            34,
+            758,
+            52,
+            50
+          ],
+          "hitBounds": [
+            22,
+            748,
+            76,
+            69
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-add-cube",
+          "role": "button",
+          "label": "Add Cube",
+          "bounds": [
+            34,
+            838,
+            52,
+            50
+          ],
+          "hitBounds": [
+            22,
+            829,
+            76,
+            66
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-bisect",
+          "role": "button",
+          "label": "Bisect",
+          "bounds": [
+            34,
+            930,
+            52,
+            50
+          ],
+          "hitBounds": [
+            22,
+            908,
+            76,
+            68
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-zoom",
+          "role": "button",
+          "label": "Zoom View",
+          "bounds": [
+            2772,
+            424,
+            34,
+            34
+          ],
+          "hitBounds": [
+            2762,
+            408,
+            58,
+            62
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-pan",
+          "role": "button",
+          "label": "Pan View",
+          "bounds": [
+            2772,
+            484,
+            34,
+            36
+          ],
+          "hitBounds": [
+            2762,
+            470,
+            58,
+            62
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-camera-view",
+          "role": "button",
+          "label": "Camera View",
+          "bounds": [
+            2772,
+            546,
+            34,
+            30
+          ],
+          "hitBounds": [
+            2762,
+            532,
+            58,
+            60
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-projection",
+          "role": "button",
+          "label": "Toggle Perspective/Orthographic",
+          "bounds": [
+            2772,
+            604,
+            36,
+            34
+          ],
+          "hitBounds": [
+            2762,
+            592,
+            58,
+            62
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-gizmos",
+          "role": "button",
+          "label": "Show Gizmos",
+          "bounds": [
+            2400,
+            128,
+            32,
+            30
+          ],
+          "hitBounds": [
+            2396,
+            122,
+            40,
+            42
+          ],
+          "route": "pointer",
+          "state": {
+            "selected": true
+          }
+        },
+        {
+          "id": "blender-overlays",
+          "role": "button",
+          "label": "Show Overlays",
+          "bounds": [
+            2491,
+            128,
+            30,
+            30
+          ],
+          "hitBounds": [
+            2488,
+            122,
+            38,
+            42
+          ],
+          "route": "pointer",
+          "state": {
+            "selected": true
+          }
+        },
+        {
+          "id": "blender-xray",
+          "role": "button",
+          "label": "Toggle X-Ray",
+          "bounds": [
+            2582,
+            128,
+            28,
+            30
+          ],
+          "hitBounds": [
+            2576,
+            122,
+            40,
+            42
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-wireframe",
+          "role": "button",
+          "label": "Wireframe",
+          "bounds": [
+            2628,
+            128,
+            34,
+            30
+          ],
+          "hitBounds": [
+            2626,
+            122,
+            40,
+            42
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-solid",
+          "role": "button",
+          "label": "Solid",
+          "bounds": [
+            2666,
+            128,
+            36,
+            30
+          ],
+          "hitBounds": [
+            2665,
+            122,
+            38,
+            42
+          ],
+          "route": "pointer",
+          "state": {
+            "selected": true
+          }
+        },
+        {
+          "id": "blender-material-preview",
+          "role": "button",
+          "label": "Material Preview",
+          "bounds": [
+            2705,
+            128,
+            34,
+            30
+          ],
+          "hitBounds": [
+            2704,
+            122,
+            38,
+            42
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-rendered",
+          "role": "button",
+          "label": "Rendered",
+          "bounds": [
+            2744,
+            128,
+            36,
+            30
+          ],
+          "hitBounds": [
+            2742,
+            122,
+            38,
+            42
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-visibility-0",
+          "role": "toggleButton",
+          "label": "Camera viewport visibility",
+          "bounds": [
+            3356,
+            260,
+            28,
+            20
+          ],
+          "hitBounds": [
+            3352,
+            252,
+            36,
+            36
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-render-0",
+          "role": "toggleButton",
+          "label": "Camera render visibility",
+          "bounds": [
+            3396,
+            256,
+            30,
+            30
+          ],
+          "hitBounds": [
+            3390,
+            252,
+            40,
+            36
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-visibility-1",
+          "role": "toggleButton",
+          "label": "Light viewport visibility",
+          "bounds": [
+            3356,
+            300,
+            28,
+            20
+          ],
+          "hitBounds": [
+            3352,
+            292,
+            36,
+            36
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-render-1",
+          "role": "toggleButton",
+          "label": "Light render visibility",
+          "bounds": [
+            3396,
+            296,
+            30,
+            30
+          ],
+          "hitBounds": [
+            3390,
+            292,
+            40,
+            36
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-visibility-2",
+          "role": "toggleButton",
+          "label": "Test Cube viewport visibility",
+          "bounds": [
+            3356,
+            340,
+            28,
+            20
+          ],
+          "hitBounds": [
+            3352,
+            332,
+            36,
+            36
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-render-2",
+          "role": "toggleButton",
+          "label": "Test Cube render visibility",
+          "bounds": [
+            3396,
+            336,
+            30,
+            30
+          ],
+          "hitBounds": [
+            3390,
+            332,
+            40,
+            36
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-transform-number-0",
+          "role": "editableText",
+          "label": "Location X",
+          "bounds": [
+            3218,
+            736,
+            48,
+            24
+          ],
+          "hitBounds": [
+            3122,
+            728,
+            216,
+            38
+          ],
+          "route": "pointer",
+          "state": {
+            "value": "0 m"
+          }
+        },
+        {
+          "id": "blender-transform-number-1",
+          "role": "editableText",
+          "label": "Location Y",
+          "bounds": [
+            3218,
+            776,
+            48,
+            24
+          ],
+          "hitBounds": [
+            3122,
+            768,
+            216,
+            38
+          ],
+          "route": "pointer",
+          "state": {
+            "value": "0 m"
+          }
+        },
+        {
+          "id": "blender-transform-number-2",
+          "role": "editableText",
+          "label": "Location Z",
+          "bounds": [
+            3218,
+            816,
+            48,
+            24
+          ],
+          "hitBounds": [
+            3122,
+            808,
+            216,
+            38
+          ],
+          "route": "pointer",
+          "state": {
+            "value": "0 m"
+          }
+        },
+        {
+          "id": "blender-transform-number-3",
+          "role": "editableText",
+          "label": "Rotation X",
+          "bounds": [
+            3218,
+            866,
+            48,
+            24
+          ],
+          "hitBounds": [
+            3122,
+            858,
+            216,
+            38
+          ],
+          "route": "pointer",
+          "state": {
+            "value": "0\u00b0"
+          }
+        },
+        {
+          "id": "blender-transform-number-4",
+          "role": "editableText",
+          "label": "Rotation Y",
+          "bounds": [
+            3218,
+            906,
+            48,
+            24
+          ],
+          "hitBounds": [
+            3122,
+            898,
+            216,
+            38
+          ],
+          "route": "pointer",
+          "state": {
+            "value": "0\u00b0"
+          }
+        },
+        {
+          "id": "blender-transform-number-5",
+          "role": "editableText",
+          "label": "Rotation Z",
+          "bounds": [
+            3218,
+            946,
+            48,
+            24
+          ],
+          "hitBounds": [
+            3122,
+            938,
+            216,
+            38
+          ],
+          "route": "pointer",
+          "state": {
+            "value": "0\u00b0"
+          }
+        },
+        {
+          "id": "blender-jump-start",
+          "role": "button",
+          "label": "Jump to Start",
+          "bounds": [
+            1220,
+            1840,
+            34,
+            28
+          ],
+          "hitBounds": [
+            1214,
+            1832,
+            40,
+            42
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-previous-keyframe",
+          "role": "button",
+          "label": "Previous Keyframe",
+          "bounds": [
+            1260,
+            1840,
+            34,
+            28
+          ],
+          "hitBounds": [
+            1254,
+            1832,
+            40,
+            42
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-play-reverse",
+          "role": "button",
+          "label": "Play Reverse",
+          "bounds": [
+            1300,
+            1840,
+            34,
+            28
+          ],
+          "hitBounds": [
+            1294,
+            1832,
+            40,
+            42
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-play",
+          "role": "button",
+          "label": "Play",
+          "bounds": [
+            1338,
+            1840,
+            34,
+            28
+          ],
+          "hitBounds": [
+            1332,
+            1832,
+            40,
+            42
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-next-keyframe",
+          "role": "button",
+          "label": "Next Keyframe",
+          "bounds": [
+            1376,
+            1840,
+            34,
+            28
+          ],
+          "hitBounds": [
+            1370,
+            1832,
+            40,
+            42
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "blender-jump-end",
+          "role": "button",
+          "label": "Jump to End",
+          "bounds": [
+            1416,
+            1840,
+            34,
+            28
+          ],
+          "hitBounds": [
+            1410,
+            1832,
+            40,
+            42
+          ],
+          "route": "pointer"
+        }
+      ]
+    },
+    {
+      "source": "real-control-evidence.PfQkE5NV/orca/before/snapshot.png",
+      "size": [
+        2400,
+        1600
+      ],
+      "points": [
+        1200,
+        800
+      ],
+      "family": "OrcaSlicer",
+      "split": "held-out",
+      "sha256": "36017bac01ded944bed826108b0129bb933b2504f1134a13c39c2469b9d359ca",
+      "panels": [
+        [
+          868,
+          123,
+          1532,
+          76
+        ],
+        [
+          0,
+          175,
+          780,
+          1425
+        ],
+        [
+          1966,
+          610,
+          143,
+          330
+        ],
+        [
+          1040,
+          1330,
+          100,
+          270
+        ]
+      ],
+      "exclusions": [
+        [
+          1454,
+          1070,
+          305,
+          113
+        ],
+        [
+          2057,
+          1133,
+          80,
+          46
+        ]
+      ],
+      "frames": [
+        {
+          "name": "orca-measured-full",
+          "geometry": "capture"
+        },
+        {
+          "name": "orca-measured-viewport-toolbar",
+          "geometry": "capture",
+          "crop": [
+            868,
+            123,
+            1532,
+            215
+          ]
+        },
+        {
+          "name": "orca-measured-quality-controls",
+          "geometry": "capture",
+          "crop": [
+            0,
+            847,
+            781,
+            750
+          ]
+        }
+      ],
+      "targets": [
+        {
+          "id": "orca-add-model",
+          "role": "button",
+          "label": "Add Model",
+          "bounds": [
+            888,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            882,
+            128,
+            60,
+            66
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "orca-add-plate",
+          "role": "button",
+          "label": "Add Plate",
+          "bounds": [
+            950,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            944,
+            128,
+            60,
+            66
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "orca-orient",
+          "role": "button",
+          "label": "Auto Orient",
+          "bounds": [
+            1012,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            1006,
+            128,
+            60,
+            66
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "orca-arrange",
+          "role": "button",
+          "label": "Arrange",
+          "bounds": [
+            1074,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            1068,
+            128,
+            60,
+            66
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "orca-add-instance",
+          "role": "button",
+          "label": "Add Instance",
+          "bounds": [
+            1144,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            1138,
+            128,
+            60,
+            66
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "orca-remove-instance",
+          "role": "button",
+          "label": "Remove Instance",
+          "bounds": [
+            1206,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            1200,
+            128,
+            60,
+            66
+          ],
+          "route": "read-only",
+          "state": {
+            "enabled": false
+          }
+        },
+        {
+          "id": "orca-split-objects",
+          "role": "button",
+          "label": "Split To Objects",
+          "bounds": [
+            1268,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            1262,
+            128,
+            60,
+            66
+          ],
+          "route": "read-only",
+          "state": {
+            "enabled": false
+          }
+        },
+        {
+          "id": "orca-split-parts",
+          "role": "button",
+          "label": "Split To Parts",
+          "bounds": [
+            1330,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            1324,
+            128,
+            60,
+            66
+          ],
+          "route": "read-only",
+          "state": {
+            "enabled": false
+          }
+        },
+        {
+          "id": "orca-layers",
+          "role": "button",
+          "label": "Layer stack icon",
+          "bounds": [
+            1392,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            1386,
+            128,
+            60,
+            66
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "orca-move",
+          "role": "button",
+          "label": "Move",
+          "bounds": [
+            1491,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            1485,
+            128,
+            60,
+            66
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "orca-rotate",
+          "role": "button",
+          "label": "Rotate",
+          "bounds": [
+            1553,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            1547,
+            128,
+            60,
+            66
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "orca-scale",
+          "role": "button",
+          "label": "Scale",
+          "bounds": [
+            1615,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            1609,
+            128,
+            60,
+            66
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "orca-lay-flat",
+          "role": "button",
+          "label": "Lay on Face",
+          "bounds": [
+            1677,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            1671,
+            128,
+            60,
+            66
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "orca-cut",
+          "role": "button",
+          "label": "Cut",
+          "bounds": [
+            1739,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            1733,
+            128,
+            60,
+            66
+          ],
+          "route": "read-only",
+          "state": {
+            "enabled": false
+          }
+        },
+        {
+          "id": "orca-support-paint",
+          "role": "button",
+          "label": "Support Painting",
+          "bounds": [
+            1801,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            1795,
+            128,
+            60,
+            66
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "orca-seam-paint",
+          "role": "button",
+          "label": "Seam Painting",
+          "bounds": [
+            1863,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            1857,
+            128,
+            60,
+            66
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "orca-segmentation",
+          "role": "button",
+          "label": "Dotted brush icon",
+          "bounds": [
+            1925,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            1919,
+            128,
+            60,
+            66
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "orca-fuzzy-skin",
+          "role": "button",
+          "label": "Textured surface icon",
+          "bounds": [
+            1987,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            1981,
+            128,
+            60,
+            66
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "orca-text",
+          "role": "button",
+          "label": "Text",
+          "bounds": [
+            2049,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            2043,
+            128,
+            60,
+            66
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "orca-measure",
+          "role": "button",
+          "label": "Measure",
+          "bounds": [
+            2111,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            2105,
+            128,
+            60,
+            66
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "orca-ironing",
+          "role": "button",
+          "label": "Iron icon",
+          "bounds": [
+            2173,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            2167,
+            128,
+            60,
+            66
+          ],
+          "route": "read-only",
+          "state": {
+            "enabled": false
+          }
+        },
+        {
+          "id": "orca-transform-extra",
+          "role": "button",
+          "label": "Corner handles icon",
+          "bounds": [
+            2235,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            2229,
+            128,
+            60,
+            66
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "orca-assemble",
+          "role": "button",
+          "label": "Assemble",
+          "bounds": [
+            2332,
+            136,
+            48,
+            48
+          ],
+          "hitBounds": [
+            2326,
+            128,
+            60,
+            66
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "orca-printer",
+          "role": "popUpButton",
+          "label": "Generic Belt Printer",
+          "bounds": [
+            170,
+            290,
+            266,
+            34
+          ],
+          "hitBounds": [
+            26,
+            248,
+            582,
+            120
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "orca-variant",
+          "role": "popUpButton",
+          "label": "Variant 0.4",
+          "bounds": [
+            632,
+            292,
+            76,
+            32
+          ],
+          "hitBounds": [
+            618,
+            248,
+            138,
+            120
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "orca-nozzle",
+          "role": "popUpButton",
+          "label": "Standard nozzle",
+          "bounds": [
+            90,
+            414,
+            154,
+            26
+          ],
+          "hitBounds": [
+            80,
+            404,
+            668,
+            44
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "orca-filament",
+          "role": "popUpButton",
+          "label": "Generic PLA",
+          "bounds": [
+            90,
+            574,
+            208,
+            30
+          ],
+          "hitBounds": [
+            76,
+            562,
+            638,
+            60
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "orca-print-profile",
+          "role": "popUpButton",
+          "label": "0.20mm Standard",
+          "bounds": [
+            80,
+            738,
+            468,
+            28
+          ],
+          "hitBounds": [
+            68,
+            728,
+            570,
+            48
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "orca-search-settings",
+          "role": "button",
+          "label": "Search settings",
+          "bounds": [
+            724,
+            734,
+            32,
+            32
+          ],
+          "hitBounds": [
+            718,
+            724,
+            46,
+            46
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "orca-layer-height",
+          "role": "editableText",
+          "label": "Layer height",
+          "bounds": [
+            502,
+            938,
+            32,
+            26
+          ],
+          "hitBounds": [
+            492,
+            928,
+            240,
+            48
+          ],
+          "route": "pointer",
+          "state": {
+            "value": "0.2 mm"
+          }
+        },
+        {
+          "id": "orca-first-layer-height",
+          "role": "editableText",
+          "label": "First layer height",
+          "bounds": [
+            502,
+            996,
+            32,
+            26
+          ],
+          "hitBounds": [
+            492,
+            986,
+            240,
+            48
+          ],
+          "route": "pointer",
+          "state": {
+            "value": "0.2 mm"
+          }
+        },
+        {
+          "id": "orca-mixed-sublayer",
+          "role": "checkBox",
+          "label": "Mixed color sublayer",
+          "bounds": [
+            492,
+            1052,
+            30,
+            30
+          ],
+          "hitBounds": [
+            492,
+            1052,
+            30,
+            30
+          ],
+          "route": "pointer",
+          "state": {
+            "checked": false
+          }
+        },
+        {
+          "id": "orca-seam",
+          "role": "popUpButton",
+          "label": "Seam position",
+          "bounds": [
+            506,
+            1182,
+            130,
+            30
+          ],
+          "hitBounds": [
+            492,
+            1174,
+            240,
+            48
+          ],
+          "route": "pointer",
+          "state": {
+            "value": "Aligned"
+          }
+        },
+        {
+          "id": "orca-precise-wall",
+          "role": "checkBox",
+          "label": "Precise wall",
+          "bounds": [
+            490,
+            1310,
+            32,
+            32
+          ],
+          "hitBounds": [
+            490,
+            1310,
+            32,
+            32
+          ],
+          "route": "pointer",
+          "state": {
+            "checked": true
+          }
+        },
+        {
+          "id": "orca-one-wall-first",
+          "role": "checkBox",
+          "label": "Only one wall on first layer",
+          "bounds": [
+            492,
+            1442,
+            30,
+            30
+          ],
+          "hitBounds": [
+            492,
+            1442,
+            30,
+            30
+          ],
+          "route": "pointer",
+          "state": {
+            "checked": false
+          }
+        },
+        {
+          "id": "orca-one-wall-top",
+          "role": "checkBox",
+          "label": "Only one wall on top surfaces",
+          "bounds": [
+            492,
+            1500,
+            30,
+            30
+          ],
+          "hitBounds": [
+            492,
+            1500,
+            30,
+            30
+          ],
+          "route": "pointer",
+          "state": {
+            "checked": false
+          }
+        },
+        {
+          "id": "orca-view-cube",
+          "role": "button",
+          "label": "View Cube",
+          "bounds": [
+            1074,
+            1354,
+            36,
+            36
+          ],
+          "hitBounds": [
+            1058,
+            1336,
+            70,
+            70
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "orca-view-menu",
+          "role": "menuButton",
+          "label": "View options",
+          "bounds": [
+            1076,
+            1440,
+            34,
+            30
+          ],
+          "hitBounds": [
+            1058,
+            1420,
+            70,
+            70
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "orca-magnifier",
+          "role": "button",
+          "label": "Viewport magnifier",
+          "bounds": [
+            1074,
+            1520,
+            36,
+            34
+          ],
+          "hitBounds": [
+            1056,
+            1504,
+            70,
+            70
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "orca-delete-plate",
+          "role": "button",
+          "label": "Delete Plate",
+          "bounds": [
+            1974,
+            622,
+            44,
+            28
+          ],
+          "hitBounds": [
+            1966,
+            616,
+            60,
+            40
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "orca-orient-plate",
+          "role": "button",
+          "label": "Orient Plate",
+          "bounds": [
+            1986,
+            674,
+            44,
+            28
+          ],
+          "hitBounds": [
+            1978,
+            668,
+            60,
+            40
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "orca-arrange-plate",
+          "role": "button",
+          "label": "Arrange Plate",
+          "bounds": [
+            1996,
+            724,
+            44,
+            28
+          ],
+          "hitBounds": [
+            1988,
+            718,
+            60,
+            40
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "orca-lock-plate",
+          "role": "button",
+          "label": "Lock Plate",
+          "bounds": [
+            2006,
+            780,
+            44,
+            28
+          ],
+          "hitBounds": [
+            1998,
+            774,
+            60,
+            40
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "orca-plate-settings",
+          "role": "button",
+          "label": "Plate Settings",
+          "bounds": [
+            2018,
+            836,
+            44,
+            28
+          ],
+          "hitBounds": [
+            2010,
+            830,
+            60,
+            40
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "orca-move-plate",
+          "role": "button",
+          "label": "Move Plate",
+          "bounds": [
+            2028,
+            896,
+            44,
+            28
+          ],
+          "hitBounds": [
+            2020,
+            890,
+            60,
+            40
+          ],
+          "route": "pointer"
+        }
+      ]
+    },
+    {
+      "source": "real-control-evidence.PfQkE5NV/winmerge/before/snapshot.png",
+      "size": [
+        2576,
+        1438
+      ],
+      "points": [
+        1288,
+        719
+      ],
+      "family": "Wine WinMerge",
+      "split": "held-out",
+      "sha256": "b5a2ba76d2eac2035dfdf64253b69b69ddd4aa69a64d80cf7a39f99f01765ead",
+      "panels": [
+        [
+          0,
+          65,
+          1175,
+          90
+        ],
+        [
+          0,
+          153,
+          2576,
+          174
+        ]
+      ],
+      "exclusions": [
+        [
+          228,
+          112,
+          10,
+          41
+        ],
+        [
+          2020,
+          1408,
+          260,
+          27
+        ]
+      ],
+      "frames": [
+        {
+          "name": "winmerge-measured-full",
+          "geometry": "capture"
+        },
+        {
+          "name": "winmerge-measured-toolbar",
+          "geometry": "capture",
+          "crop": [
+            0,
+            65,
+            1175,
+            110
+          ]
+        }
+      ],
+      "targets": [
+        {
+          "id": "winmerge-new",
+          "role": "button",
+          "label": "New",
+          "bounds": [
+            26,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            21,
+            108,
+            42,
+            46
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "winmerge-open",
+          "role": "button",
+          "label": "Open",
+          "bounds": [
+            96,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            91,
+            108,
+            42,
+            46
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "winmerge-save",
+          "role": "button",
+          "label": "Save",
+          "bounds": [
+            168,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            163,
+            108,
+            42,
+            46
+          ],
+          "route": "read-only",
+          "state": {
+            "enabled": false
+          }
+        },
+        {
+          "id": "winmerge-undo",
+          "role": "button",
+          "label": "Undo",
+          "bounds": [
+            253,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            248,
+            108,
+            42,
+            46
+          ],
+          "route": "read-only",
+          "state": {
+            "enabled": false
+          }
+        },
+        {
+          "id": "winmerge-redo",
+          "role": "button",
+          "label": "Redo",
+          "bounds": [
+            301,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            296,
+            108,
+            42,
+            46
+          ],
+          "route": "read-only",
+          "state": {
+            "enabled": false
+          }
+        },
+        {
+          "id": "winmerge-diff-view",
+          "role": "button",
+          "label": "Difference view",
+          "bounds": [
+            365,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            360,
+            108,
+            42,
+            46
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "winmerge-next-difference",
+          "role": "button",
+          "label": "Next Difference",
+          "bounds": [
+            429,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            424,
+            108,
+            42,
+            46
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "winmerge-previous-difference",
+          "role": "button",
+          "label": "Previous Difference",
+          "bounds": [
+            477,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            472,
+            108,
+            42,
+            46
+          ],
+          "route": "read-only",
+          "state": {
+            "enabled": false
+          }
+        },
+        {
+          "id": "winmerge-first-difference",
+          "role": "button",
+          "label": "First Difference",
+          "bounds": [
+            540,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            535,
+            108,
+            42,
+            46
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "winmerge-current-difference",
+          "role": "button",
+          "label": "Current Difference",
+          "bounds": [
+            589,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            584,
+            108,
+            42,
+            46
+          ],
+          "route": "read-only",
+          "state": {
+            "enabled": false
+          }
+        },
+        {
+          "id": "winmerge-last-difference",
+          "role": "button",
+          "label": "Last Difference",
+          "bounds": [
+            636,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            631,
+            108,
+            42,
+            46
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "winmerge-copy-right",
+          "role": "button",
+          "label": "Copy to Right",
+          "bounds": [
+            700,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            695,
+            108,
+            42,
+            46
+          ],
+          "route": "read-only",
+          "state": {
+            "enabled": false
+          }
+        },
+        {
+          "id": "winmerge-copy-left",
+          "role": "button",
+          "label": "Copy to Left",
+          "bounds": [
+            750,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            745,
+            108,
+            42,
+            46
+          ],
+          "route": "read-only",
+          "state": {
+            "enabled": false
+          }
+        },
+        {
+          "id": "winmerge-copy-right-and-advance",
+          "role": "button",
+          "label": "Copy to Right and Advance",
+          "bounds": [
+            814,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            809,
+            108,
+            42,
+            46
+          ],
+          "route": "read-only",
+          "state": {
+            "enabled": false
+          }
+        },
+        {
+          "id": "winmerge-copy-left-and-advance",
+          "role": "button",
+          "label": "Copy to Left and Advance",
+          "bounds": [
+            862,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            857,
+            108,
+            42,
+            46
+          ],
+          "route": "read-only",
+          "state": {
+            "enabled": false
+          }
+        },
+        {
+          "id": "winmerge-copy-all-right",
+          "role": "button",
+          "label": "Copy All to Right",
+          "bounds": [
+            925,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            920,
+            108,
+            42,
+            46
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "winmerge-copy-all-left",
+          "role": "button",
+          "label": "Copy All to Left",
+          "bounds": [
+            973,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            968,
+            108,
+            42,
+            46
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "winmerge-options",
+          "role": "button",
+          "label": "Options",
+          "bounds": [
+            1037,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            1032,
+            108,
+            42,
+            46
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "winmerge-refresh",
+          "role": "button",
+          "label": "Refresh",
+          "bounds": [
+            1123,
+            114,
+            32,
+            32
+          ],
+          "hitBounds": [
+            1118,
+            108,
+            42,
+            46
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "winmerge-new-menu",
+          "role": "popUpButton",
+          "label": "New options",
+          "bounds": [
+            70,
+            126,
+            14,
+            12
+          ],
+          "hitBounds": [
+            68,
+            106,
+            18,
+            46
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "winmerge-open-menu",
+          "role": "popUpButton",
+          "label": "Open options",
+          "bounds": [
+            140,
+            126,
+            14,
+            12
+          ],
+          "hitBounds": [
+            138,
+            106,
+            18,
+            46
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "winmerge-save-menu",
+          "role": "popUpButton",
+          "label": "Save options",
+          "bounds": [
+            210,
+            126,
+            14,
+            12
+          ],
+          "hitBounds": [
+            208,
+            106,
+            18,
+            46
+          ],
+          "route": "read-only",
+          "state": {
+            "enabled": false
+          }
+        },
+        {
+          "id": "winmerge-tools-menu",
+          "role": "popUpButton",
+          "label": "Tools options",
+          "bounds": [
+            1081,
+            126,
+            14,
+            12
+          ],
+          "hitBounds": [
+            1079,
+            106,
+            18,
+            46
+          ],
+          "route": "pointer",
+          "state": {
+            "enabled": true
+          }
+        },
+        {
+          "id": "winmerge-menu-file",
+          "role": "menuButton",
+          "label": "File",
+          "bounds": [
+            71,
+            78,
+            33,
+            22
+          ],
+          "hitBounds": [
+            61,
+            69,
+            53,
+            37
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "winmerge-menu-edit",
+          "role": "menuButton",
+          "label": "Edit",
+          "bounds": [
+            181,
+            78,
+            39,
+            22
+          ],
+          "hitBounds": [
+            171,
+            69,
+            59,
+            37
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "winmerge-menu-view",
+          "role": "menuButton",
+          "label": "View",
+          "bounds": [
+            294,
+            78,
+            47,
+            22
+          ],
+          "hitBounds": [
+            284,
+            69,
+            67,
+            37
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "winmerge-menu-merge",
+          "role": "menuButton",
+          "label": "Merge",
+          "bounds": [
+            416,
+            78,
+            63,
+            22
+          ],
+          "hitBounds": [
+            406,
+            69,
+            83,
+            37
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "winmerge-menu-tools",
+          "role": "menuButton",
+          "label": "Tools",
+          "bounds": [
+            550,
+            78,
+            52,
+            22
+          ],
+          "hitBounds": [
+            540,
+            69,
+            72,
+            37
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "winmerge-menu-plugins",
+          "role": "menuButton",
+          "label": "Plugins",
+          "bounds": [
+            675,
+            78,
+            71,
+            22
+          ],
+          "hitBounds": [
+            665,
+            69,
+            91,
+            37
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "winmerge-menu-window",
+          "role": "menuButton",
+          "label": "Window",
+          "bounds": [
+            819,
+            78,
+            87,
+            22
+          ],
+          "hitBounds": [
+            809,
+            69,
+            107,
+            37
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "winmerge-menu-help",
+          "role": "menuButton",
+          "label": "Help",
+          "bounds": [
+            972,
+            78,
+            50,
+            22
+          ],
+          "hitBounds": [
+            962,
+            69,
+            70,
+            37
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "winmerge-close-location",
+          "role": "button",
+          "label": "Close Location Pane",
+          "bounds": [
+            212,
+            167,
+            11,
+            13
+          ],
+          "hitBounds": [
+            206,
+            161,
+            23,
+            23
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "winmerge-left-pane-menu",
+          "role": "menuButton",
+          "label": "Left file options",
+          "bounds": [
+            1324,
+            175,
+            13,
+            16
+          ],
+          "hitBounds": [
+            1317,
+            166,
+            27,
+            32
+          ],
+          "route": "pointer"
+        },
+        {
+          "id": "winmerge-right-pane-menu",
+          "role": "menuButton",
+          "label": "Right file options",
+          "bounds": [
+            2509,
+            175,
+            13,
+            16
+          ],
+          "hitBounds": [
+            2502,
+            166,
+            27,
+            32
+          ],
+          "route": "pointer"
+        }
+      ]
+    }
+  ]
+}

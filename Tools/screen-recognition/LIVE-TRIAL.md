@@ -34,9 +34,35 @@ and the fixture receives no input.
 
 The wrapper reports the path of each trial’s output. `ledger.json` contains window identities and observable control state, with window-specific action receipts. `probe.txt` contains the probe assertions and timings. The application writes its ledger atomically and acknowledges control requests with `lastCommand`. Event receipts use `uptimeNanoseconds` from the same boot clock available to the probe.
 
+For the checkbox trial, the probe times the verified frame, state publication and submission to the speech sink. The
+fixture's own state receipt is the start of the state-to-speech measurement. The trial checks that a full publication
+following the local update retains the cursor and does not repeat the announcement.
+
 ## Foreground checks on 3 December 2026
 
 On arm64 macOS 27.2.1, the canvas probe published its first tree in 1,266 ms. The checkbox announcement arrived 1,413 ms after the activation command and 1,122 ms after the fixture recorded the checked state. Displayed and estimated slider updates took 495 ms and 476 ms respectively. The same run passed the dynamic popup, list selection, radio, inspection, text editing, resize and stale-target checks. The glyph probe sent one click each to a toolbar icon and an isolated magnifier after hover verification. The matching decorative mark received no click.
+
+## Checkbox feedback on 4 December 2026
+
+Three light canvas runs measured 152, 38 and 89 ms from the fixture recording the checked state to speech submission,
+with a median of 89 ms. Command to speech took 495, 405 and 445 ms. Each run recorded one activation and one announcement
+and retained the cursor through the full update. The local visual check took 0–6 ms. A changed caption, missing square
+outline or ambiguous mark leaves the announcement to full recognition.
+
+An explicitly requested press on an unverified icon can use a larger rounded highlight or a change to the glyph's ink.
+These responses must remain local, clear when the pointer leaves and repeat when it returns. The window and pointer are
+checked again before dispatch. An enclosed icon remains readable when its interaction cannot be verified.
+An adjacent tooltip may coexist with a complete rectangular hover highlight whose four sides remain independently
+visible. A tooltip by itself supplies no action evidence.
+
+The recorded Blender Projection control met the reversible ink rule. A later tooltip changed the surrounding area
+and was refused, as were the Move tool's tooltip-only response and a static version label. This replay verifies
+visual evidence only. A second OrcaSlicer window rose above the scoped test window and the probe refused input.
+The disposable UTM guest stayed stopped after both launch routes.
+
+The final light canvas trial measured 117 ms from the checkbox state changing to speech submission. It also
+verified that **Find nearby controls** kept the cursor and sent no input. On the final glyph trial, repeated
+requests sent one click apiece to the toolbar control and isolated magnifier. The decoration received no input.
 
 ## Inspect the drawing without opening a live window
 

@@ -43,6 +43,7 @@ if let folder = opt("--live-screen-fixtures") {
         let width: Double
         let height: Double
         let frameSource: String?
+        let knownAreas: [[Double]]?
     }
     Task { @MainActor in
         do {
@@ -54,6 +55,11 @@ if let folder = opt("--live-screen-fixtures") {
             }
             let proposalsOnly = args.contains("--control-model-only")
             if proposalsOnly, detector == nil { print("--control-model-only needs --control-model"); exit(2) }
+            let layout = opt("--control-model-layout") ?? "grid"
+            guard ["grid", "density", "scheduled", "known"].contains(layout), layout == "grid" || proposalsOnly else {
+                print("--control-model-layout must be grid, density, scheduled, or known, with --control-model-only")
+                exit(2)
+            }
             for fixture in fixtures {
                 let url = directory.appendingPathComponent(fixture.name + ".png")
                 guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -71,13 +77,27 @@ if let folder = opt("--live-screen-fixtures") {
                 if proposalsOnly, let detector {
                     let tiles = opt("--control-model-tiles").flatMap(Int.init) ?? 4
                     let confidence = opt("--control-model-confidence").flatMap(Float.init) ?? 0.35
-                    let proposals = await detector.proposals(in: image, frame: frame, tileLimit: tiles, minimumConfidence: confidence)
+                    let prediction: LiveScreenControlDetector.Inference
+                    if layout == "grid" {
+                        prediction = await detector.infer(in: image, frame: frame, tileLimit: tiles, minimumConfidence: confidence)
+                    } else {
+                        let known = fixture.knownAreas?.compactMap { row -> CGRect? in
+                            guard row.count == 4, row.allSatisfy(\.isFinite), row[2] > 0, row[3] > 0 else { return nil }
+                            let area = CGRect(x: row[0], y: row[1], width: row[2], height: row[3])
+                            return frame.contains(area) ? area : nil
+                        }
+                        if layout == "known", known?.isEmpty != false { continue }
+                        prediction = await LiveScreenDetection.predictControls(image, frame: frame, detector: detector,
+                                                                               knownAreas: layout == "known" ? known : nil,
+                                                                               includeRows: layout == "scheduled")
+                    }
                     let elapsed = started.duration(to: .now).components
-                    let detected: [[String: Any]] = proposals.map {
+                    let detected: [[String: Any]] = prediction.proposals.map {
                         ["role": $0.role.rawValue, "x": $0.bounds.minX, "y": $0.bounds.minY,
                          "width": $0.bounds.width, "height": $0.bounds.height, "confidence": $0.confidence]
                     }
                     let result: [String: Any] = ["fixture": fixture.name, "geometry": geometry, "observations": detected,
+                                                 "tiles": prediction.tiles.map { [$0.minX, $0.minY, $0.width, $0.height] },
                                                  "milliseconds": Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15]
                     print(String(decoding: try JSONSerialization.data(withJSONObject: result, options: .sortedKeys), as: UTF8.self))
                     continue

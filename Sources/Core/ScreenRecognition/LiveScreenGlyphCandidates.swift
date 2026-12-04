@@ -36,7 +36,7 @@ nonisolated package enum LiveScreenGlyphCandidates {
             symbols.append(.init(role: .image,
                                  label: String(localized: "magnifier", comment: "The visible shape of an unlabelled icon"),
                                  bounds: mark.bounds, evidenceRect: mark.bounds, visualCandidateRole: .button,
-                                 hasRecognisedSymbol: true))
+                                 hasIndependentShapeEvidence: true))
         }
         for proposal in buttons.prefix(80) {
             guard !Task.isCancelled else { return [] }

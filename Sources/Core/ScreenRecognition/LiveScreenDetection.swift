@@ -29,6 +29,7 @@ nonisolated package enum LiveScreenDetection {
     struct Scan: Sendable {
         var observations: [LiveScreenObservation] = []
         var detailAreas: [CGRect] = []
+        var controlRows: [CGRect] = []
         var timings = ScanTimings()
     }
 
@@ -44,7 +45,7 @@ nonisolated package enum LiveScreenDetection {
                                                    detector: LiveScreenControlDetector? = nil) async
         -> (observations: [LiveScreenObservation], fastScan: ScanTimings) {
         let result = scan(image, frame: frame, popupAnchor: popupAnchor, findDetail: includeDetail || detector != nil)
-        let plan = LiveScreenDetailPlan(frame: frame, suggested: result.detailAreas)
+        let plan = LiveScreenDetailPlan(frame: frame, suggested: result.detailAreas, rows: result.controlRows)
         guard let transform = LiveScreenPixelTransform(
             pixels: CGRect(x: 0, y: 0, width: image.width, height: image.height), points: frame
         ) else { return (result.observations, result.timings) }
@@ -66,6 +67,16 @@ nonisolated package enum LiveScreenDetection {
             observations = LiveScreenDetail.merge(observations, adding: guided)
         }
         return (observations, result.timings)
+    }
+
+    @concurrent package static func predictControls(_ image: CGImage, frame: CGRect, detector: LiveScreenControlDetector,
+                                                    knownAreas: [CGRect]? = nil,
+                                                    includeRows: Bool = true) async -> LiveScreenControlDetector.Inference {
+        let result = knownAreas == nil ? scan(image, frame: frame, findDetail: true) : Scan()
+        let plan = LiveScreenDetailPlan(frame: frame, suggested: knownAreas ?? result.detailAreas,
+                                       rows: includeRows ? result.controlRows : [])
+        return await LiveScreenControlFusion.predict(using: detector, image: image, frame: frame, plan: plan,
+                                                    includePeripheralRows: includeRows && knownAreas == nil)
     }
 
     static func scan(_ image: CGImage, frame: CGRect, popupAnchor: CGRect? = nil,
@@ -109,9 +120,9 @@ nonisolated package enum LiveScreenDetection {
         let classificationStart = ContinuousClock.now
         let observations = classify(lines: lines, contours: contours, pixels: image, frame: frame,
                                     popupAnchor: popupAnchor, previousToggles: previousToggles, originalText: originalText, proposals: proposals)
-        let areas = findDetail && popupAnchor == nil
+        let layout = findDetail && popupAnchor == nil
             ? LiveScreenDetail.areas(frame: frame, image: image, contours: contours, observations: observations)
-            : []
+            : (regions: [], rows: [])
         let timings = ScanTimings(
             ocrMilliseconds: milliseconds(ocrStart.duration(to: textureStart)),
             textureMilliseconds: milliseconds(textureStart.duration(to: contourStart)),
@@ -119,7 +130,7 @@ nonisolated package enum LiveScreenDetection {
             classificationMilliseconds: milliseconds(classificationStart.duration(to: .now)),
             contourMaximumDimension: maximumDimension
         )
-        return Scan(observations: observations, detailAreas: areas, timings: timings)
+        return Scan(observations: observations, detailAreas: layout.regions, controlRows: layout.rows, timings: timings)
     }
 
     private static func milliseconds(_ duration: Duration) -> Double {
@@ -362,7 +373,9 @@ nonisolated package enum LiveScreenDetection {
                 usedShapes.insert(index)
             } else if contents.isEmpty, (18...48).contains(rect.width), rect.height <= 48,
                       let glyph = contours.indices.first(where: { containedGlyph(contours[$0], in: rect, pixels: pixels) }) {
-                result.append(LiveScreenObservation(role: .button, label: "", bounds: rect, hitRect: rect))
+                // A decorative logo on a 3D surface can have the same enclosed silhouette as a button.
+                result.append(LiveScreenObservation(role: .image, label: "", bounds: rect, evidenceRect: rect,
+                                                    visualCandidateRole: .button, hasIndependentShapeEvidence: true))
                 usedShapes.formUnion([index, glyph])
             }
         }

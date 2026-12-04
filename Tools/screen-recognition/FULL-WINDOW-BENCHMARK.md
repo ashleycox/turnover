@@ -44,3 +44,48 @@ The full DOSZIP window matched all 11 marked checkbox boxes, states and pointer 
 On the same full desktop windows at assumed 2×, the updated pipeline with bundled weights found 5 of 56 reviewed regions and published 4 matching read-only hints. Both counts include two additional WinMerge icons. The crop replay retained all 23 matching hints and the full desktop windows still had zero verified pointer regions. Unmatched hints in those full desktop windows rose from 18 to 25. Parts of these toolbars have no review annotations, so the extra hints need separate review.
 
 The four controlled magnifiers were recognised as read-only symbol hints with both light and dark backgrounds. The other 24 controls in that sample retained their hit regions. A separate disposable FreeDOS guest trial used TurnOver's recognised bracket coordinates to toggle and restore the checked mark of an actual DOSZIP option through QMP. Other observed checkbox states stayed the same.
+
+## Why a full window loses controls
+
+Add `--layouts` to the replay command, then run `funnel` with the same fixtures and results directories. This compares the grid, the density-based crop schedule, the schedule with aligned rows and columns, and crops pointed at reviewed panels. The three schedules use the same eight contextual predictions and up to three finer predictions. The grid makes eight contextual predictions. The known-panel pass uses the original full-window pixels and point scale. Separately cropped files show what happens with the rest of the window removed.
+
+```sh
+python3 "$tool" replay "$build/release/turnover-coretest" "$run/fixtures" "$run/results" \
+  --model "$build/TurnOver Developer.app/Contents/Resources/VisualControls.mlmodelc" --layouts
+python3 "$tool" funnel "$run/fixtures" "$run/results" --json "$run/results/funnel.json"
+```
+
+A target counts as covered when a single attempted tile contains its annotated bounds with the same three-pixel allowance used at inference. Role, publication and route are evaluated separately. A tile can contain a control that stays too small to detect. Where both are annotated, the glyph is used for localisation and the larger control cell is used for pointer geometry. A static score cannot verify a hover response, a dispatch or the effect of an action.
+
+The December 4 holdout adds 118 reviewed marks in WinMerge, Blender and OrcaSlicer. ScreenCaptureKit measured the
+windows at 1,288 × 719, 1,728 × 1,002 and 1,200 × 800 points, respectively, with two backing pixels per point.
+The set records separate icon and cell bounds where visible, plus disabled controls and reviewed decorative
+regions. Pass `real-window-benchmark.json` to the same `prepare` command to replay it. [Measured capture manifest](real-window-benchmark.json)
+
+| Measured full window | Raw roles, density schedule | Raw roles, aligned schedule | Raw roles, reviewed panels | Published hints | Published pointer regions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Blender | 9/39 | 11/39 | 19/39 | 6 | 0 |
+| OrcaSlicer | 13/45 | 14/45 | 10/45 | 6 | 1 |
+| Wine WinMerge | 13/34 | 13/34 | 10/34 | 8 | 0 |
+
+Across the three windows the changed schedule produced 38 matching model roles, up from 35 at the same tile
+budget. Most proposals still lack the visual or native evidence for a published route. The controlled light and
+dark AppKit and canvas frames retained all 24 hit regions and the four magnifier reading hints.
+The older assumed-2× desktop set gained two Blender hints, from 4 to 6 across its 56 targets, with zero published
+pointer routes. The measured and assumed sets cover different controls.
+
+The painted OrcaSlicer build plate logo had a published pointer region in the frozen replay. The recognizer now
+requires live action evidence for an enclosed unlabelled glyph, and the separate negative region tests this rule.
+The one matched OrcaSlicer toolbar route in the benchmark reads the Arrange glyph as “00”. Geometry and semantic
+naming need separate verification even where the detector assigns the correct role.
+
+## Apple research applied here
+
+Apple’s VoiceOver study used an on-device detector, OCR, separate evidence for clickability, and spatial grouping to reduce the number of steps through a screen. TurnOver uses alignment of similarly sized marks to propose detailed crops for both horizontal and vertical toolbars. Marks still need independent evidence for an action. This follows the distinction between locating elements, organising them and deciding whether users can operate them. [Screen Recognition paper](https://docs-assets.developer.apple.com/ml-research/papers/screen-recognition-chi-2021.pdf) · [Screen Parsing](https://machinelearning.apple.com/research/screen-parsing)
+
+Apple’s Never-ending UI Learner gathered action outcomes from real interfaces. The desktop trials here use reversible actions and explicit receipts, retaining disabled and decorative examples alongside controls. Input in TurnOver remains tied to a user's request and verified against the live window. [Never-ending Learning of User Interfaces](https://machinelearning.apple.com/research/never-ending-learning)
+
+Apple’s Ferret-UI 2 reports gains from retaining resolution in local regions. The comparison here measures that trade-off with the same Core ML weights and tile budget. In a separate test on the M1 Max, Apple's on-device image model offered useful shape descriptions for several of 18 icon crops, but repeatedly called a selected pointer “play”. Enlarging the input four times did not resolve it. An explicit **Describe icon** action labels the response as a possible description and leaves the reading cursor and control metadata alone. [Ferret-UI 2](https://machinelearning.apple.com/research/ferret-ui-2) · [Apple’s multimodal prompting documentation](https://developer.apple.com/documentation/foundationmodels/analyzing-images-with-multimodal-prompting)
+
+The contextual ranking experiment borrowed the separate visual prediction of icon interactivity. On an independent
+GTK4 sample, the bundled confidence ranked reviewed buttons better. [Contextual ranking results](ICON-RANKING.md)

@@ -65,6 +65,7 @@ final class LiveScreenTrial {
     private let session: LiveScreenSession
     private var serial: Int
     private var spoken: [(text: String, time: UInt64, isPrivate: Bool)] = []
+    private var actionPhases: [(phase: LiveScreenSession.ActionPhase, time: UInt64)] = []
 
     private var navigation: LiveScreenNavigation { session.navigation }
     private static func ledger(in directory: URL) throws -> Ledger {
@@ -107,9 +108,11 @@ final class LiveScreenTrial {
         Speech.sink = { [weak self] text in
             self?.spoken.append((text, DispatchTime.now().uptimeNanoseconds, Speech.isPrivateNow))
         }
+        session.actionTrace = { [weak self] phase, time in self?.actionPhases.append((phase, time)) }
         session.readerActivated()
         defer {
             session.readerDeactivated()
+            session.actionTrace = nil
             Speech.sink = oldSink
             Speech.mode = oldMode
             AudioOutput.muted = oldMute
@@ -220,10 +223,12 @@ final class LiveScreenTrial {
         try focus(control)
         let beforeAction = try ledger().events.last?.sequence ?? 0
         _ = navigation.activate()
+        _ = navigation.activate()
         try await until("The \(name) glyph received its click") {
             try self.ledger().events.contains { $0.sequence > beforeAction && $0.window == "primary" &&
                 $0.control == "toolbar" && $0.kind == "activate" && $0.value == name }
         }
+        try await Task.sleep(for: .milliseconds(650))
         let activity = try ledger().events.filter { $0.sequence > beforeAction && $0.window == "primary" }
         guard let hover = activity.first(where: { $0.control == "toolbar" && $0.kind == "hover" && $0.value == name }),
               let press = activity.first(where: { $0.kind == "pointerDown" }), hover.sequence < press.sequence,
@@ -253,13 +258,29 @@ final class LiveScreenTrial {
         try await until("Recognised checked state") {
             self.node("Preview", .checkBox)?.state.isChecked == true && checkedSpeech() != nil
         }
+        if actionPhases.contains(where: { $0.time >= started && $0.phase == .statePublishedLocally }),
+           let spokenAt = checkedSpeech() {
+            try await until("Full-frame publication after local checkbox feedback") {
+                self.actionPhases.contains { $0.time >= spokenAt && $0.phase == .framePublished }
+            }
+        }
         guard navigation.currentID == node.id else { throw Failure("The checkbox lost its reading position.") }
         let count = try ledger().events.filter { $0.sequence > before && $0.control == "preview" }.count
         guard count == 1 else { throw Failure("Expected one checkbox action, saw \(count).") }
+        let announcements = self.spoken.filter {
+            $0.time >= started && $0.text.localizedCaseInsensitiveContains("checked") &&
+                !$0.text.localizedCaseInsensitiveContains("not checked")
+        }
+        guard announcements.count == 1 else {
+            throw Failure("Expected one checked-state announcement, saw \(announcements.count).")
+        }
         if let spoken = checkedSpeech() {
             print("PASS Checkbox command to speech: \((spoken - started) / 1_000_000) ms")
             if let changed = actions.first?.uptimeNanoseconds, spoken >= changed {
                 print("PASS Checkbox state change to speech: \((spoken - changed) / 1_000_000) ms")
+            }
+            for item in actionPhases.filter({ $0.time >= started && $0.time <= spoken }).prefix(40) {
+                print("TRACE checkbox \(item.phase.rawValue) \((item.time - started) / 1_000_000) ms after command")
             }
         }
     }
@@ -384,14 +405,16 @@ final class LiveScreenTrial {
         try await until("The new cursor can be inspected") {
             reports(named: "Preview", since: movedAt).contains { $0.isPrivate }
         }
+        guard session.scanNearby(id: preview.id) else { throw Failure("The nearby scan was not available.") }
+        try await Task.sleep(for: .milliseconds(250))
         let activity = try ledger().events.filter { $0.sequence > before && $0.window == "primary" }
         let inputEvents: Set<String> = ["pointerDown", "pointerUp", "focus", "edit", "text", "activate"]
         guard reports(named: "Volume", since: movedAt).isEmpty, navigation.currentID == preview.id,
               CGEvent(source: nil)?.location == pointer,
               !activity.contains(where: { inputEvents.contains($0.kind) }) else {
-            throw Failure("Inspection spoke for an old cursor or sent input to the fixture.")
+            throw Failure("Inspection or the nearby scan lost the reading cursor or sent input to the fixture.")
         }
-        print("PASS inspection spoke privately, kept the cursor, cancelled its stale result and sent no input.")
+        print("PASS inspection spoke privately, dropped its stale result, and a nearby scan kept the cursor and sent no input.")
     }
 
     private func checkEditing() async throws {

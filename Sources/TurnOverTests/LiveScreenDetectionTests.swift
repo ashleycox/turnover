@@ -16,6 +16,32 @@ func liveScreenDetectionTests() {
         check(plan.precision.allSatisfy { frame.contains($0) }, "a full redraw adds no targeted crop")
     }
 
+    test("live screen detail looks at aligned control rows and columns at shifted window coordinates") {
+        let frame = CGRect(x: -600, y: 120, width: 710, height: 580)
+        let row = (0..<5).map { CGRect(x: -580 + 29 * $0, y: 142 + $0 % 2, width: 12, height: 14) }
+        let column = (0..<4).map { CGRect(x: -480 + $0 % 2, y: 310 + 27 * $0, width: 14, height: 12) }
+        let scattered = [CGRect(x: -300, y: 320, width: 12, height: 12),
+                         CGRect(x: -218, y: 428, width: 18, height: 16),
+                         CGRect(x: -345, y: 545, width: 15, height: 15)]
+        let areas = LiveScreenControlRows.regions(for: row + column + scattered, in: frame)
+        check(areas.contains { region in row.allSatisfy(region.contains) }, "horizontal toolbar")
+        check(areas.contains { region in column.allSatisfy(region.contains) }, "vertical toolbar")
+        expect(LiveScreenControlRows.regions(for: scattered, in: frame), [])
+        let densityArea = CGRect(x: -290, y: 412, width: 100, height: 80)
+        let plan = LiveScreenDetailPlan(frame: frame, suggested: [densityArea], rows: areas)
+        expect(plan.local, [densityArea])
+        expect(plan.precision.first, areas.first)
+        let nearby = densityArea.offsetBy(dx: -50, dy: 15)
+        expect(LiveScreenDetailPlan(frame: frame, suggested: [densityArea], rows: [nearby]).precision, [densityArea])
+    }
+
+    test("live screen nearby scan stays bounded at a window edge") {
+        let frame = CGRect(x: -600, y: 520, width: 900, height: 450)
+        let target = CGRect(x: 264, y: 935, width: 25, height: 22)
+        expect(LiveScreenInspection.nearby(target, in: frame), CGRect(x: -10, y: 778, width: 310, height: 192))
+        expect(LiveScreenInspection.nearby(CGRect(x: 400, y: 530, width: 20, height: 20), in: frame), nil)
+    }
+
     test("live screen inspection requires a unique observation of the same control") {
         let bounds = CGRect(x: -110, y: 23, width: 90, height: 22)
         let original = LiveScreenObservation(role: .slider, label: "Balance", bounds: bounds, value: .approximatePosition(0.4))
@@ -85,7 +111,7 @@ func liveScreenDetectionTests() {
         expect(result.first { $0.role == .image }?.hitRect, nil)
     }
 
-    test("live screen detection: icon-only buttons require a distinct frame around the glyph") {
+    test("live screen detection: an enclosed glyph still needs action evidence") {
         let button = rect(20, 25, 34, 32), glyph = rect(28, 33, 18, 16), decoration = rect(92, 32, 18, 16)
         let image = pixels { context in
             context.setStrokeColor(gray: 0.2, alpha: 1)
@@ -98,9 +124,11 @@ func liveScreenDetectionTests() {
         let result = LiveScreenDetection.classify(lines: [], contours: [
             Contour(button, .rectangle), Contour(glyph, .other), Contour(decoration, .other),
         ], pixels: image, frame: frame)
-        expect(result.first { $0.role == .button }?.hitRect, button)
-        expect(result.first { $0.role == .image }?.bounds, decoration)
-        expect(result.first { $0.role == .image }?.hitRect, nil)
+        let candidate = result.first { $0.visualCandidateRole == .button }
+        expect(candidate?.bounds, button)
+        check(candidate?.hasIndependentShapeEvidence == true, "the enclosure can support a later hover check")
+        expect(result.first { $0.visualCandidateRole == nil && $0.role == .image }?.bounds, decoration)
+        check(result.allSatisfy { $0.hitRect == nil }, "a decorative mark can also have an enclosure")
     }
 
     test("live screen detection: check and radio state comes from visible shape and marks") {

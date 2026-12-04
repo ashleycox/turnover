@@ -3,6 +3,14 @@ import CoreGraphics
 import Foundation
 
 nonisolated package enum LiveScreenInspection {
+    package static func nearby(_ target: CGRect, in frame: CGRect) -> CGRect? {
+        guard !target.isEmpty, frame.intersects(target) else { return nil }
+        let width = min(frame.width, 310), height = min(frame.height, 192)
+        let x = min(max(target.midX - width / 2, frame.minX), frame.maxX - width)
+        let y = min(max(target.midY - height / 2, frame.minY), frame.maxY - height)
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
     @concurrent static func read(_ target: LiveScreenObservation, previous: LiveScreenFrame,
                                  fresh: LiveScreenFrame) async -> LiveScreenObservation? {
         guard !Task.isCancelled, previous.window == fresh.window, target.role != .passwordEdit,
@@ -16,13 +24,7 @@ nonisolated package enum LiveScreenInspection {
         } else {
             observations = LiveScreenDetection.scan(crop.image, frame: crop.bounds).observations
         }
-        if let found = matching(target, in: observations), !Task.isCancelled { return found }
-        guard #available(macOS 27.0, *), !Task.isCancelled, target.label.isEmpty,
-              [.image, .button].contains(target.role), previous.matches(fresh, in: evidence),
-              let icon = fresh.crop(target.bounds), let label = await LiveScreenIconLabels.label(for: icon) else { return nil }
-        var described = target
-        described.label = label
-        return described
+        return Task.isCancelled ? nil : matching(target, in: observations)
     }
 
     package static func matching(_ target: LiveScreenObservation, in observations: [LiveScreenObservation]) -> LiveScreenObservation? {

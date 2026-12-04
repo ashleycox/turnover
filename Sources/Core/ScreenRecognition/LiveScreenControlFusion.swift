@@ -8,14 +8,27 @@ nonisolated package enum LiveScreenControlFusion {
     @concurrent static func reread(using detector: LiveScreenControlDetector, image: CGImage, frame: CGRect, plan: LiveScreenDetailPlan,
                        existing: [LiveScreenObservation],
                        previousToggles: [LiveScreenDetection.ToggleReference]) async -> [LiveScreenObservation] {
+        let guided = plan.addingPeripheralRows(LiveScreenControlRows.peripheralRegions(in: image, frame: frame))
+        let prediction = await predict(using: detector, image: image, frame: frame, plan: guided, includePeripheralRows: false)
+        return recover(prediction.proposals, in: image, frame: frame, existing: existing,
+                       previousToggles: previousToggles, priority: guided.precision)
+    }
+
+    @concurrent static func predict(using detector: LiveScreenControlDetector, image: CGImage, frame: CGRect,
+                                    plan original: LiveScreenDetailPlan,
+                                    includePeripheralRows: Bool = true) async -> LiveScreenControlDetector.Inference {
+        let plan = includePeripheralRows
+            ? original.addingPeripheralRows(LiveScreenControlRows.peripheralRegions(in: image, frame: frame)) : original
         // Candidate images or text with no confirmed control give the native-scale scan a place to start.
-        let proposals = await detector.proposals(in: image, frame: frame, priorityAreas: plan.contextual,
-                                                 tileLimit: 8, minimumConfidence: 0.30)
-        guard !Task.isCancelled else { return [] }
-        let precise = plan.precision.isEmpty ? [] : await detector.proposals(in: image, frame: frame,
+        let context = await detector.infer(in: image, frame: frame, priorityAreas: plan.contextual,
+                                           tileLimit: 8, minimumConfidence: 0.30)
+        guard !Task.isCancelled, !plan.precision.isEmpty else { return context }
+        let precise = await detector.infer(in: image, frame: frame,
             priorityAreas: plan.precision, tileLimit: plan.precision.count, minimumConfidence: 0.30, precision: true)
-        return recover(LiveScreenControlDetector.merged(proposals + precise), in: image, frame: frame,
-                       existing: existing, previousToggles: previousToggles, priority: plan.precision)
+        return LiveScreenControlDetector.Inference(
+            proposals: LiveScreenControlDetector.merged(context.proposals + precise.proposals),
+            tiles: context.tiles + precise.tiles
+        )
     }
 
     static func recover(_ proposals: [Proposal], in image: CGImage, frame: CGRect,
