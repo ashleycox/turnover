@@ -56,9 +56,49 @@ model="$study/VisualControls.mlmodelc"
 
 Use `--control-model-cpu` to profile CPU-only inference. The profile tool's `--control-plan` command reports Core ML's preferred device for each operation. Use the [live trial](LIVE-TRIAL.md) with `--control-model "$model"` for action and speech verification. Model proposals alone provide no evidence of an action succeeding.
 
-For screenshots with measured window geometry, pass `--frame-sizes "$frame_sizes"` to `prepare-controls.py replay`. The JSON file maps image names to `pointWidth` and `pointHeight`, measured for the same rectangle represented by the image or crop. Use `--simulate-backing-scale 2` for a Retina simulation when those measurements are unavailable. Legacy replays assume one point per pixel. The probe records the source of the point dimensions and both coordinate spaces, so `score-controls.py` compares results with the original pixel annotations. It reports typed matches, hit geometry and visually corroborated read-only candidates separately. The `fastScan` timings cover OCR, texture sampling, contours and classification before any detail rereads.
+For screenshots with measured window geometry, pass `--frame-sizes "$frame_sizes"` to `prepare-controls.py replay`. The JSON file maps image names to `pointWidth` and `pointHeight`, measured for the same rectangle represented by the image or crop. Use `--simulate-backing-scale 2` for a Retina simulation when those measurements are unavailable. Legacy replays assume one point per pixel. The probe records the source of the point dimensions and both coordinate spaces, so `score-controls.py` compares results with the original pixel annotations. It reports typed matches, hit geometry and visually corroborated read-only candidates separately. The `fastScan` timings cover texture sampling, the combined Vision requests for text and contours, and classification before any detail rereads.
 
 On 3 December 2026, Vision on an M1 Max running macOS 27.2.1 spent 30.4 seconds on the two contour passes over a dithered FreeDOS progress bar. A texture check followed by a 384-pixel contour scan took about 55 ms on that crop, with OCR still reading the full image. The same check kept the 1,024-pixel contour scan for the FreeDOS boot menu, the DOSZIP options screen, the WinMerge toolbar, the OrcaSlicer controls and the GTK controls.
+
+## Scheduling work on Apple silicon
+
+On the M1 Max, Vision reported CPU support for the fast text request and CPU and GPU support for contours.
+TurnOver lets Vision schedule the text request and both contour polarities together. A test of five ways to
+schedule the same requests used seven warm, interleaved samples for each image. The batch kept the same OCR
+text, boxes and contour fingerprints. Separate handlers and forcing contour placement did not yield consistent
+latency gains. [Apple's Vision request guide](https://developer.apple.com/documentation/coreml/classifying-images-with-vision-and-core-ml)
+
+| Capture | Separate requests p50 | Batched requests p50 |
+| --- | ---: | ---: |
+| Wine WinMerge full window | 368 ms | 262 ms |
+| Blender full window | 687 ms | 610 ms |
+| Blender Properties crop | 128 ms | 90 ms |
+| OrcaSlicer quality controls crop | 113 ms | 66 ms |
+| FreeDOS progress bar | 58 ms | 32 ms |
+| Wine WinMerge Options full window | 5,088 ms | 4,644 ms |
+
+The Core ML tile predictions can run while Vision rereads local regions. Their results still wait for the
+same independent visual checks before reaching the reading tree. Separately, drawing into a cleared raster
+using Core Graphics copy blending kept all pixels identical in nine full-window and crop samples, including
+transparent margins and Display P3 captures. On four large captures, the median raster time fell by roughly
+0.10 ms, or 28–30%. The measured Metal-backed Core Image and Accelerate vImage paths took more time for this
+raster and changed some evidence pixels.
+
+In three paired end-to-end replays of the eight measured full windows and crops, the sum of the detection times
+fell in every pair. The median reduction across the pairs was 18.6%. All 24 paired frame reports published the
+same observations, values and routes. The timing starts after capture and ends before live input or speech.
+In the broader replay, the revised scan also published the visible Reset and Back buttons on the Windows 98
+component selection screen. The replay verifies their geometry.
+
+The bundled model still requests the CPU and Neural Engine. The Core ML compute plan prefers the Neural Engine
+for 36 operations in the calibrated graph and the CPU for four. A comparison using 24 scheduled tiles
+from Blender, WinMerge and OrcaSlicer found that batches of four preconverted inputs lowered median prediction
+time for an eight-tile window from 7.7 to 3.6 ms compared with direct serial prediction. Proposal geometry
+and confidence stayed identical. The production comparison included converting the real crops.
+It took 134.6 ms with Core ML's image conversion
+and direct batches, compared with 20.0 ms through the existing Vision model path. Faster buffer conversions
+changed some model outputs. TurnOver retains the Vision model path and overlaps it with the local reread.
+[Apple's Core ML batching and concurrency guide](https://developer.apple.com/videos/play/wwdc2023/10049/)
 
 ## Apple Silicon verification
 

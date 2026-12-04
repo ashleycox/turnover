@@ -164,8 +164,8 @@ if let folder = opt("--live-screen-fixtures") {
                 let result: [String: Any] = [
                     "fixture": fixture.name, "geometry": geometry, "observations": detected,
                     "milliseconds": Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15,
-                    "fastScan": ["ocrMilliseconds": scan.ocrMilliseconds, "textureMilliseconds": scan.textureMilliseconds,
-                                 "contourMilliseconds": scan.contourMilliseconds, "classificationMilliseconds": scan.classificationMilliseconds,
+                    "fastScan": ["textureMilliseconds": scan.textureMilliseconds, "visionMilliseconds": scan.visionMilliseconds,
+                                 "classificationMilliseconds": scan.classificationMilliseconds,
                                  "contourMaximumDimension": scan.contourMaximumDimension]
                 ]
                 print(String(decoding: try JSONSerialization.data(withJSONObject: result, options: .sortedKeys), as: UTF8.self))

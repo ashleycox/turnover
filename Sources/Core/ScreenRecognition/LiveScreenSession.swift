@@ -640,6 +640,13 @@ package final class LiveScreenSession {
             }
             guard self.isCurrentWindow, self.primary == frame.window, self.popupOpenerID == nil,
                   nearbyID == nil || self.navigation.currentID == nearbyID else { return }
+            let region = nearbyID == nil ? nil : areas.first.flatMap { source.cropWithBounds($0) }
+            let modelImage = region?.image ?? source.image
+            let modelFrame = region?.bounds ?? source.imageBounds
+            let modelPlan = region == nil ? plan : LiveScreenDetailPlan(frame: modelFrame, suggested: [modelFrame])
+            // Tile inference runs beside the local Vision scan. Wait for visual evidence before fusing its proposals.
+            async let guidance = LiveScreenControlFusion.guide(using: self.controlDetector, image: modelImage,
+                                                                frame: modelFrame, plan: modelPlan)
             let found = await Self.recoverDetail(of: source, areas: plan.local, previousToggles: previousToggles)
             guard !Task.isCancelled, cycle == self.generation, self.primary == frame.window,
                   nearbyID == nil || self.navigation.currentID == nearbyID else { return }
@@ -648,15 +655,12 @@ package final class LiveScreenSession {
                 self.analyseNext()
             }
             let visual = LiveScreenDetail.merge(existing, adding: found)
-            let region = nearbyID == nil ? nil : areas.first.flatMap { source.cropWithBounds($0) }
-            let modelFrame = region?.bounds ?? source.imageBounds
-            let modelPlan = region == nil ? plan : LiveScreenDetailPlan(frame: modelFrame, suggested: [modelFrame])
-            async let numeric = LiveScreenNumericFields.reread(region?.image ?? source.image, frame: modelFrame, existing: visual) {
+            async let numeric = LiveScreenNumericFields.reread(modelImage, frame: modelFrame, existing: visual) {
                 [weak self] preparation in
                 onMain { self?.refreshAfterNumericPreparation(preparation, cycle: cycle) }
             }
-            let guided = await LiveScreenControlFusion.reread(using: self.controlDetector, image: region?.image ?? source.image,
-                                                               frame: modelFrame, plan: modelPlan, existing: visual,
+            let guided = await LiveScreenControlFusion.reread(await guidance, image: modelImage,
+                                                               frame: modelFrame, existing: visual,
                                                                previousToggles: previousToggles)
             let quantities = await numeric
             guard !Task.isCancelled, cycle == self.generation, self.primary == frame.window,

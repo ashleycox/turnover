@@ -24,9 +24,8 @@ nonisolated package enum LiveScreenDetection {
     }
 
     package struct ScanTimings: Sendable {
-        package var ocrMilliseconds = 0.0
         package var textureMilliseconds = 0.0
-        package var contourMilliseconds = 0.0
+        package var visionMilliseconds = 0.0
         package var classificationMilliseconds = 0.0
         package var contourMaximumDimension = LiveScreenContourBudget.standardDimension
     }
@@ -54,6 +53,8 @@ nonisolated package enum LiveScreenDetection {
         guard let transform = LiveScreenPixelTransform(
             pixels: CGRect(x: 0, y: 0, width: image.width, height: image.height), points: frame
         ) else { return (result.observations, result.timings) }
+        async let guidance = LiveScreenControlFusion.guide(using: popupAnchor == nil ? detector : nil,
+                                                            image: image, frame: frame, plan: plan)
         var observations = result.observations
         if includeDetail {
             for area in plan.local {
@@ -68,9 +69,9 @@ nonisolated package enum LiveScreenDetection {
             let quantities = await LiveScreenNumericFields.reread(image, frame: frame, existing: observations)
             observations = LiveScreenDetail.merge(observations, adding: quantities)
         }
-        if let detector, popupAnchor == nil {
-            let guided = await LiveScreenControlFusion.reread(using: detector, image: image, frame: frame,
-                                                              plan: plan, existing: observations, previousToggles: [])
+        if let guidance = await guidance {
+            let guided = await LiveScreenControlFusion.reread(guidance, image: image, frame: frame,
+                                                              existing: observations, previousToggles: [])
             observations = recognizingMenu(in: LiveScreenDetail.merge(observations, adding: guided), image: image, frame: frame)
         }
         return (observations, result.timings)
@@ -90,12 +91,30 @@ nonisolated package enum LiveScreenDetection {
                      previousToggles: [ToggleReference] = [], findDetail: Bool = false,
                      accurateText: Bool = false, proposals: [LiveScreenControlDetector.Proposal] = []) -> Scan {
         guard frame.width > 0, frame.height > 0, !Task.isCancelled else { return Scan() }
+        let textureStart = ContinuousClock.now
+        let maximumDimension = LiveScreenContourBudget.maximumDimension(for: image)
+        guard !Task.isCancelled else { return Scan() }
+        let visionStart = ContinuousClock.now
         let handler = VNImageRequestHandler(cgImage: image)
         let recognize = VNRecognizeTextRequest()
         recognize.recognitionLevel = accurateText ? .accurate : .fast
         recognize.automaticallyDetectsLanguage = true
-        let ocrStart = ContinuousClock.now
-        _ = try? handler.perform([recognize])
+        let outlineRequests = [true, false].map { darkOnLight in
+            let request = VNDetectContoursRequest()
+            request.maximumImageDimension = maximumDimension
+            request.contrastAdjustment = 2
+            request.detectsDarkOnLight = darkOnLight
+            return request
+        }
+        let requests: [VNRequest] = [recognize] + outlineRequests
+        // Vision can schedule the text and outline requests together using their supported devices.
+        if (try? handler.perform(requests)) == nil {
+            for request in requests where request.results == nil && !Task.isCancelled {
+                _ = try? handler.perform([request])
+            }
+        }
+        guard !Task.isCancelled else { return Scan() }
+        let classificationStart = ContinuousClock.now
         var originalText: [TextLine] = []
         let lines = (recognize.results ?? []).flatMap { result -> [TextLine] in
             guard let candidate = result.topCandidates(1).first, candidate.confidence >= 0.35 else { return [] }
@@ -104,19 +123,10 @@ nonisolated package enum LiveScreenDetection {
             return textLines(candidate, bounds: bounds, frame: frame)
         }
         guard !Task.isCancelled else { return Scan() }
-        let textureStart = ContinuousClock.now
-        let maximumDimension = LiveScreenContourBudget.maximumDimension(for: image)
-        guard !Task.isCancelled else { return Scan() }
-        let contourStart = ContinuousClock.now
         var contours: [Contour] = []
         var smallArrows: [CGRect] = []
         let pixelsPerPoint = min(CGFloat(image.width) / frame.width, CGFloat(image.height) / frame.height)
-        for darkOnLight in [true, false] {
-            let request = VNDetectContoursRequest()
-            request.maximumImageDimension = maximumDimension
-            request.contrastAdjustment = 2
-            request.detectsDarkOnLight = darkOnLight
-            _ = try? handler.perform([request])
+        for request in outlineRequests {
             var polarity: [Contour] = []
             for contour in request.results?.first?.topLevelContours ?? [] {
                 collect(contour, frame: frame, depth: 0, pixelsPerPoint: pixelsPerPoint,
@@ -127,7 +137,6 @@ nonisolated package enum LiveScreenDetection {
             if Task.isCancelled { return Scan() }
         }
         guard !Task.isCancelled else { return Scan() }
-        let classificationStart = ContinuousClock.now
         let observations = classify(lines: lines, contours: contours, pixels: image, frame: frame,
                                     popupAnchor: popupAnchor, previousToggles: previousToggles, originalText: originalText,
                                     proposals: proposals, smallArrows: smallArrows)
@@ -135,9 +144,8 @@ nonisolated package enum LiveScreenDetection {
             ? LiveScreenDetail.areas(frame: frame, image: image, contours: contours, observations: observations)
             : (regions: [], rows: [])
         let timings = ScanTimings(
-            ocrMilliseconds: milliseconds(ocrStart.duration(to: textureStart)),
-            textureMilliseconds: milliseconds(textureStart.duration(to: contourStart)),
-            contourMilliseconds: milliseconds(contourStart.duration(to: classificationStart)),
+            textureMilliseconds: milliseconds(textureStart.duration(to: visionStart)),
+            visionMilliseconds: milliseconds(visionStart.duration(to: classificationStart)),
             classificationMilliseconds: milliseconds(classificationStart.duration(to: .now)),
             contourMaximumDimension: maximumDimension
         )

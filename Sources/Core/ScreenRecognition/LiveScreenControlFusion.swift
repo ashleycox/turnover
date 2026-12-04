@@ -5,14 +5,26 @@ import Foundation
 nonisolated package enum LiveScreenControlFusion {
     package typealias Proposal = LiveScreenControlDetector.Proposal
 
-    @concurrent static func reread(using detector: LiveScreenControlDetector, image: CGImage, frame: CGRect, plan: LiveScreenDetailPlan,
-                       existing: [LiveScreenObservation],
-                       previousToggles: [LiveScreenDetection.ToggleReference]) async -> [LiveScreenObservation] {
+    struct Guidance: Sendable {
+        let proposals: [Proposal]
+        let priority: [CGRect]
+        let peripheralMarks: [CGRect]
+    }
+
+    @concurrent static func guide(using detector: LiveScreenControlDetector?, image: CGImage, frame: CGRect,
+                                  plan: LiveScreenDetailPlan) async -> Guidance? {
+        guard !Task.isCancelled, let detector else { return nil }
         let layout = LiveScreenControlRows.peripheralLayout(in: image, frame: frame)
         let guided = plan.addingPeripheralRows(layout.regions)
         let prediction = await predict(using: detector, image: image, frame: frame, plan: guided, includePeripheralRows: false)
-        return recover(prediction.proposals, in: image, frame: frame, existing: existing,
-                       previousToggles: previousToggles, priority: guided.precision, peripheralMarks: layout.marks)
+        return Guidance(proposals: prediction.proposals, priority: guided.precision, peripheralMarks: layout.marks)
+    }
+
+    @concurrent static func reread(_ guidance: Guidance?, image: CGImage, frame: CGRect, existing: [LiveScreenObservation],
+                                   previousToggles: [LiveScreenDetection.ToggleReference]) async -> [LiveScreenObservation] {
+        guard !Task.isCancelled, let guidance else { return [] }
+        return recover(guidance.proposals, in: image, frame: frame, existing: existing,
+                       previousToggles: previousToggles, priority: guidance.priority, peripheralMarks: guidance.peripheralMarks)
     }
 
     @concurrent static func predict(using detector: LiveScreenControlDetector, image: CGImage, frame: CGRect,
