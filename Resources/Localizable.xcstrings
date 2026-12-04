@@ -10778,6 +10778,9 @@
         }
       }
     },
+    "Icon description, %@" : {
+      "comment" : "A generated description of the control's visible shape"
+    },
     "If you've found Discord hard going, it reads better with TurnOver on the Mac." : {
       "comment" : "Help make TurnOver: Discord reads better with TurnOver"
     },
@@ -13303,7 +13306,7 @@
       }
     },
     "Middle" : {
-      "comment" : "An equalizer slider: the middle frequencies",
+      "comment" : "An equalizer slider: the middle frequencies\nName of a recognised pane in the middle",
       "localizations" : {
         "ru" : {
           "stringUnit" : {
@@ -33290,6 +33293,9 @@
         }
       }
     },
+    "diagonal line" : {
+      "comment" : "The visible shape of an icon"
+    },
     "dialog" : {
       "comment" : "A role, spoken after an item's name",
       "localizations" : {
@@ -40805,6 +40811,9 @@
           }
         }
       }
+    },
+    "plus sign" : {
+      "comment" : "The visible shape of an icon"
     },
     "pop up button" : {
       "comment" : "A role, spoken after an item's name",

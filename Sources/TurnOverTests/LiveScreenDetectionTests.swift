@@ -1,9 +1,94 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import CoreGraphics
 import CoreText
+import Foundation
 import TurnOverCore
 
 func liveScreenDetectionTests() {
+    test("live screen toolbar: independent marks on a measured strip offer disjoint button targets") {
+        let frame = CGRect(x: -120, y: 40, width: 240, height: 145)
+        let marks = (0..<6).map { index in
+            CGRect(x: frame.minX + 21 + CGFloat(index * 32), y: frame.minY + 38, width: 15, height: 16)
+        }
+        let icons = marks.enumerated().map { index, mark in
+            LiveScreenObservation(role: .image, label: index == 2 ? "magnifier" : "", bounds: mark,
+                                  visualCandidateRole: .button, glyphBounds: mark, allowsVisualVerification: index % 3 == 0)
+        }
+        func makeToolbar(scale: Int, withBoundary: Bool) -> CGImage? {
+            let width = Int(frame.width) * scale, height = Int(frame.height) * scale
+            guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return nil }
+            context.translateBy(x: 0, y: CGFloat(height))
+            context.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
+            context.translateBy(x: -frame.minX, y: -frame.minY)
+            context.setFillColor(gray: 0.17, alpha: 1)
+            context.fill(frame)
+            if withBoundary {
+                context.setFillColor(gray: 0.43, alpha: 1)
+                context.fill(CGRect(x: frame.minX, y: frame.minY + 62, width: frame.width, height: frame.height - 62))
+            }
+            context.setFillColor(gray: 0.88, alpha: 1)
+            context.fill(marks)
+            return context.makeImage()
+        }
+        for scale in [1, 2] {
+            guard let image = makeToolbar(scale: scale, withBoundary: true) else { return check(false, "draw the toolbar") }
+            let buttons = LiveScreenToolbarButtons.buttons(in: icons, image: image, frame: frame)
+            expect(buttons.map(\.role), Array(repeating: .button, count: 6))
+            expect(buttons.compactMap(\.hitRect), marks)
+            expect(buttons.first { $0.hitRect == marks[2] }?.label, "magnifier")
+            check(buttons.allSatisfy { $0.state.isEnabled == nil }, "the geometry supplies no enabled state")
+        }
+        guard let decoration = makeToolbar(scale: 2, withBoundary: false),
+              let background = makeToolbar(scale: 2, withBoundary: true) else { return check(false, "draw both cases") }
+        expect(LiveScreenToolbarButtons.buttons(in: icons, image: decoration, frame: frame).count, 0,
+               "decorative repeated shapes alone supply no targets")
+        let unsupported = icons.map { item in
+            var copy = item
+            copy.allowsVisualVerification = false
+            return copy
+        }
+        expect(LiveScreenToolbarButtons.buttons(in: unsupported, image: background, frame: frame).count, 0,
+               "the strip needs independent marks before it supplies targets")
+    }
+
+
+    test("live screen toolbar: parallel lanes require a shared outer border and independent marks") {
+        let frame = CGRect(x: -70, y: 24, width: 180, height: 200)
+        let marks = [5, 31].flatMap { x in
+            (0..<5).map { y in CGRect(x: frame.minX + CGFloat(x), y: frame.minY + CGFloat(20 + y * 26), width: 16, height: 16) }
+        }
+        let icons = marks.map { LiveScreenObservation(role: .image, label: "", bounds: $0,
+                                                       visualCandidateRole: .button, glyphBounds: $0) }
+        func render(scale: Int, boundary: Bool) -> CGImage? {
+            let width = Int(frame.width) * scale, height = Int(frame.height) * scale
+            guard let image = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return nil }
+            image.translateBy(x: -frame.minX * CGFloat(scale), y: frame.maxY * CGFloat(scale))
+            image.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
+            image.setFillColor(gray: 0.28, alpha: 1)
+            image.fill(frame)
+            if boundary {
+                image.setFillColor(gray: 0.72, alpha: 1)
+                image.fill(CGRect(x: frame.minX + 71, y: frame.minY, width: frame.width - 71, height: frame.height))
+            }
+            image.setFillColor(gray: 0.84, alpha: 1)
+            image.fill(marks)
+            return image.makeImage()
+        }
+        for scale in [1, 2] {
+            guard let bounded = render(scale: scale, boundary: true),
+                  let flat = render(scale: scale, boundary: false) else { return check(false, "draw both layouts") }
+            let controls = LiveScreenToolbarButtons.buttons(in: icons, image: bounded, frame: frame)
+            check(controls.count == marks.count && marks.allSatisfy { mark in controls.contains { $0.hitRect == mark } },
+                  "both confirmed lanes retain each separate glyph target")
+            check(LiveScreenToolbarButtons.buttons(in: icons, image: flat, frame: frame).isEmpty,
+                  "aligned glyphs alone cannot turn a canvas grid into a toolbar")
+            check(LiveScreenToolbarButtons.buttons(in: Array(icons.prefix(5)), image: bounded, frame: frame).isEmpty,
+                  "a distant border cannot supply targets for a lone repeated line")
+        }
+    }
+
     test("live screen detail prioritises the current control and local changes") {
         let frame = CGRect(x: -900, y: 120, width: 720, height: 460)
         let focus = CGRect(x: -740, y: 202, width: 26, height: 24)
@@ -100,7 +185,7 @@ func liveScreenDetectionTests() {
     }
 
     let frame = CGRect(x: -100, y: 30, width: 480, height: 360)
-    func rect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
+    nonisolated func rect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
         CGRect(x: frame.minX + x, y: frame.minY + y, width: width, height: height)
     }
     typealias Text = LiveScreenDetection.TextLine
@@ -117,6 +202,76 @@ func liveScreenDetectionTests() {
         context.fill(frame)
         paint(context)
         return context.makeImage()
+    }
+
+    test("live screen caption refinement: clean and protected controls need no worker") {
+        let hit = rect(91, 47, 43, 11)
+        let body = rect(85, 42, 150, 22)
+        let image = pixels { _ in }!
+        let clean = LiveScreenObservation(role: .listItem, label: "Remote", bounds: body, hitRect: hit,
+                                          state: .init(isSelected: false), parentKey: "locations")
+        let password = LiveScreenObservation(role: .passwordEdit, label: "Rem@te", bounds: body, hitRect: hit)
+        let uncertain = LiveScreenObservation(role: .listItem, label: "Rem@te", bounds: body, hitRect: hit,
+                                              state: .init(isSelected: false), parentKey: "locations")
+        let target = LiveScreenVisualCaptions.Target(id: 9, observation: uncertain)
+        check(LiveScreenVisualCaptions.makeSheet(image, frame: frame, targets: [
+            .init(id: 1, observation: clean), .init(id: 2, observation: password)
+        ], protected: []) == nil, "do not process clean labels or secure fields")
+        check(LiveScreenVisualCaptions.makeSheet(image, frame: frame, targets: [target], protected: [hit]) == nil,
+              "do not send a nearby caption if its crop overlaps a secure field")
+        check(LiveScreenVisualCaptions.makeSheet(image, frame: frame, targets: [target], protected: []) != nil,
+              "the uncertain backed caption is eligible")
+    }
+
+    test("live screen caption refinement: only a unique reading replaces the displayed name") {
+        let hit = rect(91, 47, 43, 11)
+        let observation = LiveScreenObservation(role: .listItem, label: "Rem@te", bounds: rect(85, 42, 150, 22),
+                                                hitRect: hit, state: .init(isSelected: false), parentKey: "locations")
+        var id: UInt64 = 0
+        let before = LiveScreenTree.update([], with: [.init(observation: observation, surface: 4)], nextID: &id)
+        let target = LiveScreenVisualCaptions.Target(id: before[0].id, observation: observation)
+        let image = pixels { _ in }!
+        guard let sheet = LiveScreenVisualCaptions.makeSheet(image, frame: frame, targets: [target], protected: []),
+              let tile = sheet.tiles.first else { check(false, "could not build a caption sheet"); return }
+        let expected = tile.expected
+        struct Reading: Encodable {
+            let text: String
+            let normalizedBounds: CGRect
+            let confidence: Float = 0.9
+        }
+        func reading(_ label: String, _ box: CGRect) throws -> LiveScreenAccurateOCR.Line {
+            let normalized = box.applying(CGAffineTransform(scaleX: 1 / CGFloat(sheet.image.width),
+                                                          y: 1 / CGFloat(sheet.image.height)))
+            let data = try JSONEncoder().encode(Reading(text: label, normalizedBounds: normalized))
+            return try JSONDecoder().decode(LiveScreenAccurateOCR.Line.self, from: data)
+        }
+        guard let exact = try? reading("Remote", expected.insetBy(dx: 2, dy: 2)),
+              let nearby = try? reading("Archive", expected.offsetBy(dx: 0, dy: expected.height)),
+              let collision = try? reading("Archive", expected.insetBy(dx: 1, dy: 1)),
+              let joined = try? reading("Remote Archive", expected.insetBy(dx: -6, dy: 0)) else {
+            check(false, "could not encode OCR examples")
+            return
+        }
+        let rows = LiveScreenVisualCaptions.corrections(in: sheet, reply: [nearby, exact])
+        expect(rows.count, 1)
+        expect(LiveScreenVisualCaptions.corrections(in: sheet, reply: [exact, collision]).count, 0)
+        expect(LiveScreenVisualCaptions.corrections(in: sheet, reply: [joined]).count, 0)
+        guard let correction = rows.first else { return }
+        var selected = observation
+        selected.state.isSelected = true
+        guard let updated = correction.observed(as: selected) else { check(false, "same row was missed"); return }
+        let after = LiveScreenTree.update(before, with: [.init(observation: updated, surface: 4)], nextID: &id)
+        expect(after[0].id, before[0].id)
+        expect(after[0].label, "Rem@te")
+        expect(after[0].displayLabel, "Remote")
+        check(!LiveScreenNavigation.samePresentation(before[0], after[0]), "announce the newly read caption")
+        let tooltip = LiveScreenNavigation.presentingTooltip("Remote destination", button: false, on: after[0])
+        expect(tooltip.displayLabel, "Remote destination")
+        expect(tooltip.id, after[0].id)
+        expect(after[0].state.isSelected, true)
+        expect(after[0].observation.hitRect, hit)
+        selected.hitRect = hit.offsetBy(dx: 1, dy: 0)
+        check(correction.observed(as: selected) == nil, "reject a stale action rectangle")
     }
 
     test("live screen detection: a control acts on its chrome and plain text and icon shapes stay readable") {
@@ -462,6 +617,68 @@ func liveScreenDetectionTests() {
                 expect(control?.hitRect, nil)
             }
         }
+    }
+
+    test("live screen detection: a trailing chevron separates a wide selector from a button") {
+        let opener = rect(139, 75, 125, 24)
+        let lines = [Text("Profile", rect(44, 82, 46, 11)), Text("Balanced", rect(149, 82, 61, 11))]
+        let image = pixels(scale: 2) { context in
+            context.setStrokeColor(gray: 0.86, alpha: 1)
+            context.stroke(opener)
+            context.setStrokeColor(gray: 0.18, alpha: 1)
+            context.move(to: rect(247, 85, 0, 0).origin)
+            context.addLine(to: rect(252, 89, 0, 0).origin)
+            context.addLine(to: rect(257, 85, 0, 0).origin)
+            context.strokePath()
+        }
+        let result = LiveScreenDetection.classify(lines: lines, contours: [Contour(opener, .rectangle)],
+                                                   pixels: image, frame: frame, originalText: lines)
+        let control = result.first { $0.role == .popUpButton }
+        expect(control?.label, "Profile")
+        expect(control?.value, .text("Balanced"))
+        expect(control?.hitRect, opener)
+    }
+
+    test("live screen detection: a backed list recovers omitted rows and reads each selection") {
+        let panel = rect(42, 46, 205, 129)
+        let font = CTFontCreateWithName("HelveticaNeue-Medium" as CFString, 15, nil)
+        let labels = ["Local", "Remote", "Archive"]
+        let image = pixels(scale: 2) { context in
+            context.setFillColor(gray: 0.92, alpha: 1)
+            context.fill(frame)
+            context.setFillColor(gray: 1, alpha: 1)
+            context.fill(panel)
+            context.setFillColor(gray: 0.75, alpha: 1)
+            context.fill(rect(42, 70, 205, 1))
+            func paintText(_ label: String, at y: CGFloat, gray: CGFloat) {
+                let caption = CFAttributedStringCreate(nil, label as CFString, [
+                    kCTFontAttributeName: font,
+                    kCTForegroundColorAttributeName: CGColor(gray: gray, alpha: 1)
+                ] as CFDictionary)!
+                context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+                context.textPosition = rect(51, y, 0, 0).origin
+                CTLineDraw(CTLineCreateWithAttributedString(caption), context)
+            }
+            paintText("Places", at: 64, gray: 0.23)
+            for (index, label) in labels.enumerated() {
+                let top = 71 + CGFloat(index) * 26
+                let selected = index != 1
+                if selected {
+                    context.setFillColor(red: 0.22, green: 0.45, blue: 0.87, alpha: 1)
+                    context.fill(rect(42, top, 205, 26))
+                }
+                paintText(label, at: top + 18, gray: selected ? 1 : 0)
+            }
+        }
+        let seed = [Text(labels[0], rect(51, 78, 35, 13))]
+        let result = LiveScreenDetection.classify(lines: seed, contours: [], pixels: image, frame: frame, originalText: seed)
+        let list = result.first { $0.role == .list }
+        let rows = result.filter { $0.role == .listItem }
+        expect(list?.multiSelect, true)
+        expect(rows.count, 3)
+        expect(rows.map(\.state.isSelected), [true, false, true])
+        check(rows.allSatisfy { $0.hitRect.map($0.bounds.contains) == true && $0.parentKey == list?.key },
+              "each measured row has a pointer route within the list")
     }
 
     test("live screen detection: visible list rows with zero or one selected keep capability unknown") {

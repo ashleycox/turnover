@@ -45,12 +45,19 @@ nonisolated struct LiveScreenPixels {
         bytes = buffer
     }
 
-    func colour(at point: CGPoint) -> Colour? {
+    private func offset(at point: CGPoint) -> Int? {
         guard frame.contains(point) else { return nil }
         let x = min(width - 1, Int((point.x - frame.minX) / frame.width * CGFloat(width)))
         let y = min(height - 1, Int((point.y - frame.minY) / frame.height * CGFloat(height)))
-        let i = (y * width + x) * 4
-        guard bytes[i + 3] >= 230 else { return nil }
+        return (y * width + x) * 4
+    }
+
+    func alpha(at point: CGPoint) -> UInt8? {
+        offset(at: point).map { bytes[$0 + 3] }
+    }
+
+    func colour(at point: CGPoint) -> Colour? {
+        guard let i = offset(at: point), bytes[i + 3] >= 230 else { return nil }
         return Colour(r: Double(bytes[i]) / 255, g: Double(bytes[i + 1]) / 255, b: Double(bytes[i + 2]) / 255)
     }
 

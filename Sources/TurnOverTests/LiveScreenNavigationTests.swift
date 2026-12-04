@@ -5,6 +5,19 @@ import TurnOverCore
 func liveScreenNavigationTests() {
     typealias Candidate = LiveScreenTree.Candidate
 
+    test("live screen navigation: a measured toolbar cell keeps its glyph cursor") {
+        let glyph = CGRect(x: 20, y: 20, width: 12, height: 14)
+        let cell = glyph.insetBy(dx: -7, dy: -6)
+        let hint = LiveScreenObservation(role: .image, label: "", bounds: glyph,
+                                         visualCandidateRole: .button, glyphBounds: glyph)
+        let confirmed = LiveScreenObservation(role: .button, label: "", bounds: cell, hitRect: glyph, glyphBounds: glyph)
+        var nextID: UInt64 = 0
+        let before = LiveScreenTree.update([], with: [.init(observation: hint, surface: 1)], nextID: &nextID)
+        let after = LiveScreenTree.update(before, with: [.init(observation: confirmed, surface: 1)], nextID: &nextID)
+        expect(after.first?.id, before.first?.id)
+        check(after.first?.canActivate == true, "the measured cell supplies the default action")
+    }
+
     func candidate(_ label: String, role: Role = .button, x: Int = 10, y: Int, key: String? = nil,
                    parent: String? = nil, state: LiveScreenState = .init(), value: LiveScreenValue? = nil,
                    surface: CGWindowID = 1) -> Candidate {
@@ -25,6 +38,65 @@ func liveScreenNavigationTests() {
         expect(order.next(in: stops, from: nodes[1].id, forward: true)?.label, "Format")
         expect(order.next(in: stops, from: nodes[1].id, forward: false)?.label, "Browse")
         expect(order.next(in: stops, from: nodes[3].id, forward: true, wrap: true)?.label, "Browse")
+    }
+
+    test("live screen navigation: rapid Tab and Return follow the queued destination") {
+        let heading = Candidate(observation: .init(role: .heading, label: "Export settings",
+                                                   bounds: CGRect(x: 10, y: 34, width: 80, height: 15)), surface: 1)
+        var id: UInt64 = 0
+        let nodes = LiveScreenTree.update([], with: [candidate("Browse", y: 10), heading, candidate("Apply", y: 54)], nextID: &id)
+        let order = LiveScreenReadingOrder(nodes)
+        let stops = order.items.filter(LiveScreenNavigation.isTabStop)
+        let headingID = nodes[1].id
+        var input = LiveScreenNavigation.QueuedNavigation()
+        let forward = input.enqueue(in: 1)
+        let enterAfterTab = input.capture(headingID, in: 1)
+        check(input.hasPendingMovement(in: 1), "Return is queued even though the current heading supplies no action")
+        expect(input.target(for: enterAfterTab, at: headingID, in: 1), nil, "the heading cannot inherit the action")
+        let apply = order.next(in: stops, from: headingID, forward: true)?.id
+        expect(apply, nodes[2].id)
+        input.finish(forward, at: apply)
+        expect(input.target(for: enterAfterTab, at: apply, in: 1), apply)
+        check(!input.hasPendingMovement(in: 1), "the next Return binds directly to the current control")
+        let back = input.enqueue(in: 1)
+        let enterAfterShiftTab = input.capture(apply, in: 1)
+        let browse = order.next(in: stops, from: apply, forward: false)?.id
+        expect(browse, nodes[0].id)
+        input.finish(back, at: browse)
+        expect(input.target(for: enterAfterShiftTab, at: browse, in: 1), browse)
+        expect(input.target(for: enterAfterTab, at: browse, in: 1), nil, "a later navigation result cannot inherit earlier input")
+    }
+
+    test("live screen navigation: queued activation cannot inherit a redraw or another popup") {
+        var input = LiveScreenNavigation.QueuedNavigation()
+        let initial = input.capture(10, in: 3)
+        expect(input.target(for: initial, at: 10, in: 3), 10)
+        expect(input.target(for: initial, at: 11, in: 3), nil, "recognition chose a replacement reading position")
+        let nextOption = input.enqueue(in: 3)
+        let afterArrow = input.capture(10, in: 3)
+        input.finish(nextOption, at: 11)
+        expect(input.target(for: afterArrow, at: 11, in: 3), 11)
+        expect(input.target(for: afterArrow, at: 12, in: 3), nil, "another option moved to the cursor after recognition")
+        expect(input.target(for: afterArrow, at: 11, in: 4), nil, "the same item ID cannot bypass a changed popup scope")
+        let cancelled = input.enqueue(in: 4)
+        let afterCancelled = input.capture(11, in: 4)
+        input.finish(cancelled, at: nil)
+        expect(input.target(for: afterCancelled, at: 11, in: 4), nil)
+    }
+
+    test("live screen navigation: a pending input may enter only its own popup") {
+        typealias Position = LiveScreenNavigation.ActionPosition
+        let requested = Position(cursor: 7, revision: 1, popup: nil, dialog: 3)
+        let opener = Position(cursor: 7, revision: 2, popup: 7, dialog: 3)
+        check(requested.matches(requested, openingPopup: nil), "keep the original scope and cursor")
+        check(opener.matches(requested, openingPopup: 7), "publishing the requested opener does not cancel its input")
+        check(!opener.matches(requested, openingPopup: nil), "another control cannot borrow the opener's permission")
+        check(!Position(cursor: 7, revision: 2, popup: nil, dialog: 4).matches(requested, openingPopup: 7),
+              "a new dialog blocks dispatch even when the item ID survives")
+        check(!Position(cursor: 8, revision: 1, popup: nil, dialog: 3).matches(requested, openingPopup: nil),
+              "cursor movement invalidates the original request")
+        check(!Position(cursor: 7, revision: 4, popup: 7, dialog: 3).matches(requested, openingPopup: 7),
+              "closing and reopening a menu cannot revive old input")
     }
 
     test("live screen navigation: unnamed layout levels are transparent within real groups") {

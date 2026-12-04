@@ -71,7 +71,30 @@ nonisolated package enum LiveScreenGlyphCandidates {
                 !textAreas.contains(where: { $0.contains(center(ink)) }) &&
                 !existing.contains(where: { obscures(ink, observation: $0) })
         }
-        return candidates + thinStrokes
+        let visual = candidates + thinStrokes
+        // Verify otherwise missed contours against the original glyph before looking for the strip.
+        // A contour without a corroborated strip contributes no extra reading stop.
+        let peripheral = observedMarks.compactMap { rect -> LiveScreenObservation? in
+            let margin = min(6, max(3, max(rect.width, rect.height) * 0.11))
+            guard let mark = glyph(in: rect.insetBy(dx: -margin, dy: -margin), pixels: pixels, maximumSize: 74),
+                  grid?.contains(bounds: mark.bounds, ink: mark.ink) != true,
+                  !textAreas.contains(where: { $0.contains(center(mark.ink)) }),
+                  !existing.contains(where: { obscures(mark.ink, observation: $0) }) else { return nil }
+            return .init(role: .image, label: "", bounds: mark.bounds, visualCandidateRole: .button, glyphBounds: mark.ink)
+        }
+        // The interior rail starts from one contour. Its inferred neighbours can be examined on
+        // hover. They do not count as independently found marks for a direct input route.
+        let exploratory = rail.map { item -> LiveScreenObservation in
+            var copy = item
+            copy.allowsVisualVerification = false
+            return copy
+        }
+        let buttonsOnStrip = LiveScreenToolbarButtons.buttons(in: existing + recognized + related + thinStrokes + peripheral + exploratory,
+                                                              pixels: pixels, frame: frame)
+        return visual.filter { item in
+            guard let ink = item.glyphBounds else { return true }
+            return !buttonsOnStrip.contains { $0.hitRect.map { LiveScreenControlFusion.overlaps($0, ink) } == true }
+        } + buttonsOnStrip
     }
 
     private static func relatedMarks(_ marks: [CGRect], in pixels: LiveScreenPixels, frame: CGRect, grid: TextGrid?,
@@ -302,10 +325,10 @@ nonisolated package enum LiveScreenGlyphCandidates {
         return !intersection.isNull && intersection.width * intersection.height >= ink.width * ink.height * 0.40
     }
 
-    private static func glyph(in box: CGRect, pixels: LiveScreenPixels) -> Glyph? {
+    private static func glyph(in box: CGRect, pixels: LiveScreenPixels, maximumSize: CGFloat = 50) -> Glyph? {
         let shorter = min(box.width, box.height)
         let longer = max(box.width, box.height)
-        guard (10...50).contains(shorter), longer <= shorter * 1.75 else { return nil }
+        guard (10...maximumSize).contains(shorter), longer <= shorter * 1.75 else { return nil }
         let cells = 14
         let dx = box.width / CGFloat(cells), dy = box.height / CGFloat(cells)
         func color(_ x: Int, _ y: Int) -> LiveScreenPixels.Colour? {

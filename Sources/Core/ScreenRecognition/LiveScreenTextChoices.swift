@@ -120,10 +120,17 @@ nonisolated enum LiveScreenTextChoices {
                                       pixels: LiveScreenPixels) -> [LiveScreenObservation] {
         enclosure.buttons.compactMap { button in
             let visible = lines.filter { button.contains($0.rect) && $0.text.contains(where: \.isLetter) }
-            // Whole-window OCR can miss short text inside small, inverted footer controls.
-            let strip = button.insetBy(dx: enclosure.rowHeight * 0.42, dy: -enclosure.rowHeight * 0.05)
-            let captions = visible.isEmpty ? LiveScreenClassicText.read(in: strip, pixels: pixels) : visible
-            let label = captions.sorted { $0.rect.minX < $1.rect.minX }.map(\.text).joined(separator: " ")
+                .sorted { $0.rect.minX < $1.rect.minX }.map(\.text).joined(separator: " ")
+            let height = enclosure.rowHeight
+            // Short controls need more trim to keep their side borders out of the OCR strip.
+            // A wider button can have genuine caption ink near the inner edge.
+            let inset = height * (button.width < height * 7 ? 0.42 : 0.12)
+            let strip = button.insetBy(dx: inset, dy: -height * 0.05)
+            let refined = LiveScreenClassicText.read(in: strip, pixels: pixels)
+            let label = if refined.count == 1, let line = refined.first,
+                           visible.isEmpty || line.text.filter(\.isLetter).count > visible.filter(\.isLetter).count {
+                line.text
+            } else { visible }
             guard !label.isEmpty else { return nil }
             return .init(role: .button, label: label, bounds: button, hitRect: button,
                          parentKey: LiveScreenPaneLayout.activeDialogKey, evidenceRect: button)
@@ -133,10 +140,23 @@ nonisolated enum LiveScreenTextChoices {
     private static func titledDialog(_ enclosure: LiveScreenTextToggleDialog.Enclosure, lines: [LiveScreenDetection.TextLine],
                                      pixels: LiveScreenPixels, frame: CGRect) -> LiveScreenObservation? {
         guard let band = LiveScreenTextToggleDialog.titleBand(of: enclosure, pixels: pixels, frame: frame) else { return nil }
-        let captions = lines.filter {
-            band.insetBy(dx: enclosure.rowHeight * 0.5, dy: -1).contains($0.rect)
-                && $0.text.contains(where: \.isLetter)
-        }.sorted { $0.rect.minX < $1.rect.minX }
+        let height = enclosure.rowHeight
+        let inner = band.insetBy(dx: height * 0.5, dy: -1)
+        func inside(_ line: LiveScreenDetection.TextLine) -> Bool {
+            inner.contains(line.rect) && line.text.contains(where: \.isLetter)
+        }
+        var captions = lines.filter(inside).sorted { $0.rect.minX < $1.rect.minX }
+        let missingMiddle = zip(captions, captions.dropFirst()).contains { $1.rect.minX - $0.rect.maxX > height * 1.6 }
+        if captions.isEmpty || missingMiddle {
+            // A single bitmap title can be split into distant fragments by whole-window OCR.
+            let strip = band.insetBy(dx: band.width * 0.06, dy: -height * 0.05).intersection(frame)
+            let refined = LiveScreenClassicText.read(in: strip, pixels: pixels).filter(inside)
+            if refined.count == 1, let line = refined.first,
+               line.text.filter(\.isLetter).count > captions.map(\.text).joined().filter(\.isLetter).count,
+               captions.allSatisfy({ line.rect.minX - height <= $0.rect.midX && $0.rect.midX <= line.rect.maxX + height }) {
+                captions = [line]
+            }
+        }
         guard !captions.isEmpty else { return nil }
         let caption = captions.reduce(CGRect.null) { $0.union($1.rect) }
         guard abs(caption.midX - band.midX) <= band.width * 0.16 else { return nil }

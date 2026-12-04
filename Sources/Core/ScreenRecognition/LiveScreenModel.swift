@@ -51,6 +51,10 @@ nonisolated package struct LiveScreenSlider: Sendable, Equatable {
 nonisolated package struct LiveScreenObservation: Sendable, Equatable {
     package var role: Role
     package var label: String
+    /// Keeps a reread caption separate from the label used to revalidate an action or recognise the same row.
+    var refinedCaption: String? = nil
+    var captionNeedsReview = false
+    package var displayLabel: String { refinedCaption ?? label }
     /// Global screen points, with the origin at the top left of the primary display.
     package var bounds: CGRect
     package var hitRect: CGRect? = nil
@@ -119,6 +123,7 @@ nonisolated package struct LiveScreenNode: Sendable {
 
     package var role: Role { observation.role }
     package var label: String { observation.label }
+    package var displayLabel: String { observation.displayLabel }
     package var state: LiveScreenState { observation.state }
     package var value: LiveScreenValue? { observation.value }
     package var bounds: CGRect { observation.bounds }
@@ -241,6 +246,12 @@ nonisolated package enum LiveScreenTree {
         // Resolving a previously uncertain glyph can change its role. Carry its reading identity
         // through that change only when it is still tightly confined to the same screen region.
         if resolvedCandidate, old.role != observation.role {
+            if let oldGlyph = old.observation.glyphBounds, let newGlyph = observation.glyphBounds,
+               let confirmed = observation.role == .button ? observation.hitRect : old.observation.hitRect,
+               confirmed == (observation.role == .button ? newGlyph : oldGlyph),
+               LiveScreenGeometry.near(oldGlyph.offsetBy(dx: displacement.x, dy: displacement.y), newGlyph, within: 2) {
+                return (old.id, 1.30)
+            }
             return overlap >= 0.55 && distance <= min(a.width, a.height, b.width, b.height) * 0.40
                 ? (old.id, overlap + 0.55) : nil
         }

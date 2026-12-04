@@ -72,12 +72,14 @@ package final class LiveScreenSession {
     private var numericPreparation: Task<Void, Never>?
     private var pendingDetail: Detail?
     private var detailed: Detail?
+    private var captionRequestedAt: ContinuousClock.Instant?
     private var detailStartedAt: ContinuousClock.Instant?
     private var actionTask: Task<Void, Never>?
     private var actionRead: Task<Void, Never>?
     private var applicationFocusRead: Task<Void, Never>?
     private var verifiedCheckboxes: [CGWindowID: VerifiedCheckbox] = [:]
     private var tooltipAnchor: LiveScreenNode?
+    private let iconHints = LiveScreenIconHints()
     private var tooltipNames: [TooltipName] = []
     private var tooltipFailures: [UInt64: ContinuousClock.Instant] = [:]
     private var scheduledTooltip: Task<Void, Never>?
@@ -116,6 +118,8 @@ package final class LiveScreenSession {
     private struct Intent {
         let kind: LiveScreenAction
         let node: LiveScreenNode
+        let position: LiveScreenNavigation.ActionPosition
+        let openingPopup: Bool
         let selectionBefore: Set<UInt64>
         let keyboardAnchor: LiveScreenNavigation.KeyboardChoiceAnchor?
         var sentAt: ContinuousClock.Instant?
@@ -193,6 +197,7 @@ package final class LiveScreenSession {
     package func end(announce: Bool = true, suppressAutomatic: Bool = true) {
         guard let old = primary else { return }
         cancelTooltipProbe()
+        iconHints.reset()
         if suppressAutomatic { suppressed = old.id }
         generation += 1
         active.value = false
@@ -223,6 +228,7 @@ package final class LiveScreenSession {
         pendingDetail = nil
         detailed = nil
         detailStartedAt = nil
+        captionRequestedAt = nil
         actionTask?.cancel()
         actionTask = nil
         actionRead?.cancel()
@@ -629,6 +635,14 @@ package final class LiveScreenSession {
         let frame: LiveScreenFrame
         let observations: [LiveScreenObservation]
         var nearbyID: UInt64?
+        var captions: [LiveScreenVisualCaptions.Correction] = []
+
+        func verifiedCaptions(in fresh: LiveScreenFrame, protected: [CGRect]) -> [LiveScreenVisualCaptions.Correction] {
+            captions.filter { reading in
+                !protected.contains(where: { $0.intersects(reading.area) })
+                    && LiveScreenVisualCaptions.unchanged(reading.area, from: frame, to: fresh)
+            }
+        }
 
         func verified(in fresh: LiveScreenFrame) -> [LiveScreenObservation] {
             observations.filter { item in
@@ -683,10 +697,34 @@ package final class LiveScreenSession {
                                                                previousToggles: previousToggles)
             let quantities = await numeric
             guard !Task.isCancelled, cycle == self.generation, self.primary == frame.window,
-                  self.isCurrentWindow, !guided.isEmpty || !quantities.isEmpty,
-                  nearbyID == nil || self.navigation.currentID == nearbyID else { return }
+                  self.isCurrentWindow, nearbyID == nil || self.navigation.currentID == nearbyID else { return }
             let observations = LiveScreenDetail.merge(found, adding: quantities + guided)
-            self.pendingDetail = Detail(frame: source, observations: observations, nearbyID: nearbyID)
+            if !observations.isEmpty {
+                self.pendingDetail = Detail(frame: source, observations: observations, nearbyID: nearbyID)
+                self.analyseNext()
+            }
+            guard self.captionRequestedAt != source.receivedAt, !self.privateScreen,
+                  self.editingID == nil, self.actionIntent == nil, self.popupOpenerID == nil,
+                  self.publishedFrames[source.window.id]?.receivedAt == source.receivedAt else { return }
+            let controlTargets = self.nodes.filter {
+                $0.native == nil && $0.surface == source.window.id && LiveScreenVisualCaptions.needsRefinement($0.observation)
+            }
+            guard !controlTargets.isEmpty, !Speech.typingIntoSecretField, API.focusObject?.role != .passwordEdit else { return }
+            let targets = controlTargets.map { LiveScreenVisualCaptions.Target(id: $0.id, observation: $0.observation) }
+            let protected = Self.secureAreas(in: self.nodes.map(\.observation) + self.lastNative.map(\.observation) + visual)
+            self.captionRequestedAt = source.receivedAt
+            let captions = await LiveScreenVisualCaptions.reread(source.image, frame: source.imageBounds,
+                                                                 targets: targets, protected: protected) {
+                [weak self] preparation in
+                onMain { self?.refreshAfterNumericPreparation(preparation, cycle: cycle) }
+            }
+            guard !captions.isEmpty, !Task.isCancelled, cycle == self.generation,
+                  self.primary == source.window, self.isCurrentWindow, !self.privateScreen,
+                  self.editingID == nil, self.actionIntent == nil, self.popupOpenerID == nil,
+                  !Speech.typingIntoSecretField, API.focusObject?.role != .passwordEdit,
+                  nearbyID == nil || self.navigation.currentID == nearbyID else { return }
+            let pending = self.pendingDetail?.frame.receivedAt == source.receivedAt ? self.pendingDetail?.observations ?? [] : []
+            self.pendingDetail = Detail(frame: source, observations: pending, nearbyID: nearbyID, captions: captions)
             self.analyseNext()
         }
     }
@@ -700,6 +738,7 @@ package final class LiveScreenSession {
                   let fresh = try? await LiveScreenCapture.snapshot(of: window), !Task.isCancelled,
                   cycle == self.generation, self.primary == window, self.isCurrentWindow else { return }
             self.detailStartedAt = nil
+            self.captionRequestedAt = nil
             self.refreshAX = true
             self.receive(fresh)
         }
@@ -711,9 +750,11 @@ package final class LiveScreenSession {
         let previous = previousVisual[current.window.id, default: []]
         let previousNative = lastNative
         let nativeRevision = self.nativeRevision
+        let newest = latestFrames[current.window.id] ?? current
         analysis = Task { [weak self] in
-            let (verified, native, enrichedVisual) = await Self.verifyDetail(found, previous: existing, observations: previous,
-                                                                            native: previousNative, in: current)
+            let (verified, native, enrichedVisual, captionReadings) = await Self.verifyDetail(
+                found, previous: existing, observations: previous, native: previousNative, in: current, newest: newest)
+
             guard let self, !Task.isCancelled, cycle == self.generation else { return }
             self.analysis = nil
             let confirmed = self.latestFrames[current.window.id].flatMap { latest -> [LiveScreenObservation]? in
@@ -723,14 +764,26 @@ package final class LiveScreenSession {
                     return current.matches(latest, in: item.bounds) && current.matches(latest, in: evidence)
                 }
             } ?? verified
-            if !confirmed.isEmpty, self.isCurrentWindow, self.primary == current.window,
+            let newestIsCurrent = self.latestFrames[current.window.id]?.receivedAt ?? current.receivedAt
+            let captions: [LiveScreenVisualCaptions.Correction]
+            if !captionReadings.isEmpty, newestIsCurrent == newest.receivedAt, !self.privateScreen,
+               !Speech.typingIntoSecretField, API.focusObject?.role != .passwordEdit {
+                let protected = Self.secureAreas(in: self.nodes.map(\.observation) + self.lastNative.map(\.observation))
+                captions = captionReadings.filter { candidate in
+                    !protected.contains(where: { $0.intersects(candidate.area) }) && self.nodes.contains {
+                        $0.id == candidate.target.id && $0.native == nil && $0.surface == current.window.id
+                    }
+                }
+            } else { captions = [] }
+            if !confirmed.isEmpty || !captions.isEmpty, self.isCurrentWindow, self.primary == current.window,
                found.nearbyID == nil || found.nearbyID == self.navigation.currentID,
                self.popupOpenerID == nil, self.actionIntent == nil, self.editingID == nil,
                self.verifiedCheckboxes[current.window.id].map({ $0.frame.receivedAt <= current.receivedAt }) != false,
                let recent = self.previousVisual[current.window.id] {
-                self.detailed = Detail(frame: current, observations: confirmed)
-                let visual = recent == previous && confirmed.count == verified.count ? enrichedVisual :
+                self.detailed = Detail(frame: current, observations: confirmed, captions: captions)
+                let merged = recent == previous && confirmed.count == verified.count ? enrichedVisual :
                     LiveScreenDetail.merge(recent, adding: confirmed)
+                let visual = Self.withCaptions(captions, on: merged)
                 // An application key can publish newer native focus while pixel checks are in flight.
                 let refreshedNative = self.nativeRevision == nativeRevision ? native : self.lastNative
                 if visual != recent || refreshedNative.count != self.lastNative.count {
@@ -746,13 +799,36 @@ package final class LiveScreenSession {
     }
 
     @concurrent nonisolated private static func verifyDetail(_ detail: Detail, previous: Detail?, observations: [LiveScreenObservation],
-                                                              native: [LiveScreenNative.Element], in frame: LiveScreenFrame) async
-        -> ([LiveScreenObservation], [LiveScreenNative.Element], [LiveScreenObservation]) {
+                                                              native: [LiveScreenNative.Element], in frame: LiveScreenFrame,
+                                                              newest: LiveScreenFrame) async
+        -> ([LiveScreenObservation], [LiveScreenNative.Element], [LiveScreenObservation], [LiveScreenVisualCaptions.Correction]) {
         let verified = LiveScreenDetail.merge(previous?.verified(in: frame) ?? [], adding: detail.verified(in: frame))
         let enriched = LiveScreenNative.supplement(native, candidates: verified, pid: frame.window.pid, frame: frame.window.bounds)
         let merged = LiveScreenDetail.merge(observations, adding: verified)
         let visual = LiveScreenDetection.recognizingMenu(in: merged, image: frame.image, frame: frame.imageBounds)
-        return (verified, enriched, visual)
+        let protected = secureAreas(in: visual + enriched.map(\.observation))
+        let existing = previous?.verifiedCaptions(in: frame, protected: protected) ?? []
+        let new = detail.verifiedCaptions(in: frame, protected: protected)
+        let captions = (existing.filter { entry in !new.contains(where: { $0.target.id == entry.target.id }) } + new)
+            .filter { LiveScreenVisualCaptions.unchanged($0.area, from: frame, to: newest) }
+        return (verified, enriched, visual, captions)
+    }
+
+    private nonisolated static func secureAreas(in observations: [LiveScreenObservation]) -> [CGRect] {
+        observations.filter { $0.role == .passwordEdit }.map(\.bounds)
+    }
+
+    private nonisolated static func withCaptions(_ captions: [LiveScreenVisualCaptions.Correction],
+                                                  on observations: [LiveScreenObservation]) -> [LiveScreenObservation] {
+        guard !captions.isEmpty else { return observations }
+        var result = observations
+        for reading in captions {
+            let matches = result.indices.filter { reading.observed(as: result[$0]) != nil }
+            if matches.count == 1, let index = matches.first, let row = reading.observed(as: result[index]) {
+                result[index] = row
+            }
+        }
+        return result
     }
 
     @concurrent nonisolated private static func recoverDetail(of source: LiveScreenFrame, areas: [CGRect],
@@ -811,8 +887,13 @@ package final class LiveScreenSession {
         let merged = LiveScreenDetail.merge(observations, adding: verified)
         let scanned = popupAnchor == nil && !verified.isEmpty
             ? LiveScreenDetection.recognizingMenu(in: merged, image: frame.image, frame: frame.imageBounds) : merged
-        let visual = checkbox?.read(in: frame).map { VerifiedCheckbox.merge($0, into: scanned) } ?? scanned
+        let raw = checkbox?.read(in: frame).map { VerifiedCheckbox.merge($0, into: scanned) } ?? scanned
         let enriched = cached ?? LiveScreenNative.supplement(native, candidates: verified, pid: frame.window.pid, frame: frame.window.bounds)
+        let visual: [LiveScreenObservation]
+        if let detail, !detail.captions.isEmpty {
+            let protected = secureAreas(in: raw + enriched.map(\.observation))
+            visual = withCaptions(detail.verifiedCaptions(in: frame, protected: protected), on: raw)
+        } else { visual = raw }
         let panes = readPanes ? LiveScreenPaneLayout.division(in: frame.image, frame: frame.imageBounds, observations: visual) : nil
         return (LiveScreenNative.merge(visual, with: enriched, surface: frame.window.id), enriched, visual,
                 scan.detailAreas, scan.controlRows, panes, focusedEditor)
@@ -1093,19 +1174,68 @@ package final class LiveScreenSession {
         guard isCurrentWindow, navigation.currentID == id, editingID == nil,
               let node = nodes.first(where: { $0.id == id }), LiveScreenIconLabels.canDescribe(node.observation),
               let frame = publishedFrames[node.surface] else { return nil }
+        if let description = knownIconHint(for: node) { return description }
+        iconHints.cancel()
         let cycle = generation
-        let window = frame.window, bounds = node.bounds
+        let window = frame.window, bounds = node.observation.glyphBounds ?? node.bounds
         guard let fresh = try? await LiveScreenCapture.snapshot(of: window, matchingSize: frame.pixelSize),
               generation == cycle, !Task.isCancelled, isCurrentWindow, navigation.currentID == id,
               await Self.sameRegion(frame, fresh, region: bounds),
               generation == cycle, !Task.isCancelled, isCurrentWindow, navigation.currentID == id,
-              let crop = fresh.crop(bounds), let description = await LiveScreenIconLabels.label(for: crop),
+              let crop = Self.iconCrop(bounds, in: fresh), let description = await LiveScreenIconLabels.label(for: crop),
               generation == cycle, !Task.isCancelled, isCurrentWindow, navigation.currentID == id,
               let latest = try? await LiveScreenCapture.snapshot(of: window, matchingSize: frame.pixelSize),
               await Self.sameRegion(fresh, latest, region: bounds), generation == cycle,
               !Task.isCancelled, isCurrentWindow, navigation.currentID == id,
               let main = primary, ready(window: main, target: node.surface, windows: LiveScreenWindow.onScreen()) else { return nil }
+        iconHints.remember(description, for: node, in: latest)
         return description
+    }
+
+    private static func iconCrop(_ glyph: CGRect, in frame: LiveScreenFrame) -> CGImage? {
+        let padding = min(glyph.width, glyph.height) * 0.13
+        return frame.crop(glyph.insetBy(dx: -padding, dy: -padding).intersection(frame.imageBounds))
+    }
+
+    func cancelIconHint() { iconHints.cancel() }
+
+    func knownIconHint(for item: LiveScreenNode) -> String? {
+        guard item.label.isEmpty, let frame = latestFrames[item.surface] else { return nil }
+        return iconHints.description(for: item, in: frame)
+    }
+
+    func scheduleIconHint(for item: LiveScreenNode) {
+        guard item.label.isEmpty, item.observation.glyphBounds != nil,
+              item.role == .button || item.observation.visualCandidateRole != nil,
+              !TurnOverMenu.anyOpen.value, actionTask == nil, actionIntent == nil,
+              let frame = latestFrames[item.surface], !iconHints.wasRead(item, in: frame), knownTooltipName(for: item) == nil else { return }
+        let id = item.id, cycle = generation
+        iconHints.schedule(id: id) { [weak self] in
+            try? await Task.sleep(for: .milliseconds(410))
+            guard let self, self.generation == cycle, let (target, start) = self.currentIconHintTarget(id),
+                  let glyph = target.observation.glyphBounds,
+                  LiveScreenIconLabels.canDescribe(target.observation),
+                  let crop = Self.iconCrop(glyph, in: start) else { return }
+            let description = await LiveScreenIconLabels.label(for: crop)
+            guard self.generation == cycle, let (current, latest) = self.currentIconHintTarget(id),
+                  let visible = current.observation.glyphBounds, LiveScreenGeometry.near(glyph, visible, within: 2),
+                  start.matches(latest, in: glyph) else { return }
+            self.iconHints.remember(description, for: current, in: latest)
+            if description != nil { self.navigation.didResolveIconHint(id: id) }
+        }
+    }
+
+    private func currentIconHintTarget(_ id: UInt64) -> (LiveScreenNode, LiveScreenFrame)? {
+        guard !Task.isCancelled, navigation.isReading, navigation.currentID == id,
+              !TurnOverMenu.anyOpen.value, !FindPrompt.shared.isOpen, !InputManager.isInputHelpActive,
+              actionTask == nil, actionIntent == nil, popupOpenerID == nil,
+              let main = primary, let item = nodes.first(where: { $0.id == id && $0.surface == main.id }),
+              item.label.isEmpty, knownTooltipName(for: item) == nil,
+              let glyph = item.observation.glyphBounds, let frame = latestFrames[item.surface], frame.window == main else { return nil }
+        let windows = LiveScreenWindow.onScreen()
+        guard ready(window: main, target: item.surface, windows: windows),
+              LiveScreenWindow.receives(CGPoint(x: glyph.midX, y: glyph.midY), window: item.surface, in: windows) else { return nil }
+        return (item, frame)
     }
 
     func scheduleTooltip(for id: UInt64) {
@@ -1113,7 +1243,8 @@ package final class LiveScreenSession {
         guard scheduledTooltip == nil, tooltipProbeToken == nil, popupOpenerID == nil,
               !TurnOverMenu.anyOpen.value, isCurrentWindow,
               let item = nodes.first(where: { $0.id == id }), item.surface == primary?.id,
-              item.native == nil, item.observation.visualCandidateRole != nil,
+              item.native == nil, item.observation.visualCandidateRole != nil ||
+                (item.role == .button && item.label.isEmpty && item.observation.glyphBounds != nil),
               LiveScreenTooltipEvidence.canRead(item.observation), knownTooltipName(for: item) == nil,
               tooltipFailures[id].map({ $0 <= .now }) != false else { return }
         let activity = TooltipActivity(), token = UUID(), cycle = generation
@@ -1416,11 +1547,12 @@ package final class LiveScreenSession {
     }
 
     private func perform(_ action: LiveScreenAction, on id: UInt64, pointExplicitly: Bool) {
+        let position = navigation.actionPosition
         cancelTooltipProbe()
         // The menu may have closed after the frame was published. Settle that action before
         // deciding whether the next user command has to wait.
         confirmLatestAction()
-        guard let main = primary, isCurrentWindow, navigation.containsActionTarget(id),
+        guard navigation.actionPosition == position, let main = primary, isCurrentWindow, navigation.containsActionTarget(id),
               let node = nodes.first(where: { $0.id == id }), node.state.isEnabled != false else { return }
         let explicitHit = pointExplicitly ? node.pointerClickRect : nil
         if pointExplicitly && explicitHit == nil { actionUnavailable(); return }
@@ -1441,8 +1573,9 @@ package final class LiveScreenSession {
                                        comment: "The recognised menu item can only activate when the application highlights it"))
             return
         }
-        if action == .activate && ([.popUpButton, .menuButton, .comboBox, .dropDownList].contains(node.role) ||
-            pointExplicitly && node.observation.visualCandidateRole == .popUpButton) {
+        let openingPopup = action == .activate && ([.popUpButton, .menuButton, .comboBox, .dropDownList].contains(node.role) ||
+            pointExplicitly && node.observation.visualCandidateRole == .popUpButton)
+        if openingPopup {
             popupOpenerID = id
             popupShown = false
             windowsBeforePopup = Set(windows.map(\.id))
@@ -1461,7 +1594,8 @@ package final class LiveScreenSession {
         default:
             keyboardAnchor = nil
         }
-        actionIntent = Intent(kind: action, node: node, selectionBefore: selection, keyboardAnchor: keyboardAnchor)
+        actionIntent = Intent(kind: action, node: node, position: position, openingPopup: openingPopup,
+                              selectionBefore: selection, keyboardAnchor: keyboardAnchor)
         let published = publishedFrames[node.surface]
         let checkedFrame = verifiedCheckboxes[node.surface].flatMap { verified -> LiveScreenFrame? in
             guard verified.id == node.id, node.role == .checkBox, node.observation == verified.observation,
@@ -1474,7 +1608,10 @@ package final class LiveScreenSession {
         actionTask = Task { [weak self] in
             guard let self else { return }
             let sentAt: ContinuousClock.Instant?
-            if let explicitHit, let oldFrame {
+            if !self.canDispatch(node, cycle: cycle) {
+                self.reportRefusal("the reading position or active dialog changed before input")
+                sentAt = nil
+            } else if let explicitHit, let oldFrame {
                 var observation = node.observation
                 observation.hitRect = explicitHit
                 observation.clickWithoutHover = true
@@ -1549,6 +1686,14 @@ package final class LiveScreenSession {
             windows.contains { $0.pid == main.pid && $0.id == target }
     }
 
+    private func canDispatch(_ node: LiveScreenNode, cycle: Int) -> Bool {
+        guard !Task.isCancelled, generation == cycle, let intent = actionIntent,
+              intent.node.id == node.id, intent.node.surface == node.surface,
+              navigation.actionPosition.matches(intent.position, openingPopup: intent.openingPopup ? node.id : nil),
+              navigation.containsActionTarget(node.id) else { return false }
+        return nodes.contains { $0.id == node.id && $0.surface == node.surface && $0.state.isEnabled != false }
+    }
+
     private static func nativeTargetIsVisible(_ node: LiveScreenNode, windows: [LiveScreenWindow]) -> Bool {
         let bounds = node.observation.hitRect ?? node.bounds
         var columns = [bounds.midX]
@@ -1569,11 +1714,10 @@ package final class LiveScreenSession {
             return (node, frame)
         }
         let start = ContinuousClock.now
-        let cursor = navigation.currentID
         guard let hit = node.observation.hitRect else { return nil }
         func inScope() -> Bool {
             let windows = LiveScreenWindow.onScreen()
-            return !Task.isCancelled && generation == cycle && navigation.currentID == cursor
+            return canDispatch(node, cycle: cycle)
                 && ready(window: main, target: node.surface, windows: windows) && windows.contains(frame.window)
         }
         guard inScope() else { return nil }
@@ -1674,7 +1818,7 @@ package final class LiveScreenSession {
         let comparison = LiveScreenPointerEvidence.comparisonBounds(around: target)
         func currentTarget() -> Bool {
             let windows = LiveScreenWindow.onScreen()
-            return !Task.isCancelled && generation == cycle && navigation.currentID == node.id && overlay == nil &&
+            return canDispatch(node, cycle: cycle) && navigation.currentID == node.id && overlay == nil &&
                 ready(window: main, target: node.surface, windows: windows) && windows.contains(main) &&
                 LiveScreenWindow.receives(point, window: node.surface, in: windows) &&
                 nodes.contains { $0.id == node.id && $0.surface == node.surface &&
@@ -1905,11 +2049,12 @@ package final class LiveScreenSession {
     private func sendVisual(_ kind: LiveScreenAction, node requested: LiveScreenNode, frame previous: LiveScreenFrame,
                             primary main: LiveScreenWindow, cycle: Int,
                             hoverDeadline: ContinuousClock.Instant? = nil, strictPointer: Bool = false) async -> ContinuousClock.Instant? {
-        let cursor = navigation.currentID
+        guard canDispatch(requested, cycle: cycle) else { return nil }
         guard let (node, frame) = await settledVisualTarget(requested, frame: previous, primary: main, cycle: cycle) else {
             reportRefusal("the target did not settle at the resized window's capture resolution")
             return nil
         }
+        guard canDispatch(node, cycle: cycle) else { return nil }
         guard let hit = node.observation.hitRect else {
             reportRefusal("no verified hit region")
             return nil
@@ -1980,8 +2125,8 @@ package final class LiveScreenSession {
         }
         let now = LiveScreenWindow.onScreen()
         guard !Task.isCancelled, generation == cycle, !IsSecureEventInputEnabled() else { return nil }
-        guard navigation.currentID == cursor else {
-            reportRefusal("the reading cursor moved before input")
+        guard canDispatch(node, cycle: cycle) else {
+            reportRefusal("the reading position or active dialog changed before input")
             return nil
         }
         guard let pointer = CGEvent(source: nil)?.location,
@@ -2027,9 +2172,9 @@ package final class LiveScreenSession {
             if !directClick { restorePointer() }
         }
         try? await Task.sleep(for: .milliseconds(55))
-        if from != to, !Task.isCancelled, generation == cycle {
+        if from != to {
             let latest = LiveScreenWindow.onScreen()
-            guard ready(window: main, target: node.surface, windows: latest),
+            guard canDispatch(node, cycle: cycle), ready(window: main, target: node.surface, windows: latest),
                   latest.contains(where: { $0 == window }),
                   LiveScreenWindow.receives(to, window: node.surface, in: latest),
                   let drag = Self.mouse(.leftMouseDragged, at: to, flags: flags),

@@ -57,7 +57,8 @@ if let path = opt("--exercise-live-screen") {
 
 if let folder = opt("--live-screen-fixtures") {
     // Replay public control captures through Vision and optionally Core ML.
-    // --with-detail --prepare-accurate-ocr waits for numeric OCR before timing individual frames.
+    // --with-caption-refinement rereads uncertain labels backed by a control.
+    // --prepare-accurate-ocr waits for the worker before timing individual frames.
     struct Fixture: Decodable {
         let name: String
         let width: Double
@@ -68,7 +69,10 @@ if let folder = opt("--live-screen-fixtures") {
     }
     Task { @MainActor in
         do {
-            if args.contains("--with-detail"), args.contains("--prepare-accurate-ocr") { await LiveScreenAccurateOCR.prepare() }
+            let refineCaptions = args.contains("--with-caption-refinement")
+            if args.contains("--prepare-accurate-ocr"), args.contains("--with-detail") || refineCaptions {
+                await LiveScreenAccurateOCR.prepare()
+            }
             let directory = URL(fileURLWithPath: folder, isDirectory: true)
             let fixtures = try JSONDecoder().decode([Fixture].self, from: Data(contentsOf: directory.appendingPathComponent("fixtures.json")))
             let units: MLComputeUnits = args.contains("--control-model-cpu") ? .cpuOnly : .cpuAndNeuralEngine
@@ -133,10 +137,23 @@ if let folder = opt("--live-screen-fixtures") {
                                                                           popupAnchor: anchor,
                                                                           includeDetail: accurate || args.contains("--with-detail"),
                                                                           accurateDetail: accurate, detector: detector)
+                var observations = detection.observations
+                if refineCaptions, anchor == nil {
+                    let targets = observations.enumerated().map {
+                        LiveScreenVisualCaptions.Target(id: UInt64($0.offset), observation: $0.element)
+                    }
+                    let protected = observations.filter { $0.role == .passwordEdit }.map(\.bounds)
+                    let corrections = await LiveScreenVisualCaptions.reread(image, frame: frame,
+                                                                            targets: targets, protected: protected)
+                    for choice in corrections {
+                        let index = Int(choice.target.id)
+                        if let row = choice.observed(as: observations[index]) { observations[index] = row }
+                    }
+                }
                 let elapsed = started.duration(to: .now).components
-                let detected: [[String: Any]] = detection.observations.map { item in
+                let detected: [[String: Any]] = observations.map { item in
                     var report: [String: Any] = [
-                        "role": item.role.rawValue, "label": item.label, "x": item.bounds.minX, "y": item.bounds.minY,
+                        "role": item.role.rawValue, "label": item.displayLabel, "x": item.bounds.minX, "y": item.bounds.minY,
                         "width": item.bounds.width, "height": item.bounds.height, "hasHitRect": item.hitRect != nil
                     ]
                     if let hit = item.hitRect {
@@ -152,6 +169,10 @@ if let folder = opt("--live-screen-fixtures") {
                         report["keyboardActivation"] = item.keyboardChoiceUsesSpace ? "space" : "enter"
                     }
                     if let candidateRole = item.visualCandidateRole { report["visualCandidateRole"] = candidateRole.rawValue }
+                    if let glyph = item.glyphBounds {
+                        report["glyphBounds"] = ["x": glyph.minX, "y": glyph.minY, "width": glyph.width, "height": glyph.height]
+                        report["allowsVisualVerification"] = item.allowsVisualVerification
+                    }
                     if let parent = item.parentKey { report["parentKey"] = parent }
                     switch item.value {
                     case .text(let value) where item.role != .passwordEdit: report["value"] = value
@@ -169,9 +190,9 @@ if let folder = opt("--live-screen-fixtures") {
                                  "contourMaximumDimension": scan.contourMaximumDimension]
                 ]
                 if args.contains("--with-navigation") {
-                    var candidates = detection.observations.map { LiveScreenTree.Candidate(observation: $0, surface: 1) }
+                    var candidates = observations.map { LiveScreenTree.Candidate(observation: $0, surface: 1) }
                     if anchor == nil {
-                        let panes = LiveScreenPaneLayout.division(in: image, frame: frame, observations: detection.observations)
+                        let panes = LiveScreenPaneLayout.division(in: image, frame: frame, observations: observations)
                         LiveScreenPaneLayout.group(&candidates, by: panes, surface: 1)
                     }
                     var id: UInt64 = 0
@@ -184,7 +205,7 @@ if let folder = opt("--live-screen-fixtures") {
                     @MainActor
                     func entries(_ nodes: [LiveScreenNode]) -> [[String: Any]] {
                         nodes.map { node in
-                            var entry: [String: Any] = ["id": node.id, "role": node.role.rawValue, "label": node.label]
+                            var entry: [String: Any] = ["id": node.id, "role": node.role.rawValue, "label": node.displayLabel]
                             if let value = LiveScreenNavigation.details(of: node).value { entry["value"] = value }
                             if let parent = order.parent(of: node.id) { entry["parent"] = parent.id }
                             return entry

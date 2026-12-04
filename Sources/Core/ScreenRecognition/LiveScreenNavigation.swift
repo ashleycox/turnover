@@ -11,6 +11,7 @@ package final class LiveScreenNavigation {
             if oldValue != currentID {
                 cancelInspection()
                 session.cancelTooltipProbe()
+                session.cancelIconHint()
                 RecognizedTextReview.reset()
             }
         }
@@ -24,6 +25,8 @@ package final class LiveScreenNavigation {
     private var editingID: UInt64?
     private var adjustingID: UInt64?
     private var sessionGeneration = 0
+    private var inputScope = 0
+    private var queuedNavigation = QueuedNavigation()
     private var inspection: Task<Void, Never>?
     package private(set) var usesApplicationKeyboard = false
     private unowned let session: LiveScreenSession
@@ -48,6 +51,79 @@ package final class LiveScreenNavigation {
         }
     }
 
+    /// A plain activation key can follow a Tab or menu movement already in the script queue.
+    /// Only that command's destination can supersede the item visible when the key arrived.
+    nonisolated package struct QueuedNavigation {
+        package struct Activation {
+            fileprivate let original: UInt64?
+            fileprivate let movement: Int?
+            fileprivate let scope: Int
+        }
+
+        private var issued = 0
+        private var movementScope: Int?
+        private var completed: (movement: Int, destination: UInt64?)?
+
+        package init() {}
+
+        package mutating func enqueue(in scope: Int) -> Int {
+            issued += 1
+            movementScope = scope
+            return issued
+        }
+
+        package func hasPendingMovement(in scope: Int) -> Bool {
+            issued != 0 && issued != completed?.movement && scope == movementScope
+        }
+
+        package mutating func finish(_ movement: Int, at destination: UInt64?) {
+            completed = (movement, destination)
+        }
+
+        mutating func discardUnrunMovement() { movementScope = nil }
+
+        package func capture(_ original: UInt64?, in scope: Int) -> Activation {
+            Activation(original: original, movement: hasPendingMovement(in: scope) ? issued : nil, scope: scope)
+        }
+
+        package func target(for activation: Activation, at current: UInt64?, in scope: Int) -> UInt64? {
+            guard activation.scope == scope else { return nil }
+            let expected: UInt64?
+            if let movement = activation.movement {
+                guard completed?.movement == movement else { return nil }
+                expected = completed?.destination
+            } else {
+                expected = activation.original
+            }
+            return expected == current ? expected : nil
+        }
+    }
+
+    nonisolated package struct ActionPosition: Equatable {
+        private let cursor: UInt64?
+        private let revision: Int
+        private let popup: UInt64?
+        private let dialog: UInt64?
+
+        package init(cursor: UInt64?, revision: Int, popup: UInt64?, dialog: UInt64?) {
+            self.cursor = cursor
+            self.revision = revision
+            self.popup = popup
+            self.dialog = dialog
+        }
+
+        package func matches(_ previous: Self, openingPopup: UInt64?) -> Bool {
+            if self == previous { return true }
+            // The first frame may publish the pending opener before input reaches the application.
+            return popup != nil && popup == openingPopup && previous.popup == nil
+                && revision == previous.revision + 1 && cursor == previous.cursor && dialog == previous.dialog
+        }
+    }
+
+    var actionPosition: ActionPosition {
+        .init(cursor: currentID, revision: inputScope, popup: popupID, dialog: dialogID)
+    }
+
     package func didPublish(previous: [LiveScreenNode], keeping choice: KeyboardChoiceAnchor? = nil,
                             restoring restoredID: UInt64? = nil, followKeyboardHighlight: Bool = true) {
         let former = previous.first { $0.id == currentID }
@@ -55,6 +131,7 @@ package final class LiveScreenNavigation {
         let oldDialog = dialogID
         popupID = session.popupOpenerID
         dialogID = LiveScreenPaneLayout.activeDialog(in: nodes)
+        if oldPopup != popupID || oldDialog != dialogID { inputScope += 1 }
         readingOrder = LiveScreenReadingOrder(nodes, scope: popupID ?? dialogID)
         var anchor = restoredID ?? currentID
         if oldDialog != dialogID {
@@ -78,7 +155,7 @@ package final class LiveScreenNavigation {
         if let adjustingID, currentID != adjustingID { self.adjustingID = nil }
         guard editingID == nil, session.isCurrentWindow else { return }
         if oldDialog != dialogID, let dialog = nodes.first(where: { $0.id == dialogID }) {
-            speak(Self.words(for: dialog) + (current.map { Self.words(for: withReadName($0)) } ?? []))
+            speak(Self.words(for: dialog) + (current.map(wordsForDisplay) ?? []))
             Braille.refreshSoon()
             return
         }
@@ -117,6 +194,8 @@ package final class LiveScreenNavigation {
 
     package func didEndSession() {
         sessionGeneration += 1
+        inputScope = 0
+        queuedNavigation = .init()
         cancelInspection()
         currentID = nil
         popupID = nil
@@ -246,6 +325,13 @@ package final class LiveScreenNavigation {
         Braille.refreshSoon()
     }
 
+    func didResolveIconHint(id: UInt64) {
+        guard isReading, let current, current.id == id, inspection == nil,
+              let description = iconDescription(for: current) else { return }
+        speak([description])
+        Braille.refreshSoon()
+    }
+
     package func useApplicationKeyboard(_ enabled: Bool) {
         guard isReading else { return }
         setApplicationKeyboard(enabled)
@@ -256,6 +342,7 @@ package final class LiveScreenNavigation {
     }
 
     func setApplicationKeyboard(_ enabled: Bool) {
+        if usesApplicationKeyboard != enabled { inputScope += 1 }
         usesApplicationKeyboard = enabled
         adjustingID = nil
         if enabled { session.cancelTooltipProbe() }
@@ -292,10 +379,10 @@ package final class LiveScreenNavigation {
         let byID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) })
         return activeItems.compactMap { node in
             let item = withReadName(node)
-            let name = Speech.withoutIconGlyphs(item.label)
+            let name = iconDescription(for: item) ?? Speech.withoutIconGlyphs(item.displayLabel)
             let kind = item.role == .staticText && !name.isEmpty ? "" : Self.roleDescription(for: item)
             guard !name.isEmpty || !kind.isEmpty else { return nil }
-            let context = item.parentID.flatMap { byID[$0] }.map { Speech.withoutIconGlyphs($0.label) } ?? ""
+            let context = item.parentID.flatMap { byID[$0] }.map { Speech.withoutIconGlyphs($0.displayLabel) } ?? ""
             let details = Self.details(of: item)
             let title = Speech.joined([name, kind, details.value ?? ""] + details.states + [context == name ? "" : context])
             let id = item.id
@@ -431,7 +518,7 @@ package final class LiveScreenNavigation {
             if case .text(let text) = item.value, !text.isEmpty { return (item.id, text) }
         case .staticText, .label, .heading, .textFrame, .document, .terminal:
             if case .text(let text) = item.value, !text.isEmpty { return (item.id, text) }
-            let label = Speech.withoutIconGlyphs(item.label)
+            let label = Speech.withoutIconGlyphs(item.displayLabel)
             if !label.isEmpty { return (item.id, label) }
         default: break
         }
@@ -444,7 +531,7 @@ package final class LiveScreenNavigation {
         let matches = activeItems.filter { node in
             let item = withReadName(node)
             let value = Self.details(of: item).value ?? ""
-            return [Speech.withoutIconGlyphs(item.label), value].contains {
+            return [Speech.withoutIconGlyphs(item.displayLabel), value, iconDescription(for: item) ?? ""].contains {
                 $0.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
             }
         }
@@ -669,7 +756,7 @@ package final class LiveScreenNavigation {
 
     package func readWindow() -> Bool {
         guard isReading else { return false }
-        let text = activeItems.map { Self.words(for: withReadName($0)).joined(separator: ", ") }.joined(separator: ". ")
+        let text = activeItems.map { wordsForDisplay($0).joined(separator: ", ") }.joined(separator: ". ")
         Speech.asSource("live screen recognition") { Speech.speakPrivate(text) }
         return true
     }
@@ -817,19 +904,38 @@ package final class LiveScreenNavigation {
     }
 
     private enum PlainCommand {
-        case activation(UInt64), extendSelection(UInt64), adjust(Bool, target: UInt64), radioStep(Bool, from: UInt64)
+        case activation, extendSelection(UInt64), adjust(Bool, target: UInt64), radioStep(Bool, from: UInt64)
         case choiceStep(Bool, from: UInt64), nextTabStop(Bool), popupStep(Bool), popupEdge(Bool), leaveEditAndTab, applicationKey, stop, held
+
+        var movesReadingCursor: Bool {
+            switch self {
+            case .nextTabStop, .popupStep, .popupEdge: return true
+            default: return false
+            }
+        }
     }
 
     /// Use the same queue as object commands. InputManager's queued speech cancellation runs before a
     /// command reads an item, and a later key cannot overtake an earlier command from the ordered lane.
     package func queuePlainKey(_ gesture: KeyboardGesture) -> Bool {
+        if queuedNavigation.hasPendingMovement(in: inputScope), !ScriptHandler.isScriptWaiting {
+            queuedNavigation.discardUnrunMovement()
+        }
         guard let command = plainCommand(for: gesture), UserGestures.lookup(gesture) == nil else { return false }
         if case .held = command { return true }
         let generation = sessionGeneration
+        let scope = inputScope
+        let activation = queuedNavigation.capture(currentID, in: scope)
+        let movement = command.movesReadingCursor ? queuedNavigation.enqueue(in: scope) : nil
         let script = Script(name: "reviewLiveScreen", description: "", category: "Object navigation", owner: nil) { [weak self] gesture in
-            guard let self, self.sessionGeneration == generation, self.session.isCurrentWindow else { return }
-            self.run(command, gesture: gesture)
+            guard let self, self.sessionGeneration == generation else { return }
+            if let movement {
+                let canMove = self.isReading && self.inputScope == scope
+                if canMove { self.run(command, gesture: gesture, activation: activation) }
+                self.queuedNavigation.finish(movement, at: canMove && self.inputScope == scope ? self.currentID : nil)
+            } else if self.session.isCurrentWindow {
+                self.run(command, gesture: gesture, activation: activation)
+            }
         }
         ScriptHandler.queueScript(script, gesture: gesture)
         return true
@@ -873,8 +979,10 @@ package final class LiveScreenNavigation {
         switch key {
         case "space", "enter", "numpadEnter":
             // The reading cursor can be on text while the application's keyboard focus is on a button.
-            guard let current, Self.handlesActivationKey(for: current) else { return .held }
-            return gesture.isRepeat ? .held : .activation(current.id)
+            guard queuedNavigation.hasPendingMovement(in: inputScope) || current.map(Self.handlesActivationKey) == true else {
+                return .held
+            }
+            return gesture.isRepeat ? .held : .activation
         case "leftArrow", "downArrow", "rightArrow", "upArrow":
             if let adjustingID { return .adjust(key == "rightArrow" || key == "upArrow", target: adjustingID) }
             if popupID != nil && (key == "upArrow" || key == "downArrow") { return .popupStep(key == "downArrow") }
@@ -889,11 +997,14 @@ package final class LiveScreenNavigation {
         }
     }
 
-    private func run(_ command: PlainCommand, gesture: KeyboardGesture) {
+    private func run(_ command: PlainCommand, gesture: KeyboardGesture, activation: QueuedNavigation.Activation) {
         switch command {
         // A frame can remove a control while its key is waiting in the queue. The cursor's recovery
         // target is for reading and cannot inherit an action the user asked to perform on the old item.
-        case .activation(let target): _ = activate(expectedID: target)
+        case .activation:
+            if let target = queuedNavigation.target(for: activation, at: currentID, in: inputScope) {
+                _ = activate(expectedID: target)
+            }
         case .extendSelection(let target):
             if currentID == target { _ = select(extend: true) }
         case .nextTabStop(let forward):
@@ -969,7 +1080,7 @@ package final class LiveScreenNavigation {
             return (0, [String(localized: "top level", comment: "Spoken message")], .window)
         }
         let displayed = withReadName(current)
-        return (current.id, Self.words(for: displayed), displayed.role)
+        return (current.id, displayWords(for: displayed), displayed.role)
     }
 
     private func speak(_ words: [String]) {
@@ -978,16 +1089,37 @@ package final class LiveScreenNavigation {
     }
 
     private func report(_ item: LiveScreenNode) {
-        speak(Self.words(for: withReadName(item)))
+        speak(wordsForDisplay(item))
         Braille.recognizedItemChanged()
+        session.scheduleIconHint(for: item)
+    }
+
+    private func wordsForDisplay(_ item: LiveScreenNode) -> [String] {
+        displayWords(for: withReadName(item))
+    }
+
+    private func displayWords(for item: LiveScreenNode) -> [String] {
+        let words = Self.words(for: item)
+        if let description = iconDescription(for: item) { return words + [description] }
+        return words
+    }
+
+    private func iconDescription(for item: LiveScreenNode) -> String? {
+        guard item.label.isEmpty, let description = session.knownIconHint(for: item) else { return nil }
+        return String(localized: "Icon description, \(description)", comment: "A generated description of the control's visible shape")
     }
 
     private func withReadName(_ item: LiveScreenNode) -> LiveScreenNode {
         guard let tooltip = session.tooltipPresentation(for: item) else { return item }
+        return Self.presentingTooltip(tooltip.name, button: tooltip.button, on: item)
+    }
+
+    package static func presentingTooltip(_ name: String, button: Bool, on item: LiveScreenNode) -> LiveScreenNode {
         var observation = item.observation
-        observation.label = tooltip.name
-        if tooltip.button { observation.role = .button }
-        if observation.role == .image || tooltip.button { observation.visualCandidateRole = nil }
+        observation.label = name
+        observation.refinedCaption = nil
+        if button { observation.role = .button }
+        if observation.role == .image || button { observation.visualCandidateRole = nil }
         return .init(id: item.id, parentID: item.parentID, observation: observation, native: item.native, surface: item.surface)
     }
 
@@ -1009,7 +1141,7 @@ package final class LiveScreenNavigation {
     }
 
     private static func words(for node: LiveScreenNode) -> [String] {
-        let label = Speech.withoutIconGlyphs(node.label)
+        let label = Speech.withoutIconGlyphs(node.displayLabel)
         var pieces: [(String, [String])] = []
         if !label.isEmpty { pieces.append(("name", [label])) }
         if node.role != .staticText, node.role != .unknown {
@@ -1022,9 +1154,9 @@ package final class LiveScreenNavigation {
         return words.isEmpty ? [String(localized: "item", comment: "Recognised item with no readable name or role")] : words
     }
 
-    private static func samePresentation(_ first: LiveScreenNode, _ second: LiveScreenNode) -> Bool {
+    package static func samePresentation(_ first: LiveScreenNode, _ second: LiveScreenNode) -> Bool {
         first.id == second.id && first.surface == second.surface && first.role == second.role &&
-            first.label == second.label && first.observation.visualCandidateRole == second.observation.visualCandidateRole
+            first.displayLabel == second.displayLabel && first.observation.visualCandidateRole == second.observation.visualCandidateRole
     }
 
     package static func changedDetails(from previous: LiveScreenNode, to current: LiveScreenNode)
@@ -1048,7 +1180,7 @@ package final class LiveScreenNavigation {
         }
         let current = LiveScreenNode(id: item.id, parentID: item.parentID, observation: observation,
                                      native: item.native, surface: item.surface)
-        let label = Speech.withoutIconGlyphs(current.label)
+        let label = Speech.withoutIconGlyphs(current.displayLabel)
         var words: [String] = []
         if !label.isEmpty { words.append(label) }
         else if current.role != .staticText, current.role != .unknown {
@@ -1086,7 +1218,7 @@ package final class LiveScreenNavigation {
         let role = item.role, state = item.state
         let value: String?
         switch item.value {
-        case .text(let text) where role != .passwordEdit && text != item.label: value = text
+        case .text(let text) where role != .passwordEdit && text != item.displayLabel: value = text
         case .approximatePosition(let fraction) where fraction.isFinite:
             let percent = Phrases.percent(Int((max(0, min(1, fraction)) * 100).rounded()))
             value = String(localized: "about \(percent)", comment: "An estimated value read from the position of a recognised slider")

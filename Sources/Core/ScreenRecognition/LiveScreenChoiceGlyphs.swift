@@ -10,6 +10,17 @@ nonisolated enum LiveScreenChoiceGlyphs {
         let isChecked: Bool?
     }
 
+    static func matchesFormSquare(_ first: CGRect, _ second: CGRect, in pixels: LiveScreenPixels) -> Bool {
+        let height = min(first.height, second.height)
+        guard abs(first.height - second.height) <= height * 0.20,
+              abs(first.midX - second.midX) <= height * 1.70,
+              (height * 1.20...height * 16).contains(abs(first.midY - second.midY)) else { return false }
+        let backing = [first, second].compactMap { rect in
+            pixels.colour(at: CGPoint(x: rect.midX, y: rect.minY - height * 0.28))
+        }
+        return backing.count == 2 && backing[0].chroma <= 0.14 && backing[0].distance(to: backing[1]) <= 0.045
+    }
+
     /// Vision can include a small radio outline as a leading letter in the label.
     static func atLeadingToken(of label: String, rect: CGRect, in pixels: LiveScreenPixels) -> (glyph: Glyph, label: String, rect: CGRect)? {
         let pieces = label.split(maxSplits: 1, whereSeparator: \.isWhitespace)

@@ -9,22 +9,86 @@ nonisolated package enum LiveScreenControlFusion {
         let proposals: [Proposal]
         let priority: [CGRect]
         let peripheralMarks: [CGRect]
+        let alternateToolbar: ToolbarReference?
+    }
+
+    struct ToolbarReference: Sendable {
+        let frame: CGRect
+        let buttons: [LiveScreenObservation]
     }
 
     @concurrent static func guide(using detector: LiveScreenControlDetector?, image: CGImage, frame: CGRect,
-                                  plan: LiveScreenDetailPlan) async -> Guidance? {
+                                  plan: LiveScreenDetailPlan, allowToolbarReference: Bool = true) async -> Guidance? {
         guard !Task.isCancelled, let detector else { return nil }
+        async let reference = allowToolbarReference ? toolbarReference(using: detector, image: image, frame: frame) : nil
         let layout = LiveScreenControlRows.peripheralLayout(in: image, frame: frame)
         let guided = plan.addingPeripheralRows(layout.regions)
         let prediction = await predict(using: detector, image: image, frame: frame, plan: guided, includePeripheralRows: false)
-        return Guidance(proposals: prediction.proposals, priority: guided.precision, peripheralMarks: layout.marks)
+        return await Guidance(proposals: prediction.proposals, priority: guided.precision, peripheralMarks: layout.marks,
+                              alternateToolbar: reference)
     }
 
     @concurrent static func reread(_ guidance: Guidance?, image: CGImage, frame: CGRect, existing: [LiveScreenObservation],
                                    previousToggles: [LiveScreenDetection.ToggleReference]) async -> [LiveScreenObservation] {
         guard !Task.isCancelled, let guidance else { return [] }
-        return recover(guidance.proposals, in: image, frame: frame, existing: existing,
-                       previousToggles: previousToggles, priority: guidance.priority, peripheralMarks: guidance.peripheralMarks)
+        let recovered = recover(guidance.proposals, in: image, frame: frame, existing: existing,
+                                previousToggles: previousToggles, priority: guidance.priority, peripheralMarks: guidance.peripheralMarks)
+        guard !Task.isCancelled, let reference = guidance.alternateToolbar else { return recovered }
+        let known = existing + recovered
+        let measured = reference.buttons.map { project($0, from: reference.frame, to: frame) }.filter { item in
+            guard let hit = item.hitRect else { return false }
+            return !known.contains { other in
+                guard let otherHit = other.hitRect else { return false }
+                return otherHit.contains(center(hit)) || hit.contains(center(otherHit))
+            }
+        }
+        return LiveScreenDetail.merge(recovered, adding: measured)
+    }
+
+    @concurrent private static func toolbarReference(using detector: LiveScreenControlDetector, image: CGImage,
+                                                     frame: CGRect) async -> ToolbarReference? {
+        guard frame.width > 0, frame.height > 0, !Task.isCancelled else { return nil }
+        let backing = min(CGFloat(image.width) / frame.width, CGFloat(image.height) / frame.height)
+        let reference: CGRect, raster: CGImage
+        if backing > 2.20, let sampled = resampleForToolbar(image, frame: frame) {
+            // Some small marks survive the downsample better than Vision's direct high-density request.
+            reference = frame
+            raster = sampled
+        } else if backing < 1.42, frame.width >= 2_100, frame.height >= 1_100 {
+            // A large logical surface can present a Retina raster with controls twice as wide in points.
+            reference = CGRect(x: 0, y: 0, width: frame.width / 2, height: frame.height / 2)
+            raster = image
+        } else { return nil }
+        let detected = await LiveScreenDetection.detectProfiled(raster, frame: reference, includeDetail: true,
+                                                                 detector: detector, allowToolbarReference: false)
+        let buttons = detected.observations.filter { $0.role == .button && $0.hitRect != nil && $0.glyphBounds != nil }
+        return buttons.isEmpty || Task.isCancelled ? nil : ToolbarReference(frame: reference, buttons: buttons)
+    }
+
+    private static func resampleForToolbar(_ image: CGImage, frame: CGRect) -> CGImage? {
+        let scale = min(1.5, 3_072 / max(frame.width, frame.height))
+        guard let color = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: max(1, Int((frame.width * scale).rounded())),
+                                      height: max(1, Int((frame.height * scale).rounded())), bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: color, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: context.width, height: context.height))
+        return context.makeImage()
+    }
+
+    private static func project(_ observation: LiveScreenObservation, from source: CGRect,
+                                to target: CGRect) -> LiveScreenObservation {
+        func rect(_ box: CGRect) -> CGRect {
+            let x = target.width / source.width, y = target.height / source.height
+            return CGRect(x: target.minX + (box.minX - source.minX) * x, y: target.minY + (box.minY - source.minY) * y,
+                          width: box.width * x, height: box.height * y)
+        }
+        var result = observation
+        result.bounds = rect(observation.bounds)
+        result.hitRect = observation.hitRect.map(rect)
+        result.glyphBounds = observation.glyphBounds.map(rect)
+        result.evidenceRect = observation.evidenceRect.map(rect)
+        return result
     }
 
     @concurrent static func predict(using detector: LiveScreenControlDetector, image: CGImage, frame: CGRect,

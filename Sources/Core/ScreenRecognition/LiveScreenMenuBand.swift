@@ -33,8 +33,7 @@ nonisolated package enum LiveScreenMenuBand {
             run.members.reduce(CGRect.null) { $0.union(iconMarks[$1]) }
         }
         let toolbars = groupedBars.map(\.bounds) + runs
-        guard !toolbars.isEmpty,
-              let transform = LiveScreenPixelTransform(pixels: CGRect(x: 0, y: 0, width: image.width, height: image.height),
+        guard let transform = LiveScreenPixelTransform(pixels: CGRect(x: 0, y: 0, width: image.width, height: image.height),
                                                        points: frame) else { return [] }
 
         for first in menus.prefix(36) where first.rect.minX - frame.minX <= min(100, frame.width * 0.16) {
@@ -59,16 +58,19 @@ nonisolated package enum LiveScreenMenuBand {
                   let last = items.last,
                   (height * 10...height * 72).contains(last.rect.maxX - first.rect.minX) else { continue }
             let strip = items.reduce(CGRect.null) { $0.union($1.rect) }
-            guard toolbars.contains(where: { bar in
+            let toolbar = toolbars.contains { bar in
                 let overlap = min(bar.maxX, strip.maxX) - max(bar.minX, strip.minX)
                 return overlap >= height * 4 && bar.minY >= strip.maxY - 1 &&
                     (height * 1.3...height * 4.5).contains(bar.midY - strip.midY)
-            }) else { continue }
+            }
+            let docks = !toolbar && twoDocks(below: strip, height: height, controls: controls)
+            guard toolbar || docks else { continue }
 
-            let area = strip.insetBy(dx: -height, dy: -height * 1.45).intersection(header)
+            let margin = height * (docks ? 1.82 : 1.45)
+            let area = strip.insetBy(dx: -height, dy: -margin).intersection(header)
             guard let raster = transform.pixelCrop(forScreenRect: area), let crop = image.cropping(to: raster),
                   let pixels = LiveScreenPixels(image: crop, frame: transform.screenRect(forPixels: raster)),
-                  let backing = backing(for: strip, pixels: pixels, height: height) else { continue }
+                  let backing = backing(for: strip, pixels: pixels, height: height, tallerHeader: docks) else { continue }
             items = items.filter { containsInk($0.rect, pixels: pixels, backing: backing) }
             guard items.count >= 4 else { continue }
 
@@ -103,6 +105,21 @@ nonisolated package enum LiveScreenMenuBand {
         return []
     }
 
+    private static func twoDocks(below strip: CGRect, height: CGFloat, controls: [LiveScreenObservation]) -> Bool {
+        let tabs = controls.filter {
+            $0.role == .tab && $0.state.isSelected != nil && $0.bounds.minY >= strip.maxY - 1 &&
+                (height * 1.3...height * 4.5).contains($0.bounds.midY - strip.midY)
+        }
+        return tabs.contains { selected in
+            guard selected.state.isSelected == true,
+                  (strip.minX...strip.maxX).contains(selected.bounds.midX)
+            else { return false }
+            let peers = tabs.filter { abs($0.bounds.midY - selected.bounds.midY) <= height * 0.42 }
+            return peers.contains { $0.state.isSelected == false && (strip.minX...strip.maxX).contains($0.bounds.midX) }
+                && peers.contains { $0.state.isSelected == true && $0.bounds.minX >= strip.maxX + height * 6 }
+        }
+    }
+
     private static func isCaption(_ line: LiveScreenDetection.TextLine) -> Bool {
         (5...23).contains(line.rect.height) && line.rect.width <= line.rect.height * 9 &&
             (2...24).contains(line.text.count) && line.text.contains(where: \.isLetter) &&
@@ -112,7 +129,8 @@ nonisolated package enum LiveScreenMenuBand {
 
     private static func center(_ rect: CGRect) -> CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
 
-    private static func backing(for strip: CGRect, pixels: LiveScreenPixels, height: CGFloat) -> LiveScreenPixels.Colour? {
+    private static func backing(for strip: CGRect, pixels: LiveScreenPixels, height: CGFloat,
+                                tallerHeader: Bool) -> LiveScreenPixels.Colour? {
         let xs = (0..<24).map { strip.minX + strip.width * (CGFloat($0) + 0.5) / 24 }
         func samples(_ y: CGFloat) -> [LiveScreenPixels.Colour] {
             xs.compactMap { pixels.colour(at: CGPoint(x: $0, y: y)) }
@@ -126,8 +144,14 @@ nonisolated package enum LiveScreenMenuBand {
         // Consecutive caption-sized margins may occur in documents. A horizontal
         // edge across the blank backing distinguishes a reserved strip of chrome.
         let step = max(pixels.sampleSpacing, height * 0.08)
-        for offset in stride(from: height * 0.35, through: height * 1.35, by: step) {
-            for y in [strip.minY - offset, strip.maxY + offset] {
+        let limit = height * (tallerHeader ? 1.72 : 1.35)
+        for offset in stride(from: height * 0.35, through: limit, by: step) {
+            let rows = offset <= height * 1.35 ? [strip.minY - offset, strip.maxY + offset] : [strip.minY - offset]
+            for y in rows {
+                // Some compositor captures omit the decoration above the app's top edge.
+                if tallerHeader, y < strip.minY,
+                   xs.lazy.filter({ x in pixels.alpha(at: CGPoint(x: x, y: y)).map { $0 <= 16 } == true })
+                     .prefix(22).count == 22 { return colour }
                 let line = samples(y)
                 guard let edge = line.first, line.count == xs.count, edge.distance(to: colour) >= 0.052,
                       line.filter({ $0.distance(to: edge) <= 0.04 }).count >= 20 else { continue }

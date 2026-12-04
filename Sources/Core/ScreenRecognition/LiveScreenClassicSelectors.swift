@@ -98,6 +98,15 @@ nonisolated package enum LiveScreenClassicSelectors {
         return arrow
     }
 
+    static func trailingArrow(in box: CGRect, pixels: LiveScreenPixels) -> CGRect? {
+        let h = box.height
+        guard (14...46).contains(h), box.width >= h * 2.5 else { return nil }
+        let lane = CGRect(x: box.maxX - h * 0.84, y: box.midY - h * 0.29, width: h * 0.68, height: h * 0.58)
+        guard let arrow = LiveScreenChevron.down(in: lane, pixels: pixels, wide: true),
+              abs(arrow.midY - box.midY) <= h * 0.18 else { return nil }
+        return arrow
+    }
+
     private static func center(_ rect: CGRect) -> CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
 
     /// The caller supplies the previously verified opener. The current frame

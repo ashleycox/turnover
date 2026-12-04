@@ -32,18 +32,17 @@ nonisolated enum LiveScreenFocusedCheckboxes {
         let occupied = existing.compactMap(\.hitRect)
         var inspected: [CGRect] = []
         var found: [(hit: CGRect, captionPixels: CGRect, checked: Bool)] = []
-        for (index, peer) in peers.enumerated() {
+        for peer in peers {
             guard inspected.count < 4, !Task.isCancelled else { break }
             let h = peer.height
-            guard let adjacent = peers.dropFirst(index + 1).first(where: { other in
-                (h * 1.2...h * 3).contains(other.midY - peer.midY) &&
-                    abs(other.midX - peer.midX) <= h * 0.16 && abs(other.height - h) <= h * 0.18
-            }) else { continue }
-            let x = (peer.maxX + adjacent.maxX) / 2
-            let reach = min(92, 7 * h)
+            guard peers.contains(where: { LiveScreenChoiceGlyphs.matchesFormSquare(peer, $0, in: pixels) }) else { continue }
+            let x = peer.maxX
+            // Indented choices and explanatory text can separate a focused row from otherwise
+            // matching checkbox chrome. The candidate must still have its own complete focus ring.
+            let reach = min(220, 16 * h)
             let top = peer.minY - reach
             let area = CGRect(x: x - 4 * h, y: top, width: min(320, 25 * h) + 4 * h,
-                              height: adjacent.maxY + reach - top).intersection(frame)
+                              height: peer.maxY + reach - top).intersection(frame)
             guard !inspected.contains(where: { $0.contains(area.insetBy(dx: h, dy: h * 1.5)) }),
                   let crop = transform.pixelCrop(forScreenRect: area),
                   let patch = image.cropping(to: crop) else { continue }

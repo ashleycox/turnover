@@ -15,17 +15,21 @@ func liveScreenMenuBandTests() {
         return LiveScreenObservation(role: .image, label: "", bounds: bounds, visualCandidateRole: .button)
     }
 
-    func image(at scale: CGFloat, hasEdge: Bool, labels: [LiveScreenDetection.TextLine] = []) -> CGImage? {
+    func image(at scale: CGFloat, hasEdge: Bool, labels: [LiveScreenDetection.TextLine] = [],
+               edgeY: CGFloat = 41, clearTop: Bool = false) -> CGImage? {
         guard let context = CGContext(data: nil, width: Int(frame.width * scale), height: Int(frame.height * scale),
-                                      bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
-                                      bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+                                      bitsPerComponent: 8, bytesPerRow: 0, space: clearTop ? CGColorSpaceCreateDeviceRGB() : CGColorSpaceCreateDeviceGray(),
+                                      bitmapInfo: clearTop ? CGImageAlphaInfo.premultipliedLast.rawValue : CGImageAlphaInfo.none.rawValue) else { return nil }
         context.translateBy(x: -frame.minX * scale, y: frame.maxY * scale)
         context.scaleBy(x: scale, y: -scale)
         context.setFillColor(gray: 0.92, alpha: 1)
         context.fill(frame)
+        if clearTop {
+            context.clear(CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: edgeY - frame.minY))
+        }
         if hasEdge {
             context.setFillColor(gray: 0.56, alpha: 1)
-            context.fill(CGRect(x: frame.minX, y: 41, width: frame.width, height: 1))
+            context.fill(CGRect(x: frame.minX, y: edgeY, width: frame.width, height: 1))
         }
         context.setFillColor(gray: 0.11, alpha: 1)
         for (index, _) in labels.enumerated() {
@@ -51,6 +55,27 @@ func liveScreenMenuBandTests() {
             expect(items.dropFirst().compactMap(\.hitRect), names.indices.map(captionBounds))
             check(items.allSatisfy { !$0.allowsVisualVerification }, "caption targets never fall back to guessing icon actions")
         }
+    }
+
+
+    test("live screen menu band: independent dock tabs corroborate a taller flat header") {
+        func tab(_ name: String, x: CGFloat, selected: Bool) -> LiveScreenObservation {
+            .init(role: .tab, label: name, bounds: CGRect(x: x, y: 78, width: 62, height: 22),
+                  state: .init(isSelected: selected))
+        }
+        let nearby = [tab("Layers", x: 10, selected: true), tab("History", x: 92, selected: false)]
+        let otherDock = tab("Properties", x: 346, selected: true)
+        guard let header = image(at: 2, hasEdge: true, labels: captions, edgeY: 31.5),
+              let clearHeader = image(at: 2, hasEdge: false, labels: captions, edgeY: 32, clearTop: true),
+              let flat = image(at: 2, hasEdge: false, labels: captions) else { return check(false, "render the headers") }
+        let items = LiveScreenMenuBand.read(in: nearby + [otherDock], lines: captions, image: header, frame: frame)
+        expect(items.dropFirst().map(\.label), names)
+        let onClear = LiveScreenMenuBand.read(in: nearby + [otherDock], lines: captions, image: clearHeader, frame: frame)
+        expect(onClear.dropFirst().map(\.label), names)
+        check(LiveScreenMenuBand.read(in: nearby, lines: captions, image: header, frame: frame).isEmpty,
+              "a single dock cannot establish a menu bar")
+        check(LiveScreenMenuBand.read(in: nearby + [otherDock], lines: captions, image: flat, frame: frame).isEmpty,
+              "the second dock cannot replace the backing edge")
     }
 
     test("live screen menu band: a title, a plain text toolbar and an uncorroborated row stay text") {

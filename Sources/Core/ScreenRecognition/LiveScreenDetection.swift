@@ -46,7 +46,8 @@ nonisolated package enum LiveScreenDetection {
 
     @concurrent package static func detectProfiled(_ image: CGImage, frame: CGRect, popupAnchor: CGRect? = nil,
                                                    includeDetail: Bool = false, accurateDetail: Bool = false,
-                                                   detector: LiveScreenControlDetector? = nil) async
+                                                   detector: LiveScreenControlDetector? = nil,
+                                                   allowToolbarReference: Bool = true) async
         -> (observations: [LiveScreenObservation], fastScan: ScanTimings) {
         let result = scan(image, frame: frame, popupAnchor: popupAnchor, findDetail: includeDetail || detector != nil,
                           contourScope: .window)
@@ -55,7 +56,8 @@ nonisolated package enum LiveScreenDetection {
             pixels: CGRect(x: 0, y: 0, width: image.width, height: image.height), points: frame
         ) else { return (result.observations, result.timings) }
         async let guidance = LiveScreenControlFusion.guide(using: popupAnchor == nil ? detector : nil,
-                                                            image: image, frame: frame, plan: plan)
+                                                            image: image, frame: frame, plan: plan,
+                                                            allowToolbarReference: allowToolbarReference)
         var observations = result.observations
         if includeDetail {
             for area in plan.local {
@@ -334,7 +336,8 @@ nonisolated package enum LiveScreenDetection {
             }
         }
         if popupAnchor == nil, let pixels, let image {
-            let choices = LiveScreenTextChoices.recognize(lines: text, pixels: pixels, frame: frame, labels: originalText)
+            let choices = LiveScreenBackedChoices.read(lines: text, excluding: usedText, pixels: pixels, frame: frame)
+                ?? LiveScreenTextChoices.recognize(lines: text, pixels: pixels, frame: frame, labels: originalText)
                 ?? LiveScreenTextChoices.recover(lines: text, labels: originalText, image: image, pixels: pixels, frame: frame)
             if let choices {
                 result += choices.observations
@@ -653,6 +656,14 @@ nonisolated package enum LiveScreenDetection {
             choice.state.isChecked == true || previous.contains(where: { $0.matches(choice) })
                 || corroboratedToggle(choice, proposals: proposals) ? index : nil
         })
+        // Repeated outlined marks with their own leading OCR token can establish an all-empty
+        // checkbox form. A single blank square beside a caption still needs other evidence.
+        let squares = candidates.filter { $0.merged && !$0.glyph.round && $0.glyph.isChecked != nil }
+        for square in squares where squares.contains(where: {
+            LiveScreenChoiceGlyphs.matchesFormSquare(square.glyph.rect, $0.glyph.rect, in: pixels)
+        }) {
+            supported.insert(square.index)
+        }
         // An empty frame can be a badge. Follow only contiguous marks of the same kind from a known control.
         for columnOrder in [readingOrder, Array(readingOrder.reversed())] {
             for (index, choice) in columnOrder where !supported.contains(index) {
@@ -859,10 +870,19 @@ nonisolated package enum LiveScreenDetection {
                 && rect.contains(center(arrow)) && arrow.midX > rect.midX
                 && abs(arrow.midY - rect.midY) <= 7 && (inside?.rect.maxX ?? rect.minX) + 3 < arrow.minX
         }
-        if arrow || pixels?.popupMark(in: rect, after: inside?.rect.maxX ?? rect.midX) == true, inside != nil || label != nil {
-            return (LiveScreenObservation(role: .popUpButton, label: label ?? inside?.text ?? "", bounds: rect,
+        let trailing = pixels.flatMap { LiveScreenClassicSelectors.trailingArrow(in: rect, pixels: $0) }
+        if arrow || trailing.map({ $0.minX > (inside?.rect.maxX ?? rect.minX) + 3 }) == true
+            || pixels?.popupMark(in: rect, after: inside?.rect.maxX ?? rect.midX) == true, inside != nil || label != nil {
+            let caption = before ?? text.indices.first {
+                let line = text[$0].rect
+                return !excluding.contains($0) && abs(line.midY - rect.midY) <= rect.height * 0.30
+                    && (3...rect.height * 2.7).contains(rect.minX - line.maxX)
+            }
+            return (LiveScreenObservation(role: .popUpButton, label: caption.map { text[$0].text } ?? inside?.text ?? "", bounds: rect,
                                           hitRect: rect,
-                                          value: inside.map { .text($0.text) }, evidenceRect: evidence), contents + [before].compactMap { $0 })
+                                          value: inside.map { .text($0.text) },
+                                          evidenceRect: caption.map { rect.union(text[$0].rect) }),
+                    contents + [caption].compactMap { $0 })
         }
         if let inside, abs(inside.rect.midX - rect.midX) <= max(4, rect.width * 0.10),
            inside.rect.width + 10 < rect.width, inside.text.count < 45 {

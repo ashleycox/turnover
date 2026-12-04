@@ -54,6 +54,39 @@ func liveScreenPaneLayoutTests() {
         expect(leaves.map(\.parentID), [panes[0].id, panes[0].id, panes[0].id, panes[1].id, panes[1].id, panes[1].id])
     }
 
+    test("live screen panes: two sustained dividers keep three populated areas separate") {
+        guard let context = CGContext(data: nil, width: Int(frame.width), height: Int(frame.height), bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return check(false, "draw the window") }
+        context.setFillColor(gray: 0.23, alpha: 1)
+        context.fill(frame)
+        context.setFillColor(gray: 0.76, alpha: 1)
+        context.fill(CGRect(x: 190, y: 0, width: 390, height: 420))
+        let controls = [28, 300, 620].flatMap { x in
+            (0..<3).map { row in
+                LiveScreenObservation(role: .button, label: "Tool \(x) \(row)",
+                                       bounds: CGRect(x: x, y: 88 + row * 35, width: 56, height: 18))
+            }
+        }
+        guard let image = context.makeImage(),
+              let division = LiveScreenPaneLayout.division(in: image, frame: frame, observations: controls) else {
+            return check(false, "three columns with separate backings")
+        }
+        var candidates = controls.map { LiveScreenTree.Candidate(observation: $0, surface: 1) }
+        LiveScreenPaneLayout.group(&candidates, by: division, surface: 1)
+        var nextID: UInt64 = 0
+        let tree = LiveScreenTree.update([], with: LiveScreenPaneLayout.ordered(candidates), nextID: &nextID)
+        let panes = tree.filter { $0.role == .pane }
+        expect(panes.map(\.label), ["Left", "Middle", "Right"])
+        for pane in panes { expect(tree.filter { $0.parentID == pane.id }.count, 3) }
+        let narrow = controls.filter { $0.bounds.minX != 300 }
+        let narrowDivision = LiveScreenPaneLayout.division(in: image, frame: frame, observations: narrow)
+        var narrowCandidates = narrow.map { LiveScreenTree.Candidate(observation: $0, surface: 1) }
+        LiveScreenPaneLayout.group(&narrowCandidates, by: narrowDivision, surface: 1)
+        let narrowTree = LiveScreenTree.update([], with: LiveScreenPaneLayout.ordered(narrowCandidates), nextID: &nextID)
+        expect(narrowTree.filter { $0.role == .pane }.count, 2, "an empty stripe does not add a navigation pane")
+    }
+
     test("live screen panes: aligned columns of text need a visible divider") {
         guard let image = window(withDivider: false) else { return check(false, "window bitmap is available") }
         check(LiveScreenPaneLayout.division(in: image, frame: frame, observations: sample) == nil,

@@ -9,6 +9,14 @@ nonisolated package enum LiveScreenPaneLayout {
     package struct Division: Sendable {
         let left: CGRect
         let right: CGRect
+        var middle: CGRect? = nil
+    }
+
+    private struct Seam {
+        let x: CGFloat
+        let top: CGFloat
+        let bottom: CGFloat
+        let score: CGFloat
     }
 
     package static func division(in image: CGImage, frame: CGRect, observations: [LiveScreenObservation]) -> Division? {
@@ -20,7 +28,7 @@ nonisolated package enum LiveScreenPaneLayout {
         guard anchors.count >= 6, let pixels = LiveScreenPixels(image: image, frame: frame) else { return nil }
         let spacing = frame.height / 48
         let rows = (0..<48).map { frame.minY + (CGFloat($0) + 0.5) * spacing }
-        var best: (division: Division, score: CGFloat)?
+        var seams: [Seam] = []
 
         for x in stride(from: frame.minX + side, through: frame.maxX - side, by: max(1, pixels.sampleSpacing)) {
             guard !Task.isCancelled else { return nil }
@@ -33,13 +41,11 @@ nonisolated package enum LiveScreenPaneLayout {
                 let bottom = min(frame.maxY, rows[last] + spacing / 4)
                 let height = bottom - top
                 guard height >= max(115, frame.height * 0.46) else { return }
-                let division = Division(left: CGRect(x: frame.minX, y: top, width: x - frame.minX, height: height),
-                                        right: CGRect(x: x, y: top, width: frame.maxX - x, height: height))
                 let items = anchors.filter { $0.midY >= top && $0.midY <= bottom }
                 guard items.filter({ $0.maxX <= x }).count >= 3, items.filter({ $0.minX >= x }).count >= 3,
                       items.filter({ $0.minX < x && x < $0.maxX }).count <= 1 else { return }
                 let score = CGFloat(count) / CGFloat(rows.count) + contrast / CGFloat(count) * 0.3
-                if score > (best?.score ?? 0) { best = (division, score) }
+                seams.append(Seam(x: x, top: top, bottom: bottom, score: score))
             }
 
             for (index, y) in rows.enumerated() {
@@ -56,7 +62,29 @@ nonisolated package enum LiveScreenPaneLayout {
             }
             consider()
         }
-        return best?.division
+        guard let best = seams.max(by: { $0.score < $1.score }) else { return nil }
+        func region(_ start: CGFloat, _ end: CGFloat, along seam: Seam) -> CGRect {
+            CGRect(x: start, y: seam.top, width: end - start, height: seam.bottom - seam.top)
+        }
+        let separation = max(75, frame.width * 0.15)
+        for seam in seams.sorted(by: { $0.score > $1.score }) {
+            guard seam.score >= best.score * 0.68 else { break }
+            guard abs(seam.x - best.x) >= separation else { continue }
+            let left = best.x < seam.x ? best : seam
+            let right = best.x < seam.x ? seam : best
+            let top = max(left.top, right.top), bottom = min(left.bottom, right.bottom)
+            let height = bottom - top
+            guard height >= max(frame.height * 0.46, max(left.bottom - left.top, right.bottom - right.top) * 0.67) else { continue }
+            let columns = [frame.minX...left.x, left.x...right.x, right.x...frame.maxX]
+            // A second seam must separate a populated middle pane from populated side panes.
+            guard columns.allSatisfy({ limits in
+                anchors.lazy.filter { $0.midY >= top && $0.midY <= bottom && limits.contains($0.minX) && limits.contains($0.maxX) }
+                    .prefix(3).count == 3
+            }) else { continue }
+            return Division(left: region(frame.minX, left.x, along: left), right: region(right.x, frame.maxX, along: right),
+                            middle: CGRect(x: left.x, y: top, width: right.x - left.x, height: height))
+        }
+        return Division(left: region(frame.minX, best.x, along: best), right: region(best.x, frame.maxX, along: best))
     }
 
     private static func dividerContrast(in pixels: LiveScreenPixels, at point: CGPoint) -> CGFloat? {
@@ -79,10 +107,11 @@ nonisolated package enum LiveScreenPaneLayout {
     package static func group(_ candidates: inout [LiveScreenTree.Candidate], by division: Division?, surface: CGWindowID) {
         if groupActiveDialog(&candidates, surface: surface) { return }
         guard let division else { return }
-        let panes = [
-            (division.left, "visual-pane-left", String(localized: "Left", comment: "Name of a recognised pane on the left")),
-            (division.right, "visual-pane-right", String(localized: "Right", comment: "Name of a recognised pane on the right"))
-        ]
+        var panes = [(division.left, "visual-pane-left", String(localized: "Left", comment: "Name of a recognised pane on the left"))]
+        if let middle = division.middle {
+            panes.append((middle, "visual-pane-middle", String(localized: "Middle", comment: "Name of a recognised pane in the middle")))
+        }
+        panes.append((division.right, "visual-pane-right", String(localized: "Right", comment: "Name of a recognised pane on the right")))
         for (bounds, key, label) in panes {
             let region = bounds.insetBy(dx: 0, dy: -2)
             let members = candidates.indices.filter { index in

@@ -64,6 +64,8 @@ VoiceOver does better can stay VoiceOver's: Command Control Shift T.
   item there moves the reading cursor. VO-Space requests its default action, and VO-Shift-Space can click a
   visible control at the reading cursor. VO-Shift-M opens Actions for that item, and VO-Shift-H reads its help
   or tooltip. TurnOver groups controls into toolbars and panes when it can see the divisions between them.
+  It can use a clearly bounded toolbar to recognise icon buttons that have no captions. When the on-device
+  model can describe an unnamed icon, you can hear its shape after pausing on it or through **Describe icon**.
   Find, text review and the window-part commands use the recognised window. When TurnOver can identify an open
   menu or a modal dialog, navigation stays inside it until it closes. Tab starts from your current reading position.
   When TurnOver recognises a keyboard-only menu, Up and Down move the application's highlight. Press Return

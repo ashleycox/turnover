@@ -30,13 +30,14 @@ nonisolated package enum LiveScreenToolbarLayout {
             for index in marks.indices {
                 let anchor = marks[index]
                 let size = max(anchor.width, anchor.height)
-                guard (5...48).contains(size) else { continue }
-                let tolerance = max(3, min(7, size * 0.32))
+                guard (5...74).contains(size) else { continue }
+                let layoutScale = max(1, size / 35)
+                let tolerance = max(3, min(7 * layoutScale, size * 0.32))
                 let near = marks.indices.filter {
                     let other = marks[$0]
                     let extent = max(other.width, other.height)
                     return abs(across(anchor) - across(other)) <= tolerance
-                        && abs(along(anchor) - along(other)) <= 220
+                        && abs(along(anchor) - along(other)) <= 220 * layoutScale
                         && (size * 0.58...size * 1.72).contains(extent)
                 }.sorted { along(marks[$0]) < along(marks[$1]) }
                 var line: [Int] = []
@@ -44,7 +45,7 @@ nonisolated package enum LiveScreenToolbarLayout {
                     if let last = line.last {
                         let gap = along(marks[candidate]) - along(marks[last])
                         if gap < max(4, size * 0.59) { continue }
-                        if gap > min(64, max(24, size * 3.1)) {
+                        if gap > min(64 * layoutScale, max(24, size * 3.1)) {
                             if line.contains(index) { break }
                             line.removeAll(keepingCapacity: true)
                         }
@@ -103,7 +104,7 @@ nonisolated package enum LiveScreenToolbarLayout {
     }
 
     package static func group(_ observations: inout [LiveScreenObservation]) {
-        guard observations.contains(where: { $0.visualCandidateRole == .button || $0.key?.hasPrefix(keyPrefix) == true })
+        guard observations.contains(where: { isIconButton($0) || $0.key?.hasPrefix(keyPrefix) == true })
         else { return }
         observations.removeAll { $0.role == .toolBar && $0.key?.hasPrefix(keyPrefix) == true }
         for index in observations.indices where observations[index].parentKey?.hasPrefix(keyPrefix) == true {
@@ -115,7 +116,8 @@ nonisolated package enum LiveScreenToolbarLayout {
                   item.visualCandidateRole == .button || [.button, .menuButton, .popUpButton].contains(item.role)
             else { return false }
             let cell = item.hitRect ?? item.bounds
-            return (9...49).contains(cell.width) && (9...49).contains(cell.height)
+            let maximum: CGFloat = item.role == .button && item.glyphBounds != nil ? 81 : 49
+            return (9...maximum).contains(cell.width) && (9...maximum).contains(cell.height)
         }
         let marks = items.map { observations[$0].glyphBounds ?? observations[$0].hitRect ?? observations[$0].bounds }
         for run in runs(for: marks) {
@@ -123,7 +125,7 @@ nonisolated package enum LiveScreenToolbarLayout {
             // Native/typed controls and directly corroborated hints can anchor a toolbar.
             // An isolated collection of inferred images cannot establish a new group.
             guard members.filter({ observations[$0].allowsVisualVerification }).count >= 2,
-                  members.contains(where: { observations[$0].visualCandidateRole == .button }) else { continue }
+                  members.contains(where: { isIconButton(observations[$0]) }) else { continue }
             let bounds = members.reduce(CGRect.null) { $0.union(observations[$1].bounds) }
             guard !observations.contains(where: {
                 $0.role == .toolBar && $0.bounds.insetBy(dx: -3, dy: -3).contains(bounds)
@@ -152,5 +154,9 @@ nonisolated package enum LiveScreenToolbarLayout {
             observations[index].parentKey = observations[row].key
             observations[row].bounds = observations[row].bounds.union(item.bounds)
         }
+    }
+
+    private static func isIconButton(_ item: LiveScreenObservation) -> Bool {
+        item.visualCandidateRole == .button || (item.role == .button && item.glyphBounds != nil)
     }
 }
